@@ -1,0 +1,739 @@
+/*
+**++
+**
+**  Abstract: A command line utility to performs a receiving multimedia stream over HTTP,
+**		accumulating in to a pool of files according control options.
+**
+**  Author: Ruslan R. Laishev
+**
+**  Environment: M$ Windoze and other *ix-ish ...
+**
+**  Creation date: 20-AUG-2015
+**
+**  Usage:
+**	$STM-Receiver <options list>
+**	$STM-Receiver	-stmurl=http://185.74.221.226:3500/udp/235.0.0.160:1234
+			-spool=/tmp/
+			-chname="My First Channel"
+			-cid=starlet
+			-bitrate=512000
+			-chunkdt=7
+			-filedt=30
+			-keep=59
+			-trace
+**
+**
+**  Modification history:
+**
+**	24-AUG-2015	RRL	Imported to the QT Creator.
+**	27-AUG-2015	RRL	Added old files cleanup-er thread.
+**	31-AUG-2015	RRL	Introduced filedt - a duration of mediastream in a single file;
+**				now file size is allways aligned to chunk size boundary!!!
+**
+**--
+*/
+
+#include	<stdio.h>
+#include	<stdlib.h>
+#include	<time.h>
+#include	<string.h>
+
+
+#if WIN32
+	#include	<windows.h>
+	#include	<WinSock.h>
+#else
+	#include	<arpa/inet.h>
+	#include	<netinet/in.h>
+	#include	<sys/socket.h>
+	#include	<netdb.h>
+	#include	<pthread.h>
+	#include	<errno.h>
+	#include	<fcntl.h>
+	#include	<dirent.h>
+	#include	<unistd.h>
+#endif
+
+#include	"SHA1.h"
+
+//#include	"libtorrent/lazy_entry.hpp"	/* Bit Torrent Library			*/
+
+#define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
+#define		__TRACE__	/* Enable $TRACE facility macro				*/
+#include	"__Utils.h"	/* StarLet$Utils ...					*/
+
+
+/*
+** Globals
+*/
+int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
+
+#define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
+#define	STMS$K_MAXFILES		32
+#define	STMS$K_MAXCHUNKS	1024
+
+typedef struct	_runparams	{ /* A global configuration vector */
+	ASC		spool,			/* A directory root to keep accumulated files	*/
+			pref,			/* A multimedia files preffix			*/
+			chname,			/* A channel readable name string		*/
+			cid,			/* A channel id string, used internaly		*/
+			stmurl;			/* An URI of source of videostream		*/
+
+	unsigned	bitrate, chunksz,	/* A stream bitrate and chunk size in bytes	*/
+			filesz,			/* A single file size = bitrate * filedt	*/
+			trace;			/* Produce extensible diagnostic output		*/
+
+	time_t		keep,			/* A time to keep stream			*/
+			chunkdt,		/* A duration of video fragment in the chunk	*/
+			filedt;			/* A stream duration keed in the single file	*/
+
+	int		iochan;			/* A network I/O channel			*/
+
+	char		hostname[128];		/* A host name and TCP-port number of the HTTP	*/
+						/* stream source				*/
+	unsigned short	port;
+
+	ASC		uri;			/* A server side URI				*/
+	} RUNPARAMS;
+
+char	files	[STMS$K_MAXFILES];
+char	pieces	[STMS$K_MAXCHUNKS][SHA1HashSize];
+
+RUNPARAMS runparams = {
+		{$ASCINI("/tmp")},
+		{$ASCINI("$$$-")},
+		{$ASCINI("UNDEF")},
+		{$ASCINI("UNDEF")},
+		{$ASCINI("UNDEF")},
+
+		512000, 0,
+		0,
+		1,
+
+		7*13, 7, 7*5,
+
+		0,
+		"",
+		80
+		};
+
+#define OPTS$K_INT	0		/* Integer parameter type		*/
+#define OPTS$K_STR	1		/* Parameter is string			*/
+#define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
+
+struct opts	{
+		char	name[16];	/* Options name							*/
+		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
+		size_t	sz;		/* A size of target buffer					*/
+		int	type;		/* Vlaue type, see OPTS$K_* constants				*/
+	} optstbl [] = {
+		{"stmurl",	&runparams.stmurl, sizeof(runparams.stmurl.sts),	OPTS$K_STR},
+		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
+		{"pref",	&runparams.pref, sizeof(runparams.pref.sts),		OPTS$K_STR},
+		{"chname",	&runparams.chname, sizeof(runparams.chname.sts),	OPTS$K_STR},
+		{"cid",		&runparams.cid, sizeof(runparams.cid.sts),		OPTS$K_STR},
+		{"bitrate",	&runparams.bitrate, sizeof(runparams.bitrate),		OPTS$K_INT},
+		{"chunkdt",	&runparams.chunkdt, sizeof(runparams.chunkdt),		OPTS$K_INT},
+		{"chunksz",	&runparams.chunksz, sizeof(runparams.chunksz),		OPTS$K_INT},
+		{"keep",	&runparams.keep, sizeof(runparams.keep),		OPTS$K_INT},
+		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
+		{"filedt",	&runparams.filedt, sizeof(runparams.filedt),		OPTS$K_INT},
+
+};
+const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
+
+
+const char _usage [] ={
+	"$STM-Receiver <URI of video stream> <options list>\n"
+};
+
+int	usage	(void)
+{
+	puts(_usage);
+	return	-1;
+}
+
+
+/*++
+**  Description: check run-time parameters.
+
+**  Implicit input:
+**	runparams:	a parameters vector
+**
+**  Output:
+**	NONE.
+**
+**  Return:
+**	condition code
+**--
+*/
+int	chkparams	(void)
+{
+char	port[16];
+
+	/*
+	 * Stream URL cannot be empty!
+	 */
+	if ( !$ASCLEN(runparams.stmurl) )
+		return	$LOG(STS$K_ERROR, "Stream URL must be provided by -stmurl=<URL> option!", 1);
+
+	/*
+	 * Extract host and port from the URL, server's URI, we expect to see something like:
+	 *	http://<host:port>/<URI>
+	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
+	 */
+	 if ( !sscanf($ASCPTR(runparams.stmurl), "http://%[^:]:%[^/]/%[^\n]", runparams.hostname, port, $ASCPTR(runparams.uri)) )
+		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(runparams.stmurl) );
+	$ASCLEN(runparams.uri) = strlen($ASCPTR(runparams.uri));
+
+	if ( !(runparams.port = atoi(port)) )
+		return	$LOG(STS$K_ERROR, "Error conversion '%s'", port);
+
+	/*
+	 *
+	 */
+	if ( !$ASCLEN(runparams.chname) )
+		return	$LOG(STS$K_ERROR, "Channel name is missing, use -chname=<chname>!", 1);
+
+	if ( !$ASCLEN(runparams.cid) )
+		return	$LOG(STS$K_ERROR, "Channel Id is missing, use -cid=<cid>!", 1);
+
+	/*
+	 * Validate : keep > filedt > chunkdt
+	 */
+	runparams.keep		= $RANGE(runparams.keep, STMS$K_MINDELTA, STMS$K_MINDELTA  * 13);
+	runparams.chunkdt	= $RANGE(runparams.chunkdt, STMS$K_MINDELTA, runparams.filedt);
+	runparams.filedt	= $RANGE(runparams.filedt, STMS$K_MINDELTA, STMS$K_MINDELTA * 5);
+
+	/*
+	 * Compute a size of the videofragment by using fragment's chunk duration and bitrate,
+	 * be advised that file size must be
+	 */
+	runparams.bitrate	/= 8;
+	if ( !(runparams.chunksz = runparams.chunkdt * runparams.bitrate) )
+		return	$LOG(STS$K_ERROR, "Chunk size iz zero, check inputs: -bitrate (%u) & -chunkdt (%u)", runparams.bitrate, runparams.chunkdt);
+
+	if ( !(runparams.filesz = runparams.filedt * runparams.chunksz) )
+		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runparams.bitrate, runparams.filedt);
+
+	/*
+	 * Recompute a whole file duration
+	 */
+	runparams.filedt = runparams.filesz / runparams.bitrate;
+
+	return	STS$K_SUCCESS;
+}
+
+
+/*++
+**  Description: processing command line arguments to extract parameters according of options table;
+**		performs basic syntax checking, copy options values to local storage for using at run-time.
+**  Input:
+**	argc:	an argument count
+**	argv:	an array of command line options
+**
+**  Output:
+**	fills the 'runparams' vector by option
+**
+**  Return:
+**	SS$_NORMAL
+**--
+*/
+int	getparams	(
+		int	argc,
+		char *	argv[]
+			)
+{
+int	i, j, argslen, status;
+char	*argp, *valp;
+
+	/*
+	** We expect to see opts in form: -<options_name>=<options_value>
+	*/
+	for ( i = 1; i < argc; i++ )
+		{
+		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+
+		if ( *(argp = argv[i]) != '-')
+			{
+			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
+			continue;
+			}
+
+		if ( valp = strchr(++argp, '=') )
+			{
+			argslen = valp - argp;
+			valp++;
+			}
+		else	{
+			argslen = strlen(argp);
+			valp = NULL;
+			}
+
+		/*
+		**
+		*/
+		for (j = 0; j < optslen; j++)
+			{
+			//$TRACE("argp='%s' vs optstbl[%u].name='%s', argslen=%u",argp, j, optstbl[j].name, argslen );
+			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
+				break;
+			}
+
+		if ( !(j < optslen) )
+			{
+			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
+			continue;
+			}
+
+		if ( optstbl[j].type == OPTS$K_OPT )
+			{
+			* ((int *)optstbl[j].ptr) = 1;
+
+			$TRACE("%s=%s", optstbl[j].name, "ON");
+			}
+		else if ( optstbl[j].type == OPTS$K_INT )
+			{
+			* ((int *) optstbl[j].ptr) = atoi(valp);
+
+			$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
+			}
+		else if ( optstbl[j].type == OPTS$K_STR )
+			{
+			((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
+			strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
+
+			$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+			}
+		else	{
+			$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
+			}
+		}
+
+	return	STS$K_SUCCESS;
+}
+
+void	outparams	(void)
+{
+	$LOG(STS$K_INFO, "\tspool[0:%u]\t= '%.*s'", $ASCLEN(runparams.spool), $ASC(runparams.spool));
+	$LOG(STS$K_INFO, "\tpref[0:%u]\t= '%.*s'", $ASCLEN(runparams.pref), $ASC(runparams.pref));
+	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(runparams.chname), $ASC(runparams.chname));
+	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(runparams.cid), $ASC(runparams.cid));
+	$LOG(STS$K_INFO, "\tstmurl[0:%u]\t= '%.*s'", $ASCLEN(runparams.stmurl), $ASC(runparams.stmurl));
+	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(runparams.chname), $ASC(runparams.chname));
+
+	$LOG(STS$K_INFO, "\tbitrate\t= %u bytes per sec", runparams.bitrate);
+	$LOG(STS$K_INFO, "\tchunksz\t= %u octets", runparams.chunksz);
+	$LOG(STS$K_INFO, "\tfilesz\t= %u octets", runparams.filesz);
+	$LOG(STS$K_INFO, "\ttrace\t= %u", 1 == runparams.trace);
+
+	$LOG(STS$K_INFO, "\tkeep\t= %u sec", runparams.keep);
+	$LOG(STS$K_INFO, "\tchunkdt\t= %u sec", runparams.chunkdt);
+	$LOG(STS$K_INFO, "\tfiledt\t= %u sec", runparams.filedt);
+
+	$LOG(STS$K_INFO, "\thostname\t= %s:%u", runparams.hostname, runparams.port);
+	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(runparams.uri), $ASC(runparams.uri));
+}
+
+/*
+ *++
+ *  Description: Establishing TCP-connection by using host and port from Stream URL,
+ *		send HTTP GET and wait/recive HTTP STATUS.
+ *  Imlicit input:
+ *	runparams:	configuration vector
+ *
+ *  Output:
+ *	sock:		A socket descriptor
+ *
+ *  Return:
+ *	condition code
+ *--
+ */
+int	open_http_stream(
+			int *	sock
+			)
+{
+int	status, i;
+struct hostent * hp = NULL;
+struct sockaddr_in host;
+char	buf[1024],
+/*
+ getfmt [] = {"GET /%s HTTP/1.1\r\n"\
+			"Host: %s:%u\r\n"\
+			"User-Agent: VLC/2.2.1 LibVLC/2.2.1\r\n" \
+			"Range: bytes=0-\r\n"\
+			"Connection: close\r\n"\
+/			"Icy-MetaData: 1\r\n\r\n"};
+*/
+
+	getfmt [] = {"GET /%s HTTP/1.1\r\n"\
+			"Host: %s:%u\r\n"\
+			"Range: bytes=0-\r\n"\
+			"Connection: close\r\n"\
+			"User-Agent: STM-Receiver X-01\r\n\r\n"};
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (*sock = socket(AF_INET, SOCK_STREAM, 0)) )
+		return	$LOG(STS$K_ERROR, "socket() -> %d", errno);
+
+	/*
+	 * Initialize socket structure
+	 */
+	memset( &host, 0, sizeof(host) );
+	host.sin_family = AF_INET;
+	host.sin_port   = htons(runparams.port);
+
+	if ( -1 !=  (status = inet_addr(runparams.hostname)) )
+		host.sin_addr.s_addr = status;
+	else if ( (hp = gethostbyname(runparams.hostname)) )
+		host.sin_addr.s_addr = *(int *)hp->h_addr;
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", runparams.hostname);
+
+	/*
+	 * Try to connect a remote host
+	 */
+	for (i = 1; ; i++)
+		{
+		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
+
+		if ( !(status = connect( *sock,(struct sockaddr *) &host, sizeof(struct sockaddr_in))) )
+			break;
+
+		$LOG(STS$K_ERROR, "connect() -> %d", errno);
+
+		if ( !hp )
+			break;
+		else if ( !hp->h_addr_list[i] )
+			break;
+		else if ( !(host.sin_addr.s_addr = *((int *)hp->h_addr_list[i])) )
+			break;
+		}
+
+	if ( !status )
+		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
+
+	/*
+	 * So, we has established TCP-connection,
+	 * now we ready to make and send HTTP GET request, we expect dialog something like follows:
+
+	->
+		GET /udp/235.0.0.160:1234 HTTP/1.1
+		Host: 185.74.221.226:3500
+		User-Agent: VLC/2.2.1 LibVLC/2.2.1
+		Range: bytes=0-
+		Connection: close
+		Icy-MetaData: 1
+
+	<-
+		HTTP/1.1 200 OK
+		Server: udpxy 1.0-23.9 (prod) standard [Linux 3.13.11-ckt13-ses x86_64]
+		Content-Type:application/octet-stream
+	*/
+	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(runparams.uri), inet_ntoa(host.sin_addr), runparams.port);
+	if ( i != (status = send(*sock, buf, i, 0)) )
+		return	$LOG(STS$K_ERROR, "send() -> %d", errno);
+
+	$LOG(STS$K_INFO, "Sent: '%.*s'", i, buf);
+
+	for (i = 0; !exit_flag; i++ )
+		{
+		/*
+		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+		 */
+		if ( 1 != (status = recv(*sock, &buf[i], 1, 0)) )
+			return	$LOG(STS$K_ERROR, "recv() -> %d", errno);
+
+		if ( (i >= 4 )
+			&& (buf[i-3] == '\r') && (buf[i-2] == '\n')
+			&& (buf[i-1] == '\r') && (buf[i] == '\n') )
+			break;
+		}
+
+	$LOG(STS$K_INFO, "Recvd: '%.*s'", i, buf);
+
+
+	return	STS$K_SUCCESS;
+}
+
+/*
+ *++
+ *  Description:  Performs scan a spool' directory for old files to be deleted.
+ *--
+ */
+void *	purger		(void)
+{
+int	status;
+DIR	*dir;
+struct dirent *dent;
+struct stat	sb;
+time_t	now, past;
+char	sfspec[256], buf[256];
+unsigned short sflen = 0;
+
+	/*
+	 * Construct a file mask
+	 */
+	sflen = sprintf(sfspec, "%.*s-%.*s-", $ASC(runparams.pref),$ASC(runparams.cid));
+
+	while ( !exit_flag )
+		{
+		/*
+		 * Try to open a spool's directory structure to reading
+		 */
+		if ( (dir = opendir ($ASCPTR(runparams.spool))) )
+			{
+			time(&now);
+			past	= now - runparams.keep;
+
+			$TRACE("Start scanning '%.*s'", $ASC(runparams.spool));
+			$TRACE("now = %s", ctime(&now));
+			$TRACE("past = %s", ctime(&past));
+
+			/*
+			 * Run over current file list
+			 */
+			while ( dent = readdir (dir) )
+				{
+//				$TRACE("file: '%s'", dent->d_name);
+
+				if ( strncasecmp (dent->d_name, sfspec, sflen) )
+					continue;
+
+				/*
+				 * Construct a full file specification
+				 */
+				sprintf(buf, "%.*s/%s", $ASC(runparams.spool), dent->d_name);
+
+				if ( stat(buf, &sb) )
+					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
+				else	{
+					$TRACE("Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
+
+					if ( (sb.st_mtime < past) && unlink(buf) )
+						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
+					}
+
+				}
+
+			closedir (dir);
+			}
+		else	{
+			$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(runparams.spool), errno);
+			}
+
+
+		/*
+		 * Sleep for chunk delta time
+		 */
+		sleep(runparams.chunkdt);
+		}
+
+
+	pthread_exit(&status);
+}
+
+/*
+ *++
+ *  Description: compute a has for the given buffer, open a file or switch from has been opened to a new file;
+ *		split source buffer to part to allign file size to chunk size boundary.
+ *  Input:
+ *	src:	source buffer
+ *	srclen:	a datalength in the source buffer
+ *
+ *  Output:
+ *	NONE
+ *
+ *  Return:
+ *	condition code
+ *--
+ */
+int	fragment2file	(
+			char *	src,
+		unsigned	srclen
+			)
+{
+int	status;
+static	fout = 0;
+static unsigned	fnum = 0, sz = 0;
+unsigned buflen = 0;
+static	SHA1Context sha1;
+char	sfspec[256], hash[SHA1HashSize];
+
+	/*
+	 * Is it first file ?
+	 */
+	if ( !fout )
+		{
+		/*
+		 * Construct file name, open file, reset byte writtent counter
+		 */
+		fnum++;
+		sz = 0;
+
+		sprintf(sfspec, "%.*s/%.*s-%.*s-%05.5u.dat", $ASC(runparams.spool),
+					$ASC(runparams.pref),$ASC(runparams.cid), fnum);
+
+		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY, 0)) )
+			return	$LOG(STS$K_ERROR, "open('%s') -> %d", sfspec, errno);
+		else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d", sfspec, fout);
+
+		/*
+		 * Rest SHA1 context
+		 */
+		if ( status = SHA1Reset (&sha1) )
+			return	$LOG(STS$K_ERROR, "SHA1Reset() -> %d", status);
+		}
+
+	/*
+	 * Is there is enough space in the file for a new portion?
+	 */
+	if ( (srclen + sz) <= runparams.filesz )
+		{
+		sz += srclen;
+
+		if ( status = SHA1Input (&sha1, src, srclen) )
+			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen, status);
+
+		if ( srclen != write (fout, src, srclen) )
+			return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
+
+		return	STS$K_SUCCESS;
+		}
+
+	/*
+	 * We need to save a portion of the src into the file, and a rest of src to a new file
+	 */
+	buflen = srclen + sz - runparams.filesz;
+
+	if ( status = SHA1Input (&sha1, src, srclen - buflen) )
+		return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen - buflen, status);
+
+	if ( (srclen - buflen) != write (fout, src, srclen - buflen) )
+		return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
+
+	/*
+	 * Close current file, we will start recording a new file
+	 */
+	if ( status = SHA1Result (&sha1, hash) )
+		return	$LOG(STS$K_ERROR, "SHA1Result() -> %d", status);
+
+	if ( close(fout) )
+		return	$LOG(STS$K_ERROR, "close(%d) -> %d", fout, errno);
+
+	$LOG(STS$K_INFO, "Closed %u file.", fout);
+
+	sz = fout = 0;
+
+	return fragment2file(src + srclen - buflen, buflen);
+}
+
+/*
+ *++
+ *  Description: a main thread performs receiving multimedia stream over HTTP, create a pool of files
+ *		basing on chunk size parameter. We allway align a file size to chunk's size boundary.
+ *
+ *  Imlicit input:
+ *
+ *	runparams:	configuration vector
+ *
+ *--
+ */
+void *	receiver	(void)
+{
+int	status, sock = 0;
+char	buf[4096];
+
+	if ( !(1 & (status = open_http_stream(&sock))) )
+		{
+		$LOG(status, "open_http_stream() -> %d", status);
+		pthread_exit(&status);
+		}
+
+	/*
+	 * So, at the point we must be ready to reading a multimedia data stream from the socket
+	 * main loop ...
+	 */
+	while ( !exit_flag )
+		{
+		/*
+		 * Get a next portion of the media stream from the socket network buffer
+		 */
+		if ( 0 > (status = recv(sock, buf, sizeof(buf), 0)) )
+			{
+			$LOG(STS$K_ERROR, "recv() -> %d", errno);
+			break;
+			}
+		else if ( !status )
+			continue;
+//		else	$TRACE("Got %u bytes", status);
+
+		if ( !(1 & fragment2file(buf, status)))
+			{
+			$LOG(STS$K_ERROR, "fragment2file(%u bytes)", status);
+			break;
+			}
+
+
+		}
+
+	pthread_exit(&status);
+}
+
+int	main	(int argc, char *argv[])
+{
+int	status, *pstatus;
+pthread_t rtid, ptid;
+
+	/*
+	 * Is there a minimum arguments?
+	 */
+	if ( argc < 2)
+		return	usage();
+
+	/*
+	 * Process command line arguments
+	 */
+	if ( ! (1 & (status = getparams(argc, argv))) )
+		return	status;
+
+	/*
+	 * Check for presence mandatory parameters, validate & compute run params
+	 */
+	if ( ! (1 & (status = chkparams())) )
+		return	status;
+
+	outparams ();
+
+	/*
+	 * Start HTTP/TCP stream receiver receiver thread
+	 */
+	 if ( status = pthread_create(&rtid, 0, receiver, 0 ))
+		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+
+	/*
+	 * Start
+	 */
+	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
+		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+
+	while ( !exit_flag )
+		{
+		/*
+		 * Do something ...
+		 */
+		}
+
+	/*
+	 * Wait for exiting threads ...
+	 */
+	if ( status = pthread_join (&rtid, &pstatus ))
+		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+
+	if ( status = pthread_join (&ptid, &pstatus ))
+		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+
+
+	return	STS$K_SUCCESS;
+}
