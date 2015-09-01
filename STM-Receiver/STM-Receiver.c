@@ -1,7 +1,11 @@
 /*
 **++
 **
-**  Abstract: A command line utility to performs a receiving multimedia stream over HTTP,
+**  Environment: Unix, OpenVMS, Windows
+**
+**  Abstract: Streaming-System project
+**
+**  Description: A command line utility to performs a receiving multimedia stream over HTTP,
 **		accumulating in to a pool of files according control options.
 **
 **  Author: Ruslan R. Laishev

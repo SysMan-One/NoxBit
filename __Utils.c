@@ -8,6 +8,7 @@
 **  Modification history:
 **
 **	25-AUG-2015	RRL	Restored from memory after deletion.
+**	 1-SEP-2015	RRL	Added startlet$dumphex().
 **
 **
 */
@@ -15,8 +16,92 @@
 #include	<stdio.h>
 #include	<stdarg.h>
 #include	<time.h>
+#include	<ctype.h>
 
 #include	"__Utils.h"
+
+
+/*
+ *++
+ *  Description: dump byte array to sys$output in hex
+ *
+ *--
+ */
+void	__starlet$dumphex	(
+		const void *	__fi,
+		unsigned	__li,
+		const void *	src,
+		unsigned short	srclen
+			)
+{
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
+	out[6 + 16 * 3 + 2 + 16 + 1];
+unsigned char *srcp = src, low, high;
+unsigned olen, i, j;
+struct tm *tm_ptr;
+time_t now;
+
+	/*
+	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
+	*/
+	time(&now);
+	tm_ptr = localtime(&now);
+
+	olen = sprintf (out, lfmt,
+		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
+		__fi, __li);
+
+	puts(out);
+
+	memset(out, ' ', sizeof(out));
+
+	/*
+	** Format variable part of string line
+	*/
+	for (i = 0; i < ((srclen / 16));  i++)
+		{
+		sprintf(out, "\t+%02.2x  ", i * 16);
+		memset(out + 6, ' ', sizeof(out) - 6);
+
+		for (j = 0; j < 16; j++, srcp++)
+			{
+			high = (*srcp) >> 4;
+			low = (*srcp) & 0x0f;
+
+			out[6 + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
+			out[6 + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
+
+			out[6 + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
+			}
+
+		out[sizeof(out)] = '\0';
+		puts (out);
+		}
+
+	if ( srclen % 16 )
+		{
+		sprintf(out, "\t+%02.2x  ", i * 16);
+		memset(out + 6, ' ', sizeof(out) - 6);
+
+		for (j = 0; j < srclen % 16; j++, srcp++)
+			{
+			high = (*srcp) >> 4;
+			low = (*srcp) & 0x0f;
+
+			out[6 + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
+			out[6 + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
+
+			out[6 + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
+			}
+
+		out[sizeof(out)] = '\0';
+		puts (out);
+		}
+
+}
+
+
 
 /*
  *++

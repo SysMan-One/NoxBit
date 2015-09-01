@@ -20,6 +20,15 @@
 #ifndef	__STARLET$UTILS__
 #define __STARLET$UTILS__	1
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+
+
+
+
 /* Return minimal value from two given integers		*/
 #define	$MIN(x, y)       ( (x > y)?y:x )
 
@@ -94,5 +103,13 @@ typedef	struct _asc
 #define $ASCPTR(a)	(a.sts)
 #define	$ASC(a)		(a.len),(a.sts)
 #define	$ASCP(a)	(((ASC *) a)->len),(((ASC *) a)->sts)
+
+#define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
+void	__starlet$dumphex	(const void *__fi, unsigned __li, const void *src, unsigned short srclen);
+
+#ifdef __cplusplus
+}
+#endif
+
 
 #endif	/*	__STARLET$UTILS__	*/
