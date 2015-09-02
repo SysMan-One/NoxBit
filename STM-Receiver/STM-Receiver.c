@@ -148,7 +148,7 @@ struct opts	{
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
-struct timeval 	tmo = {7, 0}; /* Global network I/O timeout	*/
+struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
 
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
@@ -451,29 +451,32 @@ char	buf[1024],
 	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
 		return	$LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
 
-	FD_ZERO(&infdset);
-	FD_SET(*sock, &infdset);
-
-	for (i = 0; !exit_flag; i++ )
+	for (i = 0; !exit_flag; )
 		{
 		/*
 		 * Wait for incoming data ...
 		 */
+		FD_ZERO(&infdset);
+		FD_SET(*sock, &infdset);
+
 		if( 0 >  (status = select(*sock + 1, &infdset, NULL, NULL, &tmo)) )
 			return	$LOG(STS$K_ERROR, "select() -> %d", errno);
-		else if ( !FD_ISSET(*sock, &infdset) )
+		else if( !FD_ISSET(*sock, &infdset) )
 			continue;
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
-		if ( 1 != (status = recv(*sock, &buf[i], 1, 0)) )
+		if ( 0 > (status = recv(*sock, &buf[i], 1, 0)) )
 			return	$LOG(STS$K_ERROR, "recv() -> %d", errno);
+		else if ( !status )
+			continue;
 
 		if ( (i >= 4 )
 			&& (buf[i-3] == '\r') && (buf[i-2] == '\n')
 			&& (buf[i-1] == '\r') && (buf[i] == '\n') )
 			break;
+		i++;
 		}
 
 	$LOG(STS$K_INFO, "Recvd: '%.*s'", i, buf);
@@ -512,9 +515,9 @@ unsigned short sflen = 0;
 			time(&now);
 			past	= now - runparams.keep;
 
-			$TRACE("Start scanning '%.*s'", $ASC(runparams.spool));
-			$TRACE("now = %s", ctime(&now));
-			$TRACE("past = %s", ctime(&past));
+//			$TRACE("Start scanning '%.*s'", $ASC(runparams.spool));
+//			$TRACE("now = %s", ctime(&now));
+//			$TRACE("past = %s", ctime(&past));
 
 			/*
 			 * Run over current file list
@@ -534,11 +537,11 @@ unsigned short sflen = 0;
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
 				else	{
-					$TRACE("Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
+//					$TRACE("Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
 
 					if ( (sb.st_mtime < past) && unlink(buf) )
 						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-					}
+				}
 
 				}
 
@@ -552,7 +555,7 @@ unsigned short sflen = 0;
 		/*
 		 * Sleep for chunk delta time
 		 */
-		sleep(runparams.chunkdt);
+		sleep(runparams.chunkdt * 2);
 		}
 
 
@@ -677,9 +680,6 @@ fd_set	infdset;
 		pthread_exit(&status);
 		}
 
-	FD_ZERO(&infdset);
-	FD_SET(sock, &infdset);
-
 	/*
 	 * So, at the point we must be ready to reading a multimedia data stream from the socket
 	 * main loop ...
@@ -689,9 +689,15 @@ fd_set	infdset;
 		/*
 		 * Wait for incoming data ...
 		 */
+		FD_ZERO(&infdset);
+		FD_SET(sock, &infdset);
+
 		if( 0 >  (status = select(sock + 1, &infdset, NULL, NULL, &tmo)) )
-			return	$LOG(STS$K_ERROR, "select() -> %d", errno);
-		else if ( !FD_ISSET(sock, &infdset) )
+			{
+			$LOG(STS$K_ERROR, "select() -> %d", errno);
+			break;
+			}
+		else if( !FD_ISSET(sock, &infdset) )
 			continue;
 
 		/*
@@ -714,6 +720,11 @@ fd_set	infdset;
 
 
 		}
+
+	/*
+	 * Something went wrong ... set global exit_flag !!!
+	 */
+	exit_flag = status;
 
 	pthread_exit(&status);
 }
