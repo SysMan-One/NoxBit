@@ -33,6 +33,7 @@
 **	27-AUG-2015	RRL	Added old files cleanup-er thread.
 **	31-AUG-2015	RRL	Introduced filedt - a duration of mediastream in a single file;
 **				now file size is allways aligned to chunk size boundary!!!
+**	 2-AUG-2015	RRL	Added network I/O timeouts handling.
 **
 **--
 */
@@ -56,6 +57,7 @@
 	#include	<fcntl.h>
 	#include	<dirent.h>
 	#include	<unistd.h>
+	#include	<sys/select.h>
 #endif
 
 #include	"SHA1.h"
@@ -146,6 +148,7 @@ struct opts	{
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
+struct timeval 	tmo = {7, 0}; /* Global network I/O timeout	*/
 
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
@@ -358,6 +361,7 @@ int	open_http_stream(
 			)
 {
 int	status, i;
+fd_set	infdset;
 struct hostent * hp = NULL;
 struct sockaddr_in host;
 char	buf[1024],
@@ -441,8 +445,25 @@ char	buf[1024],
 
 	$LOG(STS$K_INFO, "Sent: '%.*s'", i, buf);
 
+	/*
+	 * Set socket mote to non-BLOCKED mode to performs a timeout handling
+	 */
+	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
+		return	$LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
+
+	FD_ZERO(&infdset);
+	FD_SET(*sock, &infdset);
+
 	for (i = 0; !exit_flag; i++ )
 		{
+		/*
+		 * Wait for incoming data ...
+		 */
+		if( 0 >  (status = select(*sock + 1, &infdset, NULL, NULL, &tmo)) )
+			return	$LOG(STS$K_ERROR, "select() -> %d", errno);
+		else if ( !FD_ISSET(*sock, &infdset) )
+			continue;
+
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
@@ -648,6 +669,7 @@ void *	receiver	(void)
 {
 int	status, sock = 0;
 char	buf[4096];
+fd_set	infdset;
 
 	if ( !(1 & (status = open_http_stream(&sock))) )
 		{
@@ -655,12 +677,23 @@ char	buf[4096];
 		pthread_exit(&status);
 		}
 
+	FD_ZERO(&infdset);
+	FD_SET(sock, &infdset);
+
 	/*
 	 * So, at the point we must be ready to reading a multimedia data stream from the socket
 	 * main loop ...
 	 */
 	while ( !exit_flag )
 		{
+		/*
+		 * Wait for incoming data ...
+		 */
+		if( 0 >  (status = select(sock + 1, &infdset, NULL, NULL, &tmo)) )
+			return	$LOG(STS$K_ERROR, "select() -> %d", errno);
+		else if ( !FD_ISSET(sock, &infdset) )
+			continue;
+
 		/*
 		 * Get a next portion of the media stream from the socket network buffer
 		 */
