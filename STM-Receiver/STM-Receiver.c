@@ -75,8 +75,8 @@
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
-#define	STMS$K_MAXFILES		32
-#define	STMS$K_MAXCHUNKS	1024
+#define	STMS$K_MAXFILES		128
+#define	STMS$K_MAXCHUNKS	32
 
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool,			/* A directory root to keep accumulated files	*/
@@ -90,7 +90,9 @@ typedef struct	_runparams	{ /* A global configuration vector */
 			trace;			/* Produce extensible diagnostic output		*/
 
 	time_t		keep,			/* A time to keep stream			*/
-			chunkdt,		/* A duration of video fragment in the chunk	*/
+			chunkdt,		/* A duration of video fragment in the chunk,	*/
+						/* by another words a number of pieces in the	*/
+						/* single  file.				*/
 			filedt;			/* A stream duration keed in the single file	*/
 
 	int		iochan;			/* A network I/O channel			*/
@@ -101,9 +103,6 @@ typedef struct	_runparams	{ /* A global configuration vector */
 
 	ASC		uri;			/* A server side URI				*/
 	} RUNPARAMS;
-
-char	files	[STMS$K_MAXFILES];
-char	pieces	[STMS$K_MAXCHUNKS][SHA1HashSize];
 
 RUNPARAMS runparams = {
 		{$ASCINI("/tmp")},
@@ -149,6 +148,33 @@ struct opts	{
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
+
+
+pthread_mutex_t tor_lock = PTHREAD_MUTEX_INITIALIZER;
+unsigned	tfiles = 0;		/* A number of files in the current torrent		*/
+
+char	fnames[STMS$K_MAXFILES] [MAXNAMLEN]; /* Array to keep file names in the current torrent	*/
+					/* Array to keep chunk's hashes				*/
+char	chunkhashes[STMS$K_MAXFILES] [STMS$K_MAXCHUNKS] [ SHA1HashSize];
+
+/*
+ * Description: Add file at tail of the fnames list
+*/
+int	add_file	(
+		const char *	fname,
+		unsigned short	fnlen
+			)
+{
+	pthread_mutex_lock(&tor_lock);
+
+	if ( (tfiles + 1) > STMS$K_MAXFILES )
+		{
+		memmove(fnames, &fnames[1], sizeof(fnames) - sizeof(fnames[0]));
+
+		}
+
+	pthread_mutex_unlock (&tor_lock);
+}
 
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
