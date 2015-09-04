@@ -61,7 +61,7 @@ time_t now;
 	*/
 	for (i = 0; i < ((srclen / 16));  i++)
 		{
-		sprintf(out, "\t+%02.2x  ", i * 16);
+		sprintf(out, "\t+%02x  ", i * 16);
 		memset(out + 6, ' ', sizeof(out) - 6);
 
 		for (j = 0; j < 16; j++, srcp++)
@@ -81,7 +81,7 @@ time_t now;
 
 	if ( srclen % 16 )
 		{
-		sprintf(out, "\t+%02.2x  ", i * 16);
+		sprintf(out, "\t+%02x  ", i * 16);
 		memset(out + 6, ' ', sizeof(out) - 6);
 
 		for (j = 0; j < srclen % 16; j++, srcp++)

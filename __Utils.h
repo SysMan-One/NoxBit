@@ -41,17 +41,26 @@ extern "C" {
 #pragma	pack	(8)
 
 typedef	struct	__entry	{
-	void	*left, * right;
+	struct	__entry * left, * right;
 } ENTRY;
 
 typedef	struct	__queue	{
-	void	*head, *tail;
-	volatile long long lock;
-	unsigned count;
+	ENTRY  *head, *tail;
+	int		lock;
+	unsigned	count;
 } QUEUE;
 
 #pragma	pack	(pop)
-
+/*
+ * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
+ *
+ * Input:
+ *	lock:	a pointer to longword, to accept a lock flag
+ *
+ * Return:
+ *	SS$_NORMAL
+ *	SS$_ABORT
+ */
 inline	static int __starlet$lockspin (int * lock)
 {
 unsigned i = 0xffffffffU;
@@ -62,6 +71,15 @@ unsigned i = 0xffffffffU;
 	return	i ? SS$_NORMAL : SS$_ABORT;
 }
 
+/*
+ * Description: Release has been set lock flag, set the lock fvalue to 0.
+ *
+ * Input:
+ *	lock:	a pointer to longword, to accept a lock flag
+ *
+ * Return:
+ *	SS$_NORMAL
+ */
 inline	static	int __starlet$unlockspin (int * lock)
 {
 	__sync_lock_release(lock);
@@ -82,7 +100,7 @@ inline	static	int __starlet$unlockspin (int * lock)
  * Return:
  *	condition code
  */
-inline static int __starlet$insqtail (const void * que, const void * ent, unsigned * count)
+inline static int __starlet$insqtail (void * que, void * ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
 ENTRY *	_entold, *_entnew = ent;
@@ -102,8 +120,8 @@ ENTRY *	_entold, *_entnew = ent;
 	*count = _que->count;
 
 	if ( _entold = _que->tail )
-		_entold->right	= ent;
-	else	_que->head	= ent;
+		_entold->right	= _entnew;
+	else	_que->head	= _entnew;
 
 	_entnew->left	= _entold;
 	_entnew->right	= NULL;
@@ -133,7 +151,7 @@ ENTRY *	_entold, *_entnew = ent;
  * Return:
  *	condition code
  */
-inline static int __starlet$insqhead (const void * que, const void * ent, unsigned * count)
+inline static int __starlet$insqhead (void * que, void * ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
 ENTRY *	_entold, *_entnew = ent;
@@ -186,7 +204,7 @@ ENTRY *	_entold, *_entnew = ent;
  * Return:
  *	condition code
  */
-inline static int __starlet$remqtail (const void * que, const void **ent, unsigned * count)
+inline static int __starlet$remqtail (void * que, void **ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
 ENTRY *	_entleft, * _entright = NULL;
@@ -224,7 +242,7 @@ ENTRY *	_entleft, * _entright = NULL;
 	__starlet$unlockspin(&_que->lock);
 
 
-	*ent	= _entleft;
+	*ent	= _entright;
 
 	return	SS$_NORMAL;
 }
@@ -244,7 +262,7 @@ ENTRY *	_entleft, * _entright = NULL;
  * Return:
  *	condition code
  */
-inline static int __starlet$remqhead (const void * que, const void **ent, unsigned * count)
+inline static int __starlet$remqhead (void * que, void **ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
 ENTRY *	_entleft = NULL, * _entright;
@@ -280,11 +298,17 @@ ENTRY *	_entleft = NULL, * _entright;
 	 */
 	__starlet$unlockspin(&_que->lock);
 
-	*ent	= _entright;
+	*ent	= _entleft;
 
 	return	SS$_NORMAL;
 }
 
+
+#define	$INSQHEAD(que, ent, count)	__starlet$insqhead (que, ent, count)
+#define	$INSQTAIL(que, ent, count)	__starlet$insqtail (que, ent, count)
+
+#define	$REMQHEAD(que, ent, count)	__starlet$remqhead (que, ent, count)
+#define	$REMQTAIL(que, ent, count)	__starlet$remqtail (que, ent, count)
 
 
 /* Return minimal value from two given integers		*/

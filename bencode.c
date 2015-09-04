@@ -72,7 +72,7 @@ char	buf[32];
 	/*
 	 * Encode Int into the char buffer
 	 */
-	len = sprintf(buf, "i%de", src);
+	len = sprintf(buf, "i%de", *src);
 
 	/*
 	 * Check free spece in the output buffer

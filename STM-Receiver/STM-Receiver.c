@@ -76,7 +76,7 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
 #define	STMS$K_MAXFILES		128
-#define	STMS$K_MAXCHUNKS	32
+#define	STMS$K_MAXCHUNKS	64
 
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool,			/* A directory root to keep accumulated files	*/
@@ -119,18 +119,19 @@ RUNPARAMS runparams = {
 
 		0,
 		"",
-		80
-		};
+		80,
+		{$ASCINI("/")}
+};
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
 #define OPTS$K_STR	1		/* Parameter is string			*/
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
 
 struct opts	{
-		char	name[16];	/* Options name							*/
+		char	name[16];	/* Options name				*/
 		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer					*/
-		int	type;		/* Vlaue type, see OPTS$K_* constants				*/
+		size_t	sz;		/* A size of target buffer		*/
+		int	type;		/* Value type, see OPTS$K_* constants	*/
 	} optstbl [] = {
 		{"stmurl",	&runparams.stmurl, sizeof(runparams.stmurl.sts),	OPTS$K_STR},
 		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
@@ -149,32 +150,15 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
 
+struct	entfname	{	/* Array to keep files and piece haseh in the current torrent	*/
+	ENTRY	links;
+	ASC	fname;				/* Filename	*/
+	unsigned hashidx;
+	char	hash[STMS$K_MAXCHUNKS] [SHA1HashSize];	/* Piece hashes	*/
+} entfname [STMS$K_MAXFILES];
 
-pthread_mutex_t tor_lock = PTHREAD_MUTEX_INITIALIZER;
-unsigned	tfiles = 0;		/* A number of files in the current torrent		*/
+QUEUE	freeflist, busyflist;	/* Free and busy list of file entry	*/
 
-char	fnames[STMS$K_MAXFILES] [MAXNAMLEN]; /* Array to keep file names in the current torrent	*/
-					/* Array to keep chunk's hashes				*/
-char	chunkhashes[STMS$K_MAXFILES] [STMS$K_MAXCHUNKS] [ SHA1HashSize];
-
-/*
- * Description: Add file at tail of the fnames list
-*/
-int	add_file	(
-		const char *	fname,
-		unsigned short	fnlen
-			)
-{
-	pthread_mutex_lock(&tor_lock);
-
-	if ( (tfiles + 1) > STMS$K_MAXFILES )
-		{
-		memmove(fnames, &fnames[1], sizeof(fnames) - sizeof(fnames[0]));
-
-		}
-
-	pthread_mutex_unlock (&tor_lock);
-}
 
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
@@ -234,9 +218,10 @@ char	port[16];
 	/*
 	 * Validate : keep > filedt > chunkdt
 	 */
-	runparams.keep		= $RANGE(runparams.keep, STMS$K_MINDELTA, STMS$K_MINDELTA  * 13);
-	runparams.chunkdt	= $RANGE(runparams.chunkdt, STMS$K_MINDELTA, runparams.filedt);
-	runparams.filedt	= $RANGE(runparams.filedt, STMS$K_MINDELTA, STMS$K_MINDELTA * 5);
+	runparams.chunkdt	= $RANGE(runparams.chunkdt, STMS$K_MINDELTA, STMS$K_MINDELTA * 13);
+	runparams.filedt	= runparams.chunkdt * ((runparams.filedt / runparams.chunkdt) + 1);
+	runparams.filedt	= runparams.chunkdt * $MIN(STMS$K_MAXCHUNKS, runparams.filedt/runparams.chunkdt);
+	runparams.keep		= runparams.filedt * ((runparams.keep / runparams.filedt) + 1);
 
 	/*
 	 * Compute a size of the videofragment by using fragment's chunk duration and bitrate,
@@ -248,11 +233,6 @@ char	port[16];
 
 	if ( !(runparams.filesz = runparams.filedt * runparams.chunksz) )
 		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runparams.bitrate, runparams.filedt);
-
-	/*
-	 * Recompute a whole file duration
-	 */
-	runparams.filedt = runparams.filesz / runparams.bitrate;
 
 	return	STS$K_SUCCESS;
 }
@@ -477,6 +457,9 @@ char	buf[1024],
 	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
 		return	$LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
 
+	/*
+	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+	 */
 	for (i = 0; !exit_flag; )
 		{
 		/*
@@ -491,17 +474,21 @@ char	buf[1024],
 			continue;
 
 		/*
-		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+		 * Get a next byte from the network buffer
 		 */
 		if ( 0 > (status = recv(*sock, &buf[i], 1, 0)) )
 			return	$LOG(STS$K_ERROR, "recv() -> %d", errno);
 		else if ( !status )
 			continue;
 
+		/*
+		 * <CR><LF><CR><LF> ?
+		 */
 		if ( (i >= 4 )
 			&& (buf[i-3] == '\r') && (buf[i-2] == '\n')
 			&& (buf[i-1] == '\r') && (buf[i] == '\n') )
 			break;
+
 		i++;
 		}
 
@@ -567,7 +554,7 @@ unsigned short sflen = 0;
 
 					if ( (sb.st_mtime < past) && unlink(buf) )
 						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-				}
+					}
 
 				}
 
@@ -590,11 +577,11 @@ unsigned short sflen = 0;
 
 /*
  *++
- *  Description: compute a has for the given buffer, open a file or switch from has been opened to a new file;
- *		split source buffer to part to allign file size to chunk size boundary.
+ *  Description: compute a hash for the given buffer, open a file or switch from has been opened to a new file;
+ *		split source buffer to parts to allign file size to chunk size boundary.
  *  Input:
  *	src:	source buffer
- *	srclen:	a datalength in the source buffer
+ *	srclen:	a data length in the source buffer
  *
  *  Output:
  *	NONE
@@ -609,46 +596,121 @@ int	fragment2file	(
 			)
 {
 int	status;
-static	fout = 0;
-static unsigned	fnum = 0, sz = 0;
-unsigned buflen = 0;
+static	int fout = 0;
+static unsigned	fnum = 0, filelen = 0, chunklen = 0;
+unsigned restbytes = 0;
 static	SHA1Context sha1;
-char	sfspec[256], hash[SHA1HashSize];
+static struct entfname * __fent;
+char	sfspec[256];
 
-	/*
-	 * Is it first file ?
-	 */
 	if ( !fout )
 		{
 		/*
+		 * Get from the list a next file name entry from free list
+		 */
+		if ( !(1 & $REMQHEAD(&freeflist, &__fent, &status)) )
+			{
+			/*
+			 * No free file name entry? Then remove an 'oldest' from the 'busy list'
+			 */
+			if ( !(1 & $REMQHEAD(&busyflist, &__fent, &status)) )
+				return	$LOG(STS$K_FATAL, "No free file slot, status=%d!!!", status);
+
+			$LOG(STS$K_INFO, "Removed '%.*s' from torrent", $ASC(__fent->fname));
+			}
+
+		/*
 		 * Construct file name, open file, reset byte writtent counter
 		 */
-		fnum++;
-		sz = 0;
+		fnum++;			/* Switch to next file index			*/
+		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
+					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s/%.*s-%.*s-%05.5u.dat", $ASC(runparams.spool),
+		sprintf(sfspec, "%.*s/%.*s-%.*s-%05u.dat", $ASC(runparams.spool),
 					$ASC(runparams.pref),$ASC(runparams.cid), fnum);
 
+		/*
+		 * Set/Reset filename and has's counter
+		 */
+		$ASCLEN(__fent->fname) = sprintf($ASCPTR(__fent->fname), "%.*s-%.*s-%05u.dat",
+					$ASC(runparams.pref),$ASC(runparams.cid), fnum);
+		__fent->hashidx = 0;
+
+		/*
+		 * Create file ...
+		 */
 		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY, 0)) )
 			return	$LOG(STS$K_ERROR, "open('%s') -> %d", sfspec, errno);
 		else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d", sfspec, fout);
 
 		/*
-		 * Rest SHA1 context
+		 * Initialize/Reset SHA1 context
 		 */
 		if ( status = SHA1Reset (&sha1) )
 			return	$LOG(STS$K_ERROR, "SHA1Reset() -> %d", status);
+
+		/*
+		 * Add new file entry into the torrent
+		 */
+		if ( !(1 & $INSQTAIL(&busyflist, __fent, &status)) )
+			return	$LOG(STS$K_FATAL, "Cannot insert a new entry '%.*s' into torrent", $ASC(__fent->fname));
+
+		$LOG(STS$K_INFO, "Added '%.*s' to torrent, index = #%u", $ASC(__fent->fname), status);
+		}
+
+
+	/*
+	 * Do we need to switch to a next chunk/piece ?
+	 */
+	restbytes = (chunklen + srclen) > runparams.chunksz ? (chunklen + srclen) % runparams.chunksz : 0;
+	if ( restbytes )
+		{
+		/*
+		 * Add last source portion in the current hash
+		 */
+		if ( status = SHA1Input (&sha1, src, srclen - restbytes) )
+			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen - restbytes, status);
+
+		/*
+		 * Store hash of the current piece
+		 */
+		if ( status = SHA1Result (&sha1, __fent->hash[__fent->hashidx]) )
+			return	$LOG(STS$K_ERROR, "SHA1Result() -> %d", status);
+
+//		$DUMPHEX(__fent->hash[__fent->hashidx], SHA1HashSize);
+
+		/*
+		 * Switch to a next piece
+		 */
+		if ( (++__fent->hashidx) > STMS$K_MAXCHUNKS )
+			return	$LOG(STS$K_FATAL, "Too many chunks '%.*s', %u (is allowed %u)",
+				$ASC(__fent->fname), __fent->hashidx, STMS$K_MAXCHUNKS);
+
+		chunklen = restbytes;
+//		$TRACE("fname.hashidx = %u", __fent->hashidx);
+
+		/*
+		 * Reset hash's context and add a rest of source into the hash
+		 */
+		if ( status = SHA1Reset (&sha1) )
+			return	$LOG(STS$K_ERROR, "SHA1Reset() -> %d", status);
+
+		if ( status = SHA1Input (&sha1, src + srclen - restbytes, restbytes) )
+			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", restbytes, status);
+		}
+	else	{
+		if ( status = SHA1Input (&sha1, src, srclen) )
+			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen, status);
+
+		chunklen += srclen;
 		}
 
 	/*
 	 * Is there is enough space in the file for a new portion?
 	 */
-	if ( (srclen + sz) <= runparams.filesz )
+	if ( (srclen + filelen) <= runparams.filesz )
 		{
-		sz += srclen;
-
-		if ( status = SHA1Input (&sha1, src, srclen) )
-			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen, status);
+		filelen += srclen;
 
 		if ( srclen != write (fout, src, srclen) )
 			return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
@@ -656,31 +718,26 @@ char	sfspec[256], hash[SHA1HashSize];
 		return	STS$K_SUCCESS;
 		}
 
+
 	/*
 	 * We need to save a portion of the src into the file, and a rest of src to a new file
 	 */
-	buflen = srclen + sz - runparams.filesz;
+	restbytes = srclen + filelen - runparams.filesz;
 
-	if ( status = SHA1Input (&sha1, src, srclen - buflen) )
-		return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen - buflen, status);
-
-	if ( (srclen - buflen) != write (fout, src, srclen - buflen) )
+	if ( (srclen - restbytes) != write (fout, src, srclen - restbytes) )
 		return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
 
 	/*
 	 * Close current file, we will start recording a new file
 	 */
-	if ( status = SHA1Result (&sha1, hash) )
-		return	$LOG(STS$K_ERROR, "SHA1Result() -> %d", status);
-
 	if ( close(fout) )
-		return	$LOG(STS$K_ERROR, "close(%d) -> %d", fout, errno);
+		return	$LOG(STS$K_ERROR, "close('%.*s'/%d) -> %d", $ASC(__fent->fname), fout, errno);
 
-	$LOG(STS$K_INFO, "Closed %u file.", fout);
+	$LOG(STS$K_INFO, "Closed '%.*s', handle=%u.", $ASC(__fent->fname), fout);
 
-	sz = fout = 0;
+	filelen  = fout = 0;
 
-	return fragment2file(src + srclen - buflen, buflen);
+	return fragment2file(src + srclen - restbytes, restbytes);
 }
 
 /*
@@ -743,8 +800,6 @@ fd_set	infdset;
 			$LOG(STS$K_ERROR, "fragment2file(%u bytes)", status);
 			break;
 			}
-
-
 		}
 
 	/*
@@ -758,6 +813,7 @@ fd_set	infdset;
 int	main	(int argc, char *argv[])
 {
 int	status, *pstatus;
+unsigned i, count = 0;
 pthread_t rtid, ptid;
 
 	/*
@@ -781,6 +837,13 @@ pthread_t rtid, ptid;
 	outparams ();
 
 	/*
+	 * Initialize filenames list
+	 */
+	for (i = 0; i < (sizeof(entfname)/sizeof(entfname[0])); i++)
+		$INSQTAIL(&freeflist, &entfname[i], &count);
+
+
+	/*
 	 * Start HTTP/TCP stream receiver receiver thread
 	 */
 	 if ( status = pthread_create(&rtid, 0, receiver, 0 ))
@@ -802,10 +865,10 @@ pthread_t rtid, ptid;
 	/*
 	 * Wait for exiting threads ...
 	 */
-	if ( status = pthread_join (&rtid, &pstatus ))
+	if ( status = pthread_join (rtid, &pstatus ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	if ( status = pthread_join (&ptid, &pstatus ))
+	if ( status = pthread_join (ptid, &pstatus ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
 
