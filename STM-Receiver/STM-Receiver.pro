@@ -17,4 +17,5 @@ HEADERS += \
     ../__Utils.h \
     ../sha1.h \
     ../bencode.h \
-    ../ssdef.h
+    ../ssdef.h \
+    ../libdef.h

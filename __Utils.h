@@ -12,7 +12,10 @@
 **
 **  Modification history:
 **
-**	21-AUG-201	RRL	Added $ISINRANGE macro &  routine.
+**	21-AUG-2015	RRL	Added $ISINRANGE macro &  routine.
+**	 2-SEP-2015	RRL	Added ins/rem[queue]head/tail routines;
+**				added Lock/Unlock Spinlock routines based on article at:
+**				https://attractivechaos.wordpress.com/2011/10/06/multi-threaded-programming-efficiency-of-locking/
 **
 **
 */
@@ -24,9 +27,288 @@
 extern "C" {
 #endif
 
+#include	"ssdef.h"
+#include	"libdef.h"
+
+
+#pragma	pack	(push)
+#pragma	pack	()
+
+/*
+ * Linked List type & macros definitions
+ */
+#pragma	pack (push)
+#pragma	pack	(8)
+
+typedef	struct	__entry	{
+	struct	__entry * left, * right;
+} ENTRY;
+
+typedef	struct	__queue	{
+	ENTRY  *head, *tail;
+	int		lock;
+	unsigned	count;
+} QUEUE;
+
+#pragma	pack	(pop)
+/*
+ * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
+ *
+ * Input:
+ *	lock:	a pointer to longword, to accept a lock flag
+ *
+ * Return:
+ *	SS$_NORMAL
+ *	SS$_ABORT
+ */
+inline	static int __starlet$lockspin (int * lock)
+{
+unsigned i = 0xffffffffU;
+
+	for ( ; i && __sync_lock_test_and_set(lock, 1); i--)
+		for (; i && (*lock); i--);
+
+	return	i ? SS$_NORMAL : SS$_ABORT;
+}
+
+/*
+ * Description: Release has been set lock flag, set the lock fvalue to 0.
+ *
+ * Input:
+ *	lock:	a pointer to longword, to accept a lock flag
+ *
+ * Return:
+ *	SS$_NORMAL
+ */
+inline	static	int __starlet$unlockspin (int * lock)
+{
+	__sync_lock_release(lock);
+
+	return	SS$_NORMAL;
+}
+
+/*
+ * Description: Insert a new entry at tail of the queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *	ent:	New ENTRY pointer
+ *
+ * Output:
+ *	count:	A count of entries in the QUEUE before inserting
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$insqtail (void * que, void * ent, unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_entold, *_entnew = ent;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent || !count )
+		return	SS$_ACCVIO;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	*count = _que->count;
+
+	if ( _entold = _que->tail )
+		_entold->right	= _entnew;
+	else	_que->head	= _entnew;
+
+	_entnew->left	= _entold;
+	_entnew->right	= NULL;
+	_que->tail	= _entnew;
+
+	_que->count++;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+	return	SS$_NORMAL;
+}
+
+
+/*
+ * Description: Insert a new entry at head of the queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *	ent:	New ENTRY pointer
+ *
+ * Output:
+ *	count:	A count of entries in the QUEUE before inserting
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$insqhead (void * que, void * ent, unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_entold, *_entnew = ent;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent || !count )
+		return	SS$_ACCVIO;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	*count = _que->count;
+
+	if ( _entold = _que->head )
+		{
+		_entold->left	= ent;
+		}
+	else	_que->head = ent;
+
+	_entnew->right	= _entold;
+	_entnew->left	= NULL;
+	_que->head = _entnew;
+
+	_que->count++;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+
+	return	SS$_NORMAL;
+}
+
+/*
+ * Description: Remove an entry from the tail of the queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *
+ * Output:
+ *	ent:	A removed entry
+ *	count:	A count of entries in the QUEUE before inserting
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$remqtail (void * que, void **ent, unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_entleft, * _entright = NULL;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent || !count )
+		return	SS$_ACCVIO;
+
+	if ( !(*count = _que->count) )
+		return LIB$_QUEWASEMP;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	if ( _entright = _que->tail )
+		{
+		if ( _entleft = _entright->left )
+			_entleft->right = NULL;
+
+		_que->tail = _entleft;
+		}
+
+	if ( _que->count )
+		_que->count--;
+
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+
+	*ent	= _entright;
+
+	return	SS$_NORMAL;
+}
 
 
 
+/*
+ * Description: Remove an entry from the head of the queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *
+ * Output:
+ *	ent:	A removed entry
+ *	count:	A count of entries in the QUEUE before inserting
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$remqhead (void * que, void **ent, unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_entleft = NULL, * _entright;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent || !count )
+		return	SS$_ACCVIO;
+
+	if ( !(*count = _que->count) )
+		return LIB$_QUEWASEMP;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	if ( _entleft = _que->head )
+		{
+		if ( _entright = _entleft->right )
+			_entright->left = NULL;
+
+		_que->head = _entright;
+		}
+
+	if ( _que->count )
+		_que->count--;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+	*ent	= _entleft;
+
+	return	SS$_NORMAL;
+}
+
+
+#define	$INSQHEAD(que, ent, count)	__starlet$insqhead (que, ent, count)
+#define	$INSQTAIL(que, ent, count)	__starlet$insqtail (que, ent, count)
+
+#define	$REMQHEAD(que, ent, count)	__starlet$remqhead (que, ent, count)
+#define	$REMQTAIL(que, ent, count)	__starlet$remqtail (que, ent, count)
 
 
 /* Return minimal value from two given integers		*/
@@ -37,7 +319,7 @@ extern "C" {
 #define	$MAX(x, y)       ( (x < y)?y:x )
 
 /* Return a result of checking value in the given range, 0 - out of range, 1 - is in range */
-static int __starlet$isinrange (int x, int __min__, int __max__ )
+inline static int __starlet$isinrange (int x, int __min__, int __max__ )
 {
 int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
@@ -49,7 +331,7 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
 
 /* Return value bound to left or right border	*/
-static int __starlet$range (int x, int	__min__, int __max__ )
+inline static int __starlet$range (int x, int	__min__, int __max__ )
 {
 int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
@@ -106,6 +388,11 @@ typedef	struct _asc
 
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
 void	__starlet$dumphex	(const void *__fi, unsigned __li, const void *src, unsigned short srclen);
+
+
+
+#pragma	pack (pop)
+
 
 #ifdef __cplusplus
 }
