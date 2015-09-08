@@ -1,22 +1,23 @@
 /*
-**++
-**
-**  Environment: Unix, OpenVMS, Windows
-**
-**  Abstract: Streaming-System project
-**
-**  Description: A command line utility to performs a receiving multimedia stream over HTTP,
-**		accumulating in to a pool of files according control options.
-**
-**  Author: Ruslan R. Laishev
-**
-**  Environment: M$ Windoze and other *ix-ish ...
-**
-**  Creation date: 20-AUG-2015
-**
-**  Usage:
-**	$STM-Receiver <options list>
-**	$STM-Receiver	-stmurl=http://185.74.221.226:3500/udp/235.0.0.160:1234
+*++
+*
+*  Environment: Unix, OpenVMS, Windows
+*
+*  Abstract: Streaming-System project
+*
+*  Description: A command line utility to performs a receiving multimedia stream over HTTP,
+*		accumulating in to a pool of files according control options; forms a torrent;
+*
+*
+*  Author: Ruslan R. Laishev
+*
+*  Environment: M$ Windoze and other *ix-ish ...
+*
+*  Creation date: 20-AUG-2015
+*
+*  Usage:
+*	$STM-Receiver <options list>
+*	$STM-Receiver	-stmurl=http://185.74.221.226:3500/udp/235.0.0.160:1234
 			-spool=/tmp/
 			-chname="My First Channel"
 			-cid=starlet
@@ -25,17 +26,21 @@
 			-filedt=30
 			-keep=59
 			-trace
-**
-**
-**  Modification history:
-**
-**	24-AUG-2015	RRL	Imported to the QT Creator.
-**	27-AUG-2015	RRL	Added old files cleanup-er thread.
-**	31-AUG-2015	RRL	Introduced filedt - a duration of mediastream in a single file;
-**				now file size is allways aligned to chunk size boundary!!!
-**	 2-AUG-2015	RRL	Added network I/O timeouts handling.
-**
-**--
+*
+*
+*  Modification history:
+*
+*	24-AUG-2015	RRL	Imported to the QT Creator.
+*	27-AUG-2015	RRL	Added old files cleanup-er thread.
+*	31-AUG-2015	RRL	Introduced filedt - a duration of mediastream in a single file;
+*				now file size is allways aligned to chunk size boundary!!!
+*	 2-AUG-2015	RRL	Added network I/O timeouts handling.
+*	 4-AUG-2015	RRL	Added computing of the piece hashes on-the-fly,
+*				added chunk's and file's duration validation to align single file size at
+*				chunk's size boundary.
+*	 7-SEP-2015	RRL	Change conpects: now we prepare : one videofragment - one torrent file.
+*
+*--
 */
 
 #include	<stdio.h>
@@ -66,12 +71,14 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#include	"__Utils.h"	/* StarLet$Utils ...					*/
+#include	"StarLet.h"	/* StarLet$Utils ...					*/
+
+#include	"bencode.h"
 
 
 /*
-** Globals
-*/
+ * Globals
+ */
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
@@ -160,6 +167,8 @@ struct	entfname	{	/* Array to keep files and piece haseh in the current torrent	
 QUEUE	freeflist, busyflist;	/* Free and busy list of file entry	*/
 
 
+
+
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
 };
@@ -171,19 +180,19 @@ int	usage	(void)
 }
 
 
-/*++
-**  Description: check run-time parameters.
-
-**  Implicit input:
-**	runparams:	a parameters vector
-**
-**  Output:
-**	NONE.
-**
-**  Return:
-**	condition code
-**--
-*/
+/*
+ *  Description: check run-time parameters.
+ *
+ *  Implicit input:
+ *	runparams:	a parameters vector
+ *
+ *  Output:
+ *	NONE.
+ *
+ *  Return:
+ *	condition code
+ *
+ */
 int	chkparams	(void)
 {
 char	port[16];
@@ -191,7 +200,7 @@ char	port[16];
 	/*
 	 * Stream URL cannot be empty!
 	 */
-	if ( !$ASCLEN(runparams.stmurl) )
+	if ( !$ASCLEN(&runparams.stmurl) )
 		return	$LOG(STS$K_ERROR, "Stream URL must be provided by -stmurl=<URL> option!", 1);
 
 	/*
@@ -199,9 +208,9 @@ char	port[16];
 	 *	http://<host:port>/<URI>
 	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
 	 */
-	 if ( !sscanf($ASCPTR(runparams.stmurl), "http://%[^:]:%[^/]/%[^\n]", runparams.hostname, port, $ASCPTR(runparams.uri)) )
-		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(runparams.stmurl) );
-	$ASCLEN(runparams.uri) = strlen($ASCPTR(runparams.uri));
+	 if ( !sscanf($ASCPTR(&runparams.stmurl), "http://%[^:]:%[^/]/%[^\n]", runparams.hostname, port, $ASCPTR(&runparams.uri)) )
+		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runparams.stmurl) );
+	$ASCLEN(&runparams.uri) = strlen($ASCPTR(&runparams.uri));
 
 	if ( !(runparams.port = atoi(port)) )
 		return	$LOG(STS$K_ERROR, "Error conversion '%s'", port);
@@ -209,10 +218,10 @@ char	port[16];
 	/*
 	 *
 	 */
-	if ( !$ASCLEN(runparams.chname) )
+	if ( !$ASCLEN(&runparams.chname) )
 		return	$LOG(STS$K_ERROR, "Channel name is missing, use -chname=<chname>!", 1);
 
-	if ( !$ASCLEN(runparams.cid) )
+	if ( !$ASCLEN(&runparams.cid) )
 		return	$LOG(STS$K_ERROR, "Channel Id is missing, use -cid=<cid>!", 1);
 
 	/*
@@ -238,20 +247,21 @@ char	port[16];
 }
 
 
-/*++
-**  Description: processing command line arguments to extract parameters according of options table;
-**		performs basic syntax checking, copy options values to local storage for using at run-time.
-**  Input:
-**	argc:	an argument count
-**	argv:	an array of command line options
-**
-**  Output:
-**	fills the 'runparams' vector by option
-**
-**  Return:
-**	SS$_NORMAL
-**--
-*/
+/*
+ *
+ *  Description: processing command line arguments to extract parameters according of options table;
+ *		performs basic syntax checking, copy options values to local storage for using at run-time.
+ *  Input:
+ *	argc:	an argument count
+ *	argv:	an array of command line options
+ *
+ *  Output:
+ *	fills the 'runparams' vector by option
+ *
+ *  Return:
+ *	SS$_NORMAL
+ *
+ */
 int	getparams	(
 		int	argc,
 		char *	argv[]
@@ -261,7 +271,7 @@ int	i, j, argslen, status;
 char	*argp, *valp;
 
 	/*
-	** We expect to see opts in form: -<options_name>=<options_value>
+	* We expect to see opts in form: -<options_name>=<options_value>
 	*/
 	for ( i = 1; i < argc; i++ )
 		{
@@ -284,7 +294,7 @@ char	*argp, *valp;
 			}
 
 		/*
-		**
+		*
 		*/
 		for (j = 0; j < optslen; j++)
 			{
@@ -328,12 +338,12 @@ char	*argp, *valp;
 
 void	outparams	(void)
 {
-	$LOG(STS$K_INFO, "\tspool[0:%u]\t= '%.*s'", $ASCLEN(runparams.spool), $ASC(runparams.spool));
-	$LOG(STS$K_INFO, "\tpref[0:%u]\t= '%.*s'", $ASCLEN(runparams.pref), $ASC(runparams.pref));
-	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(runparams.chname), $ASC(runparams.chname));
-	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(runparams.cid), $ASC(runparams.cid));
-	$LOG(STS$K_INFO, "\tstmurl[0:%u]\t= '%.*s'", $ASCLEN(runparams.stmurl), $ASC(runparams.stmurl));
-	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(runparams.chname), $ASC(runparams.chname));
+	$LOG(STS$K_INFO, "\tspool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
+	$LOG(STS$K_INFO, "\tpref[0:%u]\t= '%.*s'", $ASCLEN(&runparams.pref), $ASC(&runparams.pref));
+	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
+	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
+	$LOG(STS$K_INFO, "\tstmurl[0:%u]\t= '%.*s'", $ASCLEN(&runparams.stmurl), $ASC(&runparams.stmurl));
+	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
 
 	$LOG(STS$K_INFO, "\tbitrate\t= %u bytes per sec", runparams.bitrate);
 	$LOG(STS$K_INFO, "\tchunksz\t= %u octets", runparams.chunksz);
@@ -345,11 +355,11 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "\tfiledt\t= %u sec", runparams.filedt);
 
 	$LOG(STS$K_INFO, "\thostname\t= %s:%u", runparams.hostname, runparams.port);
-	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(runparams.uri), $ASC(runparams.uri));
+	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
 }
 
 /*
- *++
+ *
  *  Description: Establishing TCP-connection by using host and port from Stream URL,
  *		send HTTP GET and wait/recive HTTP STATUS.
  *  Imlicit input:
@@ -360,7 +370,7 @@ void	outparams	(void)
  *
  *  Return:
  *	condition code
- *--
+ *
  */
 int	open_http_stream(
 			int *	sock
@@ -445,7 +455,7 @@ char	buf[1024],
 		Server: udpxy 1.0-23.9 (prod) standard [Linux 3.13.11-ckt13-ses x86_64]
 		Content-Type:application/octet-stream
 	*/
-	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(runparams.uri), inet_ntoa(host.sin_addr), runparams.port);
+	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(&runparams.uri), inet_ntoa(host.sin_addr), runparams.port);
 	if ( i != (status = send(*sock, buf, i, 0)) )
 		return	$LOG(STS$K_ERROR, "send() -> %d", errno);
 
@@ -516,19 +526,19 @@ unsigned short sflen = 0;
 	/*
 	 * Construct a file mask
 	 */
-	sflen = sprintf(sfspec, "%.*s-%.*s-", $ASC(runparams.pref),$ASC(runparams.cid));
+	sflen = sprintf(sfspec, "%.*s-%.*s-", $ASC(&runparams.pref),$ASC(&runparams.cid));
 
 	while ( !exit_flag )
 		{
 		/*
 		 * Try to open a spool's directory structure to reading
 		 */
-		if ( (dir = opendir ($ASCPTR(runparams.spool))) )
+		if ( (dir = opendir ($ASCPTR(&runparams.spool))) )
 			{
 			time(&now);
 			past	= now - runparams.keep;
 
-//			$TRACE("Start scanning '%.*s'", $ASC(runparams.spool));
+//			$TRACE("Start scanning '%.*s'", $ASC(&runparams.spool));
 //			$TRACE("now = %s", ctime(&now));
 //			$TRACE("past = %s", ctime(&past));
 
@@ -545,7 +555,7 @@ unsigned short sflen = 0;
 				/*
 				 * Construct a full file specification
 				 */
-				sprintf(buf, "%.*s/%s", $ASC(runparams.spool), dent->d_name);
+				sprintf(buf, "%.*s/%s", $ASC(&runparams.spool), dent->d_name);
 
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
@@ -561,7 +571,7 @@ unsigned short sflen = 0;
 			closedir (dir);
 			}
 		else	{
-			$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(runparams.spool), errno);
+			$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
 			}
 
 
@@ -616,7 +626,7 @@ char	sfspec[256];
 			if ( !(1 & $REMQHEAD(&busyflist, &__fent, &status)) )
 				return	$LOG(STS$K_FATAL, "No free file slot, status=%d!!!", status);
 
-			$LOG(STS$K_INFO, "Removed '%.*s' from torrent", $ASC(__fent->fname));
+			$LOG(STS$K_INFO, "Removed '%.*s' from torrent", $ASC(&__fent->fname));
 			}
 
 		/*
@@ -626,14 +636,14 @@ char	sfspec[256];
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s/%.*s-%.*s-%05u.dat", $ASC(runparams.spool),
-					$ASC(runparams.pref),$ASC(runparams.cid), fnum);
+		sprintf(sfspec, "%.*s/%.*s-%.*s-%05u.dat", $ASC(&runparams.spool),
+					$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
 
 		/*
 		 * Set/Reset filename and has's counter
 		 */
-		$ASCLEN(__fent->fname) = sprintf($ASCPTR(__fent->fname), "%.*s-%.*s-%05u.dat",
-					$ASC(runparams.pref),$ASC(runparams.cid), fnum);
+		$ASCLEN(&__fent->fname) = sprintf($ASCPTR(&__fent->fname), "%.*s-%.*s-%05u.dat",
+					$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
 		__fent->hashidx = 0;
 
 		/*
@@ -653,9 +663,9 @@ char	sfspec[256];
 		 * Add new file entry into the torrent
 		 */
 		if ( !(1 & $INSQTAIL(&busyflist, __fent, &status)) )
-			return	$LOG(STS$K_FATAL, "Cannot insert a new entry '%.*s' into torrent", $ASC(__fent->fname));
+			return	$LOG(STS$K_FATAL, "Cannot insert a new entry '%.*s' into torrent", $ASC(&__fent->fname));
 
-		$LOG(STS$K_INFO, "Added '%.*s' to torrent, index = #%u", $ASC(__fent->fname), status);
+		$LOG(STS$K_INFO, "Added '%.*s' to torrent, index = #%u", $ASC(&__fent->fname), status);
 		}
 
 
@@ -684,7 +694,7 @@ char	sfspec[256];
 		 */
 		if ( (++__fent->hashidx) > STMS$K_MAXCHUNKS )
 			return	$LOG(STS$K_FATAL, "Too many chunks '%.*s', %u (is allowed %u)",
-				$ASC(__fent->fname), __fent->hashidx, STMS$K_MAXCHUNKS);
+				$ASC(&__fent->fname), __fent->hashidx, STMS$K_MAXCHUNKS);
 
 		chunklen = restbytes;
 //		$TRACE("fname.hashidx = %u", __fent->hashidx);
@@ -731,9 +741,9 @@ char	sfspec[256];
 	 * Close current file, we will start recording a new file
 	 */
 	if ( close(fout) )
-		return	$LOG(STS$K_ERROR, "close('%.*s'/%d) -> %d", $ASC(__fent->fname), fout, errno);
+		return	$LOG(STS$K_ERROR, "close('%.*s'/%d) -> %d", $ASC(&__fent->fname), fout, errno);
 
-	$LOG(STS$K_INFO, "Closed '%.*s', handle=%u.", $ASC(__fent->fname), fout);
+	$LOG(STS$K_INFO, "Closed '%.*s', handle=%u.", $ASC(&__fent->fname), fout);
 
 	filelen  = fout = 0;
 
@@ -741,15 +751,13 @@ char	sfspec[256];
 }
 
 /*
- *++
- *  Description: a main thread performs receiving multimedia stream over HTTP, create a pool of files
+ * Description: a main thread performs receiving multimedia stream over HTTP, create a pool of files
  *		basing on chunk size parameter. We allway align a file size to chunk's size boundary.
  *
- *  Imlicit input:
+ * Imlicit input:
  *
  *	runparams:	configuration vector
  *
- *--
  */
 void *	receiver	(void)
 {
@@ -810,11 +818,134 @@ fd_set	infdset;
 	pthread_exit(&status);
 }
 
+$ASCDECL(announce_asc,		"announce");
+$ASCDECL(announce_list_asc,	"announce-list");
+$ASCDECL(encoding_asc,		"encoding");
+$ASCDECL(publisher_asc,		"publisher");
+$ASCDECL(publisher_url_asc,	"publisher-url");
+$ASCDECL(info_asc,		"info");
+$ASCDECL(files_asc,		"files");
+$ASCDECL(length_asc,		"length");
+$ASCDECL(path_asc,		"path");
+$ASCDECL(name_asc,		"name");
+$ASCDECL(piece_length_asc,	"piece length");
+$ASCDECL(pieces_asc,		"pieces");
+
+
+#if	0
+info': {
+  'files': [ { 'length': 334126157, 'path': [ 'ATI.2016.v19.0.0.5518.exe' ] } ],
+
+/*
+'piece length': 524288,
+ 'pieces':
+*/
+
+BENCODE_ITEM	files_d [] = {
+			{BENCODE$K_DICT,
+
+		info_list [] = {
+			{BENCODE$K_DENT, &files_asc , 0, &files_d},
+			{BENCODE$K_DENT, &piece_length_asc , &piece_length},
+			{BENCODE$K_DENT, &pieces_asc , 0, &pieces},
+			{0}},
+
+};
+
+BENCODE_ITEM	announce_str [] = {
+			{BENCODE$K_STR, 0, $ASCINI("udp://bt.rutor.org:2710")},
+			{0}},
+
+		announce_list_str[] = {
+			{BENCODE$K_STR, 0, $ASCINI("udp://tracker.leechers-paradise.org:6969")},
+			{BENCODE$K_STR, 0, $ASCINI("http://pubt.net:2710/announce")},
+			{0}},
+		announce_list[] = {
+			{BENCODE$K_LIST, 0, 0,	&announce_list_str},
+			{0}},
+
+		encoding_str [] = {
+			{BENCODE$K_STR, 0, $ASCINI("UTF-8")},
+			{0}},
+		encoding [] = {
+			{BENCODE$K_DENT, &encoding_asc, 0, &encoding_str},
+			{0}},
+
+		torrent_items[] = {
+			{BENCODE$K_DENT, &announce_asc, 0,	&announce_str},
+			{BENCODE$K_DENT, &announce_list_asc, 0,	&announce_list},
+			{BENCODE$K_DENT, &encoding_asc, 0,	&encoding_str},
+			{BENCODE$K_DENT, &info_asc, 0,		&info_list},
+			{0}},
+
+
+
+		root [] = {
+			{BENCODE$K_DICT, 0, 0, &torrent_items},
+			{0}};
+
+#endif
+
+int	make_torrinfo	(
+		char	*	dst,
+		unsigned short	dstsz,
+		ASC	 *	announce,
+		ASC	*	announce_list,
+		unsigned	filesz,
+		ASC	*	fname,
+		ASC	*	name,
+		unsigned	piecesz,
+		void *		pieces,
+		unsigned	pieceslen
+			)
+{
+unsigned retlen = 0;
+
+	/**/
+	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(announce), $ASC(announce) );
+
+	/**/
+	retlen += sprintf(dst + retlen, "13:announce-list");
+	retlen += sprintf(dst + retlen, "l");
+		while (announce_list++)
+			retlen += sprintf("l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
+	retlen += sprintf(dst + retlen, "e");
+
+	/**/
+	retlen += sprintf(dst + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
+
+	/**/
+	retlen += sprintf(dst + retlen, "10:created by%u:%s", $ASCINI("by StarLet Team P2P $treaming $ystem") );
+
+	/**/
+	retlen += sprintf(dst + retlen, "13:creation datei%ue", time(0));
+
+	/**/
+	retlen += sprintf(dst + retlen, "8:encoding%u:s", $ASCINI("UTF-8") );
+
+	/**/
+	retlen += sprintf(dst + retlen,  "4:infod5:filesld6:lengthi%ue4:pathl%u:%.*seee", filesz, $ASCLEN(fname), $ASC(fname) );
+
+	/**/
+	retlen += sprintf(dst + retlen, "4:name%u:%.*s", $ASCLEN(name), $ASC(name) );
+
+	/**/
+	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", piecesz);
+
+	/**/
+	retlen += sprintf(dst + retlen, "6:pieces%u:", pieceslen);
+}
+
 int	main	(int argc, char *argv[])
 {
 int	status, *pstatus;
 unsigned i, count = 0;
 pthread_t rtid, ptid;
+char	torrent_info[32000];
+BENCODE_CTX_PACK ctx = {torrent_info, sizeof(torrent_info)};
+
+//	status = bencode_pack(&ctx, root);
+//	$TRACE("%.*s", ctx.dstlen, ctx.dst);
 
 	/*
 	 * Is there a minimum arguments?

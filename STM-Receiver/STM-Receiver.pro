@@ -9,13 +9,13 @@ INCLUDEPATH	+= ../
 
 SOURCES += \
     STM-Receiver.c \
-    ../__Utils.c \
     ../sha1.c \
-    ../bencode.c
+    ../bencode.c \
+    ../StarLet.c
 
 HEADERS += \
-    ../__Utils.h \
     ../sha1.h \
     ../bencode.h \
     ../ssdef.h \
-    ../libdef.h
+    ../libdef.h \
+    ../StarLet.h
