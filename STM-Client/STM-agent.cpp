@@ -18,7 +18,7 @@
 #include "STM-defines.h"
 
 
-struct stream_buffer stm;   /* stream buffer for synchronize threads data   */
+STM_BUFFER stm;             /* stream buffer for synchronize threads data   */
 int exit_flag;              /* flag for wprking/stoping scanning thread     */
 pthread_mutex_t mutex;
 pthread_cond_t condition;
@@ -27,7 +27,7 @@ pthread_cond_t condition;
 /*
 ** Put chunk to stream buffer
 */
-void stm_put(struct chunk buf)
+void stm_put(CHUNK buf)
 {
     pthread_mutex_lock(&mutex);
 
@@ -49,7 +49,7 @@ void stm_put(struct chunk buf)
 /*
 ** Get chunk to stream buffer
 */
-void stm_get(struct chunk *buf)
+void stm_get(CHUNK *buf)
 {
     pthread_mutex_lock(&mutex);
 
@@ -90,21 +90,20 @@ void* scan_dir (void *arg)
 {
 char *dir_name = (char*)arg;
 char filename[256];
-
 DIR *dir;
 struct dirent *dent;
 FILE *file;
+CHUNK buf;
+__pid_t pid = getpid();
 
-chunk buf;
-
-    fprintf(stdout, "[OK] Scanning thread was started successfully\n");
+    $LOG(STS$K_SUCCESS, "PID %d : %s", pid, "Scanning thread was started successfully");
 
     /*
     ** Open dir with torrent files with specified content_id
     */
     if ( (dir = opendir(dir_name)) == NULL )
-    {
-        perror("[ERROR] Open directory failure");
+    {        
+        $LOG(STS$K_ERROR, "PID %d : Opening directory %s failure : %s", pid, dir_name, strerror(errno));
         return NULL;
     }
 
@@ -149,7 +148,11 @@ chunk buf;
             */
             sprintf(filename, "%s/%s", dir_name, &dent->d_name[0]);
 
-            file = fopen(&filename[0], "rb");
+            if ( (file = fopen(&filename[0], "rb")) == NULL )
+            {
+                $LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", pid, filename, strerror(errno));
+                break;
+            }
 
             while ( ((buf.size = fread(&buf.data[0], 1, MAX_CHUNK_SZ, file)) > 0) & !exit_flag )
             {
@@ -173,7 +176,7 @@ chunk buf;
 
     closedir(dir);
 
-    fprintf(stdout, "[OK] Scanning thread was stopped successfully\n");
+    $LOG(STS$K_SUCCESS, "PID %d : %s", pid, "Scanning thread was stopped successfully");
 
     return NULL;
 }
@@ -202,6 +205,9 @@ int start_stream_agent(int client_sock)
 pthread_t scan_thrd;
 char dir_name[256], *tmp;
 chunk buf;
+__pid_t pid = getpid();
+
+    $LOG(STS$K_SUCCESS, "PID %d : %s", pid, "Streaming agent was started");
 
     /*
     ** Cleanup stream buffer
@@ -216,7 +222,7 @@ chunk buf;
 	{
         if ( recv(client_sock, &buf.data[i], 1, 0) != 1 )
 		{			
-            perror("[ERROR] Receiving data failure");
+            $LOG(STS$K_ERROR, "PID %d : Receiving data failure : %s", pid, strerror(errno));
             close(client_sock);
 			return -1;
 		}
@@ -229,7 +235,7 @@ chunk buf;
         }
 	}
 
-    fprintf(stdout, "%.*s\n", buf.size, &buf.data[0]);
+    $LOG(STS$K_INFO, "\n%.*s\n", buf.size, &buf.data[0]);
 
     /*
     ** Parse HTTP-request for get content_id of channel
@@ -255,8 +261,8 @@ chunk buf;
     ** Create and launch scanning directory thread
     */
     if ( pthread_create(&scan_thrd, NULL, scan_dir, (void*)&dir_name[1]) != 0 )
-    {
-        perror("[ERROR] Creation scanning thread was failed");
+    {        
+        $LOG(STS$K_ERROR, "PID %d : Creation scanning thread was failed : %s", pid, strerror(errno));
         close(client_sock);
         return -1;
     }
@@ -266,7 +272,7 @@ chunk buf;
 	*/
     if ( send(client_sock, &buf.data[0], buf.size, 0) !=  buf.size )
 	{
-		perror("Error while sending answer header to client");
+        $LOG(STS$K_ERROR, "PID %d : Error while sending answer header to client : %s", pid, strerror(errno));
         close(client_sock);
         exit_flag = 1;
 		return -1;
@@ -287,7 +293,11 @@ chunk buf;
         */
         if ( send(client_sock, &buf.data[0], buf.size, 0) == -1 )
         {            
-            perror("[ERROR] Sending data failure");
+            if ( errno == ECONNRESET )
+                $LOG(STS$K_WARN, "PID %d : Stream sending aborted : %s", pid, strerror(errno));
+            else
+                $LOG(STS$K_ERROR, "PID %d : Stream sending failure : %s", pid, strerror(errno));
+
             exit_flag = 1;
             break;
         }
@@ -300,6 +310,8 @@ chunk buf;
 
     pthread_cond_broadcast(&condition);
     pthread_join(scan_thrd, NULL);
+
+    $LOG(STS$K_SUCCESS, "PID %d : %s", pid, "Streaming agent was stopped");
 
     return 0;
 }

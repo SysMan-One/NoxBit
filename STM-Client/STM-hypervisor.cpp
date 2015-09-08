@@ -40,16 +40,12 @@ int status = 0;
     **	otherwise return bad status and save error code
     */
     *sock = socket(AF_INET, SOCK_STREAM, 0);
-
     if ( ( status = *sock ) < 0 )
     {
-        perror("[ERROR] Socket creation failure");
+        $LOG(STS$K_ERROR, "Socket creation failure : %s", strerror(errno));
         return status;
     }
-
-    #if DEBUG_MODE
-        fprintf(stdout, "[OK] Socket was created\n");
-    #endif
+    $LOG(STS$K_SUCCESS, "%s", "TCP Socket was created");
 
     /*
     ** Filling local address structure
@@ -65,15 +61,10 @@ int status = 0;
     */
     if ( ( status = bind(*sock, (sockaddr*)&local, sizeof(local)) ) < 0 )
     {
-        perror("[ERROR] Binding of socket is failure");
+        $LOG(STS$K_ERROR,"Binding socket to port %d failure : %s", port , strerror(errno));
         return status;
     }
-
-    port = ntohs(local.sin_port);
-
-    #if DEBUG_MODE
-        fprintf(stdout, "[OK] Socket has binded to port number %d\n", port);
-    #endif
+    $LOG(STS$K_SUCCESS, "Socket has binded to port %d", port);
 
     return status;
 }
@@ -101,10 +92,10 @@ int status = 0;
 int main(int argc, char* argv[])
 {
 struct sockaddr_in remote;	/* client socket address structure  */
-int sock, client_sock;
+socklen_t len = sizeof(remote);
+int sock, client_sock, rv = 0;
 unsigned int port;
 pid_t pid;
-int rv = 0;
 
     /*
     ** Parse arguments
@@ -128,15 +119,10 @@ int rv = 0;
     */
     if( listen(sock, 1) == - 1 )
     {
-        perror("[ERROR] Start listening is failed");
+        $LOG(STS$K_ERROR, "Start listening is failed : %s", strerror(errno));
         exit(1);
     }
-
-    #if DEBUG_MODE
-        fprintf(stdout, "[OK] Socket (port %d) is listening now...\n", port);
-    #endif
-
-    socklen_t len = sizeof(remote);
+    $LOG(STS$K_SUCCESS, "Socket is listening port %d now", port);
 
     /*
     ** Main cycle of waiting incoming connection and send answer
@@ -148,37 +134,35 @@ int rv = 0;
         */
         if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) < 0 )
         {
-            perror("[ERROR] Accepting connection failure");
+            $LOG(STS$K_ERROR, "Accepting connection failure : %s", strerror(errno));
             exit(1);
         }
+        $LOG(STS$K_SUCCESS, "Accepted new connection on port %d from %s:%d", port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 
-        #if DEBUG_MODE
-            fprintf(stdout, "[OK] Socket (port %d) accepted connection from %s, %d\n", port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
-        #endif
-
+        //TEMPORARY FOR DEBUGING
         start_stream_agent(client_sock);
         continue;
+        //------------
 
         /*
         ** After accepting connection create new child process "STM-agent"
         */
-        switch ( pid=fork() )
+        switch ( pid = fork() )
         {
             case -1:
-                perror("fork");
-                exit(1);        /* exit from main process */
+                $LOG(STS$K_ERROR, "Forking failure : %s", strerror(errno));
+                exit(1);
 
             case 0:
-                printf(" CHILD: PID -- %d\n", getpid());
-                printf(" CHILD: parent PID -- %d\n", getppid());
+                $LOG(STS$K_SUCCESS, "  CHILD: PID -- %d", getpid());
+                $LOG(STS$K_SUCCESS, "  CHILD: parent PID -- %d", getppid());
 
-                start_stream_agent(client_sock);
-
-                exit(rv);
+                if ( start_stream_agent(client_sock) == -1 )
+                    exit(rv);
 
             default:
-                printf("PARENT: PID -- %d\n", getpid());
-                printf("PARENT: child PID -- %d\n",pid);
+                $LOG(STS$K_SUCCESS, "  PARENT: PID -- %d", getpid());
+                $LOG(STS$K_SUCCESS, "  PARENT: child PID -- %d", pid);
           }
     }
 

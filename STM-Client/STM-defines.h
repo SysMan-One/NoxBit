@@ -33,28 +33,32 @@
 #include <pthread.h>
 
 
-#define DEBUG_MODE          1
-#define MAX_CHUNK_SZ        4096
-#define MAX_CHUNK_COUNT     10
+#define     __TRACE__           /* Enable $TRACE facility macro				*/
+#define		_DEBUG              /* Turn ON additional debuging output of the $LOG	*/
+#include "../__Utils.h"
+
+
+#define     MAX_CHUNK_SZ        4096
+#define     MAX_CHUNK_COUNT     10
 
 /*
 ** Contains one chunk of video stream
 */
-struct chunk
+typedef struct chunk
 {
     unsigned int size;
     char data[MAX_CHUNK_SZ];
-};
+} CHUNK;
 
 /*
 ** Structure for send/receive data between threads of STM-agent process
 */
-struct stream_buffer
+typedef struct stream_buffer
 {
     int count;
     int top, end;
-    chunk chunks[MAX_CHUNK_COUNT];
-};
+    CHUNK chunks[MAX_CHUNK_COUNT];
+} STM_BUFFER;
 
 
 int start_stream_agent(int client_sock);
