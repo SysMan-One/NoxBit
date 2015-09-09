@@ -17,7 +17,7 @@
 *
 *  Usage:
 *	$STM-Receiver <options list>
-*	$STM-Receiver	-stmurl=http://185.74.221.226:3500/udp/235.0.0.160:1234
+*	$STM-Receiver	-source=http://185.74.221.226:3500/udp/235.0.0.160:1234
 			-spool=/tmp/
 			-chname="My First Channel"
 			-cid=starlet
@@ -39,6 +39,8 @@
 *				added chunk's and file's duration validation to align single file size at
 *				chunk's size boundary.
 *	 7-SEP-2015	RRL	Change conpects: now we prepare : one videofragment - one torrent file.
+*	 8-SEP-2015	RRL	Added make_torrinfo(), changed 'source' to 'source', added 'ltt';
+*
 *
 *--
 */
@@ -63,6 +65,7 @@
 	#include	<dirent.h>
 	#include	<unistd.h>
 	#include	<sys/select.h>
+	#include	<iconv.h>
 #endif
 
 #include	"SHA1.h"
@@ -72,7 +75,6 @@
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
-
 #include	"bencode.h"
 
 
@@ -90,7 +92,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 			pref,			/* A multimedia files preffix			*/
 			chname,			/* A channel readable name string		*/
 			cid,			/* A channel id string, used internaly		*/
-			stmurl;			/* An URI of source of videostream		*/
+			source;			/* An URI of source of videostream		*/
 
 	unsigned	bitrate, chunksz,	/* A stream bitrate and chunk size in bytes	*/
 			filesz,			/* A single file size = bitrate * filedt	*/
@@ -108,7 +110,8 @@ typedef struct	_runparams	{ /* A global configuration vector */
 						/* stream source				*/
 	unsigned short	port;
 
-	ASC		uri;			/* A server side URI				*/
+	ASC		uri,			/* A server side URI				*/
+			ltt;			/* Local Torrent Trecker to be as first announcer*/
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
@@ -127,7 +130,8 @@ RUNPARAMS runparams = {
 		0,
 		"",
 		80,
-		{$ASCINI("/")}
+		{$ASCINI("/")},
+		{$ASCINI("udp://bt.rutor.org:2710")}
 };
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
@@ -140,7 +144,7 @@ struct opts	{
 		size_t	sz;		/* A size of target buffer		*/
 		int	type;		/* Value type, see OPTS$K_* constants	*/
 	} optstbl [] = {
-		{"stmurl",	&runparams.stmurl, sizeof(runparams.stmurl.sts),	OPTS$K_STR},
+		{"source",	&runparams.source, sizeof(runparams.source.sts),	OPTS$K_STR},
 		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
 		{"pref",	&runparams.pref, sizeof(runparams.pref.sts),		OPTS$K_STR},
 		{"chname",	&runparams.chname, sizeof(runparams.chname.sts),	OPTS$K_STR},
@@ -151,23 +155,18 @@ struct opts	{
 		{"keep",	&runparams.keep, sizeof(runparams.keep),		OPTS$K_INT},
 		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
 		{"filedt",	&runparams.filedt, sizeof(runparams.filedt),		OPTS$K_INT},
+		{"ltt",		&runparams.ltt, sizeof(runparams.ltt.sts),		OPTS$K_STR},
 
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
 
-struct	entfname	{	/* Array to keep files and piece haseh in the current torrent	*/
-	ENTRY	links;
-	ASC	fname;				/* Filename	*/
-	unsigned hashidx;
-	char	hash[STMS$K_MAXCHUNKS] [SHA1HashSize];	/* Piece hashes	*/
-} entfname [STMS$K_MAXFILES];
-
-QUEUE	freeflist, busyflist;	/* Free and busy list of file entry	*/
-
-
-
+unsigned hashidx;
+char	hash[STMS$K_MAXCHUNKS] [SHA1HashSize],	/* Piece hashes	*/
+	sfname[MAXNAMLEN],		/* Filename of stored stream data		*/
+	tfspec[MAXNAMLEN];		/* Torrent file name	*/
+static iconv_t  iconv_cd;
 
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
@@ -200,16 +199,16 @@ char	port[16];
 	/*
 	 * Stream URL cannot be empty!
 	 */
-	if ( !$ASCLEN(&runparams.stmurl) )
-		return	$LOG(STS$K_ERROR, "Stream URL must be provided by -stmurl=<URL> option!", 1);
+	if ( !$ASCLEN(&runparams.source) )
+		return	$LOG(STS$K_ERROR, "Stream URL must be provided by -source=<URL> option!", 1);
 
 	/*
 	 * Extract host and port from the URL, server's URI, we expect to see something like:
 	 *	http://<host:port>/<URI>
 	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
 	 */
-	 if ( !sscanf($ASCPTR(&runparams.stmurl), "http://%[^:]:%[^/]/%[^\n]", runparams.hostname, port, $ASCPTR(&runparams.uri)) )
-		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runparams.stmurl) );
+	 if ( !sscanf($ASCPTR(&runparams.source), "http://%[^:]:%[^/]/%[^\n]", runparams.hostname, port, $ASCPTR(&runparams.uri)) )
+		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runparams.source) );
 	$ASCLEN(&runparams.uri) = strlen($ASCPTR(&runparams.uri));
 
 	if ( !(runparams.port = atoi(port)) )
@@ -342,7 +341,7 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "\tpref[0:%u]\t= '%.*s'", $ASCLEN(&runparams.pref), $ASC(&runparams.pref));
 	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
 	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
-	$LOG(STS$K_INFO, "\tstmurl[0:%u]\t= '%.*s'", $ASCLEN(&runparams.stmurl), $ASC(&runparams.stmurl));
+	$LOG(STS$K_INFO, "\tsource[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
 	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
 
 	$LOG(STS$K_INFO, "\tbitrate\t= %u bytes per sec", runparams.bitrate);
@@ -356,6 +355,8 @@ void	outparams	(void)
 
 	$LOG(STS$K_INFO, "\thostname\t= %s:%u", runparams.hostname, runparams.port);
 	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
+	$LOG(STS$K_INFO, "\tLTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
+
 }
 
 /*
@@ -381,15 +382,6 @@ fd_set	infdset;
 struct hostent * hp = NULL;
 struct sockaddr_in host;
 char	buf[1024],
-/*
- getfmt [] = {"GET /%s HTTP/1.1\r\n"\
-			"Host: %s:%u\r\n"\
-			"User-Agent: VLC/2.2.1 LibVLC/2.2.1\r\n" \
-			"Range: bytes=0-\r\n"\
-			"Connection: close\r\n"\
-/			"Icy-MetaData: 1\r\n\r\n"};
-*/
-
 	getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 			"Host: %s:%u\r\n"\
 			"Range: bytes=0-\r\n"\
@@ -435,8 +427,12 @@ char	buf[1024],
 			break;
 		}
 
+	/*
+	 * Check result of establishing of TCP-connection
+	 */
 	if ( !status )
 		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
+	else	return STS$K_ERROR;
 
 	/*
 	 * So, we has established TCP-connection,
@@ -600,7 +596,7 @@ unsigned short sflen = 0;
  *	condition code
  *--
  */
-int	fragment2file	(
+int	stream2file	(
 			char *	src,
 		unsigned	srclen
 			)
@@ -610,25 +606,10 @@ static	int fout = 0;
 static unsigned	fnum = 0, filelen = 0, chunklen = 0;
 unsigned restbytes = 0;
 static	SHA1Context sha1;
-static struct entfname * __fent;
 char	sfspec[256];
 
 	if ( !fout )
 		{
-		/*
-		 * Get from the list a next file name entry from free list
-		 */
-		if ( !(1 & $REMQHEAD(&freeflist, &__fent, &status)) )
-			{
-			/*
-			 * No free file name entry? Then remove an 'oldest' from the 'busy list'
-			 */
-			if ( !(1 & $REMQHEAD(&busyflist, &__fent, &status)) )
-				return	$LOG(STS$K_FATAL, "No free file slot, status=%d!!!", status);
-
-			$LOG(STS$K_INFO, "Removed '%.*s' from torrent", $ASC(&__fent->fname));
-			}
-
 		/*
 		 * Construct file name, open file, reset byte writtent counter
 		 */
@@ -639,12 +620,15 @@ char	sfspec[256];
 		sprintf(sfspec, "%.*s/%.*s-%.*s-%05u.dat", $ASC(&runparams.spool),
 					$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
 
+		sprintf(tfspec, "%.*s/%.*s-%.*s-%05u.torrent", $ASC(&runparams.spool),
+			$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
+
 		/*
-		 * Set/Reset filename and has's counter
+		 * Set/Reset filename and hash's counter
 		 */
-		$ASCLEN(&__fent->fname) = sprintf($ASCPTR(&__fent->fname), "%.*s-%.*s-%05u.dat",
-					$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
-		__fent->hashidx = 0;
+		sprintf(sfname, "%.*s-%.*s-%05u.dat", $ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
+
+		hashidx = 0;
 
 		/*
 		 * Create file ...
@@ -658,14 +642,6 @@ char	sfspec[256];
 		 */
 		if ( status = SHA1Reset (&sha1) )
 			return	$LOG(STS$K_ERROR, "SHA1Reset() -> %d", status);
-
-		/*
-		 * Add new file entry into the torrent
-		 */
-		if ( !(1 & $INSQTAIL(&busyflist, __fent, &status)) )
-			return	$LOG(STS$K_FATAL, "Cannot insert a new entry '%.*s' into torrent", $ASC(&__fent->fname));
-
-		$LOG(STS$K_INFO, "Added '%.*s' to torrent, index = #%u", $ASC(&__fent->fname), status);
 		}
 
 
@@ -684,20 +660,19 @@ char	sfspec[256];
 		/*
 		 * Store hash of the current piece
 		 */
-		if ( status = SHA1Result (&sha1, __fent->hash[__fent->hashidx]) )
+		if ( status = SHA1Result (&sha1, hash[hashidx]) )
 			return	$LOG(STS$K_ERROR, "SHA1Result() -> %d", status);
 
-//		$DUMPHEX(__fent->hash[__fent->hashidx], SHA1HashSize);
+//		$DUMPHEX(hash[hashidx], SHA1HashSize);
 
 		/*
 		 * Switch to a next piece
 		 */
-		if ( (++__fent->hashidx) > STMS$K_MAXCHUNKS )
-			return	$LOG(STS$K_FATAL, "Too many chunks '%.*s', %u (is allowed %u)",
-				$ASC(&__fent->fname), __fent->hashidx, STMS$K_MAXCHUNKS);
+		if ( (++hashidx) > STMS$K_MAXCHUNKS )
+			return	$LOG(STS$K_FATAL, "Too many chunks '%s', %u (is allowed %u)", sfname, hashidx, STMS$K_MAXCHUNKS);
 
 		chunklen = restbytes;
-//		$TRACE("fname.hashidx = %u", __fent->hashidx);
+//		$TRACE("fname.hashidx = %u", hashidx);
 
 		/*
 		 * Reset hash's context and add a rest of source into the hash
@@ -741,13 +716,15 @@ char	sfspec[256];
 	 * Close current file, we will start recording a new file
 	 */
 	if ( close(fout) )
-		return	$LOG(STS$K_ERROR, "close('%.*s'/%d) -> %d", $ASC(&__fent->fname), fout, errno);
+		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
-	$LOG(STS$K_INFO, "Closed '%.*s', handle=%u.", $ASC(&__fent->fname), fout);
+	$LOG(STS$K_INFO, "Closed '%s', handle=%u.", sfname, fout);
+
+	make_torrinfo	(NULL, filelen + srclen - restbytes);
 
 	filelen  = fout = 0;
 
-	return fragment2file(src + srclen - restbytes, restbytes);
+	return stream2file(src + srclen - restbytes, restbytes);
 }
 
 /*
@@ -803,9 +780,9 @@ fd_set	infdset;
 			continue;
 //		else	$TRACE("Got %u bytes", status);
 
-		if ( !(1 & fragment2file(buf, status)))
+		if ( !(1 & stream2file(buf, status)))
 			{
-			$LOG(STS$K_ERROR, "fragment2file(%u bytes)", status);
+			$LOG(STS$K_ERROR, "stream2file(%u bytes)", status);
 			break;
 			}
 		}
@@ -818,97 +795,33 @@ fd_set	infdset;
 	pthread_exit(&status);
 }
 
-$ASCDECL(announce_asc,		"announce");
-$ASCDECL(announce_list_asc,	"announce-list");
-$ASCDECL(encoding_asc,		"encoding");
-$ASCDECL(publisher_asc,		"publisher");
-$ASCDECL(publisher_url_asc,	"publisher-url");
-$ASCDECL(info_asc,		"info");
-$ASCDECL(files_asc,		"files");
-$ASCDECL(length_asc,		"length");
-$ASCDECL(path_asc,		"path");
-$ASCDECL(name_asc,		"name");
-$ASCDECL(piece_length_asc,	"piece length");
-$ASCDECL(pieces_asc,		"pieces");
-
-
-#if	0
-info': {
-  'files': [ { 'length': 334126157, 'path': [ 'ATI.2016.v19.0.0.5518.exe' ] } ],
-
-/*
-'piece length': 524288,
- 'pieces':
-*/
-
-BENCODE_ITEM	files_d [] = {
-			{BENCODE$K_DICT,
-
-		info_list [] = {
-			{BENCODE$K_DENT, &files_asc , 0, &files_d},
-			{BENCODE$K_DENT, &piece_length_asc , &piece_length},
-			{BENCODE$K_DENT, &pieces_asc , 0, &pieces},
-			{0}},
-
-};
-
-BENCODE_ITEM	announce_str [] = {
-			{BENCODE$K_STR, 0, $ASCINI("udp://bt.rutor.org:2710")},
-			{0}},
-
-		announce_list_str[] = {
-			{BENCODE$K_STR, 0, $ASCINI("udp://tracker.leechers-paradise.org:6969")},
-			{BENCODE$K_STR, 0, $ASCINI("http://pubt.net:2710/announce")},
-			{0}},
-		announce_list[] = {
-			{BENCODE$K_LIST, 0, 0,	&announce_list_str},
-			{0}},
-
-		encoding_str [] = {
-			{BENCODE$K_STR, 0, $ASCINI("UTF-8")},
-			{0}},
-		encoding [] = {
-			{BENCODE$K_DENT, &encoding_asc, 0, &encoding_str},
-			{0}},
-
-		torrent_items[] = {
-			{BENCODE$K_DENT, &announce_asc, 0,	&announce_str},
-			{BENCODE$K_DENT, &announce_list_asc, 0,	&announce_list},
-			{BENCODE$K_DENT, &encoding_asc, 0,	&encoding_str},
-			{BENCODE$K_DENT, &info_asc, 0,		&info_list},
-			{0}},
-
-
-
-		root [] = {
-			{BENCODE$K_DICT, 0, 0, &torrent_items},
-			{0}};
-
-#endif
-
 int	make_torrinfo	(
-		char	*	dst,
-		unsigned short	dstsz,
-		ASC	 *	announce,
 		ASC	*	announce_list,
-		unsigned	filesz,
-		ASC	*	fname,
-		ASC	*	name,
-		unsigned	piecesz,
-		void *		pieces,
-		unsigned	pieceslen
+		unsigned	filesz
 			)
 {
-unsigned retlen = 0;
+char dst[16000], outbuf[16000], *outbufp, *inpbufp;
+int	retlen = 0, fout, inpleft, outbytesleft, hlen;
+
+	/*
+	* Create torrent file ...
+	*/
+	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY, 0)) )
+		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
+	else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d",  tfspec, fout);
 
 	/**/
-	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(announce), $ASC(announce) );
+	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt) );
 
 	/**/
 	retlen += sprintf(dst + retlen, "13:announce-list");
 	retlen += sprintf(dst + retlen, "l");
-		while (announce_list++)
-			retlen += sprintf("l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
+
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://tracker.openbittorrent.com:80/announce"));
+
+	while (announce_list++)
+		retlen += sprintf(dst + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
+
 	retlen += sprintf(dst + retlen, "e");
 
 	/**/
@@ -921,33 +834,65 @@ unsigned retlen = 0;
 	retlen += sprintf(dst + retlen, "13:creation datei%ue", time(0));
 
 	/**/
-	retlen += sprintf(dst + retlen, "8:encoding%u:s", $ASCINI("UTF-8") );
+	retlen += sprintf(dst + retlen, "8:encoding%u:%s", $ASCINI("UTF-8") );
 
 	/**/
-	retlen += sprintf(dst + retlen,  "4:infod5:filesld6:lengthi%ue4:pathl%u:%.*seee", filesz, $ASCLEN(fname), $ASC(fname) );
+
+	/* 4:infod6:lengthi1470000e4:name22:$$$--starlet-00001.dat   12:piece lengthi65536e6:pieces460: */
+	retlen += sprintf(dst + retlen,  "4:infod6:lengthi%ue4:name%u:%s", filesz, strlen(sfname), sfname );
 
 	/**/
-	retlen += sprintf(dst + retlen, "4:name%u:%.*s", $ASCLEN(name), $ASC(name) );
+	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", runparams.chunksz);
 
 	/**/
-	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", piecesz);
+	retlen += sprintf(dst + retlen, "6:pieces%u:", hashidx * SHA1HashSize);
 
-	/**/
-	retlen += sprintf(dst + retlen, "6:pieces%u:", pieceslen);
+#if 0
+	/*
+	 * Performs a conversion from ASCII stuff into the UTF-8
+	 */
+	inpleft = hashidx * SHA1HashSize;
+	outbytesleft = sizeof(outbuf);
+	inpbufp = &hash;
+	outbufp = &outbuf;
+
+	/* #include <iconv.h>
+	size_t iconv(iconv_t cd,             char **inbuf, size_t *inbytesleft,
+		    char **outbuf, size_t *outbytesleft);
+	*/
+	if (  0 > (hlen = iconv (iconv_cd, &inpbufp, &inpleft, &outbufp, &outbytesleft)) )
+		return	$LOG(STS$K_ERROR, "iconv() ->%d", errno);
+
+	hlen = sizeof(outbuf) - outbytesleft;
+
+	memcpy(dst + retlen, outbuf, hlen = );
+	retlen += hlen;
+#endif
+
+	memcpy(dst + retlen, hash, hlen = hashidx * SHA1HashSize );
+	retlen += hlen;
+
+	dst[retlen++] = 'e';
+	dst[retlen++] = 'e';
+
+	if ( retlen != write (fout, dst, retlen) )
+		$LOG(STS$K_ERROR, "write(%u bytes) -> %d", retlen, errno);
+
+
+	if ( close(fout) )
+		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
+
+	$LOG(STS$K_INFO, "Closed '%s', handle=%u.", tfspec, fout);
+
+	return	STS$K_SUCCESS;
+
 }
 
 int	main	(int argc, char *argv[])
 {
 int	status, *pstatus;
-unsigned i, count = 0;
 pthread_t rtid, ptid;
-char	torrent_info[32000];
-BENCODE_CTX_PACK ctx = {torrent_info, sizeof(torrent_info)};
-
-//	status = bencode_pack(&ctx, root);
-//	$TRACE("%.*s", ctx.dstlen, ctx.dst);
-
-	/*
+/*
 	 * Is there a minimum arguments?
 	 */
 	if ( argc < 2)
@@ -968,11 +913,10 @@ BENCODE_CTX_PACK ctx = {torrent_info, sizeof(torrent_info)};
 	outparams ();
 
 	/*
-	 * Initialize filenames list
+	 * Initialize a conversion context
 	 */
-	for (i = 0; i < (sizeof(entfname)/sizeof(entfname[0])); i++)
-		$INSQTAIL(&freeflist, &entfname[i], &count);
-
+	if ( 0 > (iconv_cd = iconv_open("UTF-8", "")) )
+		return	$LOG(STS$K_FATAL, "iconv_open() ->%d", errno);
 
 	/*
 	 * Start HTTP/TCP stream receiver receiver thread
@@ -985,6 +929,7 @@ BENCODE_CTX_PACK ctx = {torrent_info, sizeof(torrent_info)};
 	 */
 	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+
 
 	while ( !exit_flag )
 		{
@@ -1002,6 +947,9 @@ BENCODE_CTX_PACK ctx = {torrent_info, sizeof(torrent_info)};
 	if ( status = pthread_join (ptid, &pstatus ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
+
+	if ( iconv_close(iconv_cd) )
+		$LOG(STS$K_ERROR, "iconv_close() ->%d", errno);
 
 	return	STS$K_SUCCESS;
 }
