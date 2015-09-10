@@ -16,6 +16,8 @@
 **	 2-SEP-2015	RRL	Added ins/rem[queue]head/tail routines;
 **				added Lock/Unlock Spinlock routines based on article at:
 **				https://attractivechaos.wordpress.com/2011/10/06/multi-threaded-programming-efficiency-of-locking/
+**	 4-SEP-2015	RRL	Added item_list_2 and item_list_3 defs;
+**	 7-SEP-2015	RRL	Some cosmetic changes in the $ASC macros.
 **
 **
 */
@@ -34,6 +36,24 @@ extern "C" {
 #pragma	pack	(push)
 #pragma	pack	()
 
+
+/*
+ * Item List Element
+ */
+typedef	struct	__ile2	{
+	unsigned short	code, len;
+		char *	ptr;
+} ILE2;
+
+typedef	struct	__ile3	{
+	unsigned short	code, len;
+		char *	ptr;
+	unsigned short * retlen;
+} ILE3;
+
+#define	$ILE2INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen
+#define	$ILE3INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen = retlen
+
 /*
  * Linked List type & macros definitions
  */
@@ -51,6 +71,7 @@ typedef	struct	__queue	{
 } QUEUE;
 
 #pragma	pack	(pop)
+
 /*
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
  *
@@ -380,10 +401,11 @@ typedef	struct _asc
 } ASC;
 
 /* Initialize an ASCIC structure by given string	*/
+#define	$ASCDECL(a,sts)	ASC a = {(unsigned char)sizeof(sts)-1,(sts)}
 #define $ASCINI(a)	(unsigned char)sizeof(a)-1,(a)
-#define $ASCLEN(a)	(a.len)
-#define $ASCPTR(a)	(a.sts)
-#define	$ASC(a)		(a.len),(a.sts)
+#define $ASCLEN(a)	(((ASC *) a)->len)
+#define $ASCPTR(a)	(((ASC *) a)->sts)
+#define	$ASC(a)		(((ASC *) a)->len),(((ASC *) a)->sts)
 #define	$ASCP(a)	(((ASC *) a)->len),(((ASC *) a)->sts)
 
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)

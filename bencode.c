@@ -13,17 +13,21 @@
 **
 **  Modification history:
 **
+**	 7-SEP-2015	RRL	Added top leve routine to performs marshaling.
+**
 **
 **--
 */
 #include	<string.h>
+#include	<stdarg.h>
 
-#include	"ssdef.h"
-#include	"bencode.h"
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#include	"__Utils.h"
+#include	"StarLet.h"
+
+#include	"ssdef.h"
+#include	"bencode.h"
 
 /*
  *++
@@ -77,7 +81,7 @@ char	buf[32];
 	/*
 	 * Check free spece in the output buffer
 	 */
-	if ( (len + ctx->dst + ctx->dstlen) > ctx->dstsz )
+	if ( (len + ctx->dstlen) > ctx->dstsz )
 		return	SS$_INSFMEM;
 
 	memcpy(ctx->dst + ctx->dstlen, buf, len);
@@ -138,7 +142,7 @@ char	buf[32];
 	/*
 	 * Check free spece in the output buffer
 	 */
-	if ( (len + srclen  + ctx->dst + ctx->dstlen) > ctx->dstsz )
+	if ( (len + srclen + ctx->dstlen) > ctx->dstsz )
 		return	SS$_INSFMEM;
 
 	memcpy(ctx->dst + ctx->dstlen, buf, len);
@@ -155,67 +159,86 @@ char	buf[32];
 }
 
 
-
 /*
- *++
- *  Description: Pack (encode by Bencod-ing) input dictionary element into the output buffer.
- *
- *	Bencoded strings are encoded as follows: <string length encoded in base ten ASCII>:<string data>, or key:value
- *	Note that there is no constant beginning delimiter, and no ending delimiter.
- *
- *	Example: 4:spam represents the string "spam"
- *	Example: 0: represents the empty string ""
+ * Description: top level routine to performs a marshaling bencode tree into plain byte sequence.
  *
  * Input:
- *	ctx:	a context
- *	src:	source value
+ *	ctx:	a context structure
+ *	item:	an item list 2 array
+ *	count:	an number of items
  *
- * Imlicit output:
- *	ctx:	adajnced dstlen, adjlen fields.
+ * Implicit output:
+ *	ctx:	contains buffer with the has been marshaled data
  *
  * Return:
  *	condition code
- *--
  */
-
-int	bencode_pack_intlist (
+int	bencode_pack	(
 		BENCODE_CTX_PACK *	ctx,
-			const char *	src,
-			unsigned short	srclen
-			)
+		BENCODE_ITEM	*	item
+				)
 {
-unsigned short len = 0;
-char	buf[32];
+int	status, i;
+
+	ctx->level++;
 
 	/*
-	 *  Sanity check
+	 * Run over one level
 	 */
-	if ( !ctx )
-		return	SS$_ACCVIO;
-
-	if ( !ctx->dst )
-		return	SS$_ACCVIO;
-
-	/*
-	 * Encode string's length
-	 */
-	len = sprintf(buf, "%u:", srclen);
-
-	/*
-	 * Check free spece in the output buffer
-	 */
-	if ( (len + srclen  + ctx->dst + ctx->dstlen) > ctx->dstsz )
-		return	SS$_INSFMEM;
-
-	memcpy(ctx->dst + ctx->dstlen, buf, len);
-	ctx->dstlen += (ctx->adjlen = len);
-
-	if ( srclen )
+	for (i = 0; item->code; i++, item++)
 		{
-		memcpy(ctx->dst + ctx->dstlen, src, srclen);
-		ctx->dstlen += srclen;
-		ctx->adjlen += srclen;
+		$TRACE("level = %u, item #%u, item->code = %u, len = %u, ptr = %x", ctx->level, i, item->code, item->sz, item->ptr);
+
+		switch	(item->code)
+			{
+			case	BENCODE$K_INT:
+				if ( !(1 & (status = bencode_pack_int (ctx, item->ptr, item->sz))) )
+					{
+					$LOG(status, "bencode_pack_int(), level = %u", ctx->level);
+					return	status;
+					}
+				break;
+
+			case	BENCODE$K_STR:
+				if ( !(1 & (status = bencode_pack_str (ctx, item->ptr, item->sz))) )
+					{
+					$LOG(status, "bencode_pack_str(), level = %u", ctx->level);
+					return	status;
+					}
+				break;
+
+			case	BENCODE$K_LIST:
+			case	BENCODE$K_DICT:
+				if ( ctx->dstlen < ctx->dstsz )
+					ctx->dst[ctx->dstlen++] = item->code == BENCODE$K_LIST ? 'l' : 'd';
+				else	return $LOG(STS$K_ERROR, "cannot add a dict/list's prefix, no free space in the buffer, level = %u", ctx->level);
+
+				if ( !(1 & (status = bencode_pack(ctx, item->ptr))) )
+					return	status;
+
+				if ( ctx->dstlen < ctx->dstsz)
+					ctx->dst[ctx->dstlen++] = 'e';
+				else	return $LOG(STS$K_ERROR, "cannot add terminator, no free space in the buffer, level = %u", ctx->level);
+
+				break;
+
+			case	BENCODE$K_DENT:
+				/* Put 'key' name */
+				if ( !(1 & (status = bencode_pack_str(ctx, $ASCPTR(item->name), $ASCLEN(item->name)))) )
+					return $LOG(STS$K_ERROR, "cannot add a dictionary's key[0:%u] = '%.*s', level = %u",
+						$ASCLEN(&item->ptr), $ASC(&item->ptr), ctx->level);
+
+				if ( !(1 & (status = bencode_pack(ctx, item->ptr))) )
+					return	status;
+
+				break;
+
+			default:
+				return	$LOG(STS$K_ERROR, "level = %u, item #%u, item->code = %u, len = %u, ptr = %x", ctx->level, i, item->code, item->sz, item->ptr);
+
+			}
+
 		}
 
-	return	SS$_NORMAL;
+	return	STS$K_SUCCESS;
 }
