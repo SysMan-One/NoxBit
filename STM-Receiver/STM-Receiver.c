@@ -26,6 +26,7 @@
 			-filedt=30
 			-keep=59
 			-trace
+			-ltt="udp://bt.rutor.org:2710"
 *
 *
 *  Modification history:
@@ -38,7 +39,7 @@
 *	 4-AUG-2015	RRL	Added computing of the piece hashes on-the-fly,
 *				added chunk's and file's duration validation to align single file size at
 *				chunk's size boundary.
-*	 7-SEP-2015	RRL	Change conpects: now we prepare : one videofragment - one torrent file.
+*	 7-SEP-2015	RRL	Change concepts: now we prepare : one videofragment - one torrent file.
 *	 8-SEP-2015	RRL	Added make_torrinfo(), changed 'source' to 'source', added 'ltt';
 *
 *
@@ -66,17 +67,14 @@
 	#include	<unistd.h>
 	#include	<sys/select.h>
 	#include	<iconv.h>
+	#include	<openssl/sha.h>
 #endif
-
-#include	"SHA1.h"
-
-//#include	"libtorrent/lazy_entry.hpp"	/* Bit Torrent Library			*/
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
+#define		__FAC__	"%STMS"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"bencode.h"
-
 
 /*
  * Globals
@@ -85,7 +83,7 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
 #define	STMS$K_MAXFILES		128
-#define	STMS$K_MAXCHUNKS	64
+#define	STMS$K_MAXCHUNKS	1024
 
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool,			/* A directory root to keep accumulated files	*/
@@ -112,6 +110,8 @@ typedef struct	_runparams	{ /* A global configuration vector */
 
 	ASC		uri,			/* A server side URI				*/
 			ltt;			/* Local Torrent Trecker to be as first announcer*/
+	time_t		rtt;			/* ReTry Time - an interval in second to reconnect
+						  to the 'source' after drop of connection	*/
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
@@ -163,10 +163,10 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
 
 unsigned hashidx;
-char	hash[STMS$K_MAXCHUNKS] [SHA1HashSize],	/* Piece hashes	*/
+char	hash[STMS$K_MAXCHUNKS] [SHA_DIGEST_LENGTH],	/* Piece hashes	*/
 	sfname[MAXNAMLEN],		/* Filename of stored stream data		*/
 	tfspec[MAXNAMLEN];		/* Torrent file name	*/
-static iconv_t  iconv_cd;
+
 
 const char _usage [] ={
 	"$STM-Receiver <URI of video stream> <options list>\n"
@@ -238,6 +238,10 @@ char	port[16];
 	runparams.bitrate	/= 8;
 	if ( !(runparams.chunksz = runparams.chunkdt * runparams.bitrate) )
 		return	$LOG(STS$K_ERROR, "Chunk size iz zero, check inputs: -bitrate (%u) & -chunkdt (%u)", runparams.bitrate, runparams.chunkdt);
+
+	/* ????? */
+	runparams.chunksz = 16384;
+
 
 	if ( !(runparams.filesz = runparams.filedt * runparams.chunksz) )
 		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runparams.bitrate, runparams.filedt);
@@ -356,7 +360,6 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "\thostname\t= %s:%u", runparams.hostname, runparams.port);
 	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
 	$LOG(STS$K_INFO, "\tLTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
-
 }
 
 /*
@@ -381,8 +384,7 @@ int	status, i;
 fd_set	infdset;
 struct hostent * hp = NULL;
 struct sockaddr_in host;
-char	buf[1024],
-	getfmt [] = {"GET /%s HTTP/1.1\r\n"\
+char	buf[1024], getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 			"Host: %s:%u\r\n"\
 			"Range: bytes=0-\r\n"\
 			"Connection: close\r\n"\
@@ -570,7 +572,6 @@ unsigned short sflen = 0;
 			$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
 			}
 
-
 		/*
 		 * Sleep for chunk delta time
 		 */
@@ -605,8 +606,9 @@ int	status;
 static	int fout = 0;
 static unsigned	fnum = 0, filelen = 0, chunklen = 0;
 unsigned restbytes = 0;
-static	SHA1Context sha1;
+static	SHA_CTX sha1;
 char	sfspec[256];
+
 
 	if ( !fout )
 		{
@@ -640,35 +642,37 @@ char	sfspec[256];
 		/*
 		 * Initialize/Reset SHA1 context
 		 */
-		if ( status = SHA1Reset (&sha1) )
-			return	$LOG(STS$K_ERROR, "SHA1Reset() -> %d", status);
+		if ( !SHA1_Init (&sha1) )
+			return	$LOG(STS$K_ERROR, "SHA_Init()", 1);
 		}
 
 
 	/*
 	 * Do we need to switch to a next chunk/piece ?
 	 */
-	restbytes = (chunklen + srclen) > runparams.chunksz ? (chunklen + srclen) % runparams.chunksz : 0;
+	restbytes = ((chunklen + srclen) < runparams.chunksz) ? 0 : (chunklen + srclen) % runparams.chunksz;
 	if ( restbytes )
 		{
 		/*
 		 * Add last source portion in the current hash
 		 */
-		if ( status = SHA1Input (&sha1, src, srclen - restbytes) )
-			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen - restbytes, status);
+		if ( !SHA1_Update (&sha1, src, srclen - restbytes) )
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", srclen - restbytes, status);
 
 		/*
 		 * Store hash of the current piece
 		 */
-		if ( status = SHA1Result (&sha1, hash[hashidx]) )
-			return	$LOG(STS$K_ERROR, "SHA1Result() -> %d", status);
+
+		if ( !SHA1_Final (hash[hashidx], &sha1) )
+			return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
 
 //		$DUMPHEX(hash[hashidx], SHA1HashSize);
 
 		/*
 		 * Switch to a next piece
 		 */
-		if ( (++hashidx) > STMS$K_MAXCHUNKS )
+		++hashidx;
+		if ( hashidx > STMS$K_MAXCHUNKS )
 			return	$LOG(STS$K_FATAL, "Too many chunks '%s', %u (is allowed %u)", sfname, hashidx, STMS$K_MAXCHUNKS);
 
 		chunklen = restbytes;
@@ -677,54 +681,43 @@ char	sfspec[256];
 		/*
 		 * Reset hash's context and add a rest of source into the hash
 		 */
-		if ( status = SHA1Reset (&sha1) )
-			return	$LOG(STS$K_ERROR, "SHA1Reset() -> %d", status);
+		if ( !SHA1_Init (&sha1) )
+			return	$LOG(STS$K_ERROR, "SHA_Init()", 1);
 
-		if ( status = SHA1Input (&sha1, src + srclen - restbytes, restbytes) )
-			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", restbytes, status);
+		if ( !SHA1_Update (&sha1, src + srclen - restbytes, restbytes) )
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", restbytes);
 		}
 	else	{
-		if ( status = SHA1Input (&sha1, src, srclen) )
-			return	$LOG(STS$K_ERROR, "SHA1Input(%u bytes) -> %d", srclen, status);
+		if ( !SHA1_Update (&sha1, src, srclen) )
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", srclen);
 
 		chunklen += srclen;
 		}
 
-	/*
-	 * Is there is enough space in the file for a new portion?
-	 */
-	if ( (srclen + filelen) <= runparams.filesz )
-		{
-		filelen += srclen;
-
-		if ( srclen != write (fout, src, srclen) )
-			return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
-
-		return	STS$K_SUCCESS;
-		}
-
 
 	/*
-	 * We need to save a portion of the src into the file, and a rest of src to a new file
+	 * Write a next videshit portion into the file
 	 */
-	restbytes = srclen + filelen - runparams.filesz;
+	filelen += srclen;
 
-	if ( (srclen - restbytes) != write (fout, src, srclen - restbytes) )
+	if ( srclen != write (fout, src, srclen) )
 		return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
+
+	/*
+	 * Do we need to switch output file?
+	 */
+	if ( filelen < runparams.filesz )
+		return	STS$K_SUCCESS;
 
 	/*
 	 * Close current file, we will start recording a new file
 	 */
-	if ( close(fout) )
+	if ( fout = close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
-	$LOG(STS$K_INFO, "Closed '%s', handle=%u.", sfname, fout);
+	$LOG(STS$K_INFO, "Closed '%s', length = %u, pieces = %u", sfname, filelen, hashidx);
 
-	make_torrinfo	(NULL, filelen + srclen - restbytes);
-
-	filelen  = fout = 0;
-
-	return stream2file(src + srclen - restbytes, restbytes);
+	return	make_torrinfo	(filelen);
 }
 
 /*
@@ -796,12 +789,11 @@ fd_set	infdset;
 }
 
 int	make_torrinfo	(
-		ASC	*	announce_list,
 		unsigned	filesz
 			)
 {
-char dst[16000], outbuf[16000], *outbufp, *inpbufp;
-int	retlen = 0, fout, inpleft, outbytesleft, hlen;
+char dst[16000];
+int	retlen = 0, fout, hlen;
 
 	/*
 	* Create torrent file ...
@@ -810,67 +802,71 @@ int	retlen = 0, fout, inpleft, outbytesleft, hlen;
 		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
 	else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d",  tfspec, fout);
 
-	/**/
+	/*
+	* First announcer
+	*/
 	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt) );
 
-	/**/
+	/*
+	 * Optional list of announcers
+	 */
 	retlen += sprintf(dst + retlen, "13:announce-list");
 	retlen += sprintf(dst + retlen, "l");
 
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local/announce"));
 	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://tracker.openbittorrent.com:80/announce"));
 
+/*
 	while (announce_list++)
 		retlen += sprintf(dst + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
+*/
 
 	retlen += sprintf(dst + retlen, "e");
 
-	/**/
+	/*
+	 * Comments ... - no comments
+	*/
 	retlen += sprintf(dst + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
 
-	/**/
+	/*
+	 * Hmm ... place for us ...
+	 */
 	retlen += sprintf(dst + retlen, "10:created by%u:%s", $ASCINI("by StarLet Team P2P $treaming $ystem") );
 
-	/**/
+	/*
+	 *
+	 */
 	retlen += sprintf(dst + retlen, "13:creation datei%ue", time(0));
 
-	/**/
+	/*
+	 * Fucking shit
+	 */
 	retlen += sprintf(dst + retlen, "8:encoding%u:%s", $ASCINI("UTF-8") );
 
-	/**/
+	/*
+	 * Main section
+	 */
 
 	/* 4:infod6:lengthi1470000e4:name22:$$$--starlet-00001.dat   12:piece lengthi65536e6:pieces460: */
 	retlen += sprintf(dst + retlen,  "4:infod6:lengthi%ue4:name%u:%s", filesz, strlen(sfname), sfname );
 
-	/**/
+	/*
+	 *
+	 */
 	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", runparams.chunksz);
 
-	/**/
-	retlen += sprintf(dst + retlen, "6:pieces%u:", hashidx * SHA1HashSize);
-
-#if 0
 	/*
-	 * Performs a conversion from ASCII stuff into the UTF-8
+	 *
 	 */
-	inpleft = hashidx * SHA1HashSize;
-	outbytesleft = sizeof(outbuf);
-	inpbufp = &hash;
-	outbufp = &outbuf;
+	hlen = (hashidx + 1) * SHA_DIGEST_LENGTH;
+	retlen += sprintf(dst + retlen, "6:pieces%u:", hlen);
 
-	/* #include <iconv.h>
-	size_t iconv(iconv_t cd,             char **inbuf, size_t *inbytesleft,
-		    char **outbuf, size_t *outbytesleft);
-	*/
-	if (  0 > (hlen = iconv (iconv_cd, &inpbufp, &inpleft, &outbufp, &outbytesleft)) )
-		return	$LOG(STS$K_ERROR, "iconv() ->%d", errno);
+	$TRACE("Torrent info[0:%u]%.*s ...", retlen, retlen, dst);
 
-	hlen = sizeof(outbuf) - outbytesleft;
-
-	memcpy(dst + retlen, outbuf, hlen = );
+	memcpy(dst + retlen, hash, hlen);
 	retlen += hlen;
-#endif
 
-	memcpy(dst + retlen, hash, hlen = hashidx * SHA1HashSize );
-	retlen += hlen;
+	$TRACE("Added %u hashes, total length = %u octets", hashidx + 1, hlen);
 
 	dst[retlen++] = 'e';
 	dst[retlen++] = 'e';
@@ -888,11 +884,38 @@ int	retlen = 0, fout, inpleft, outbytesleft, hlen;
 
 }
 
+int	vrfhash	(void)
+{
+int	finp, status;
+SHA_CTX	sha1;
+char	h[SHA_DIGEST_LENGTH];
+char	buf[16384];
+
+
+	finp = open("$$$--starlet-00001.dat", O_RDONLY);
+	status = read(finp, buf, sizeof(buf));
+	status = close(finp);
+
+	status = SHA1_Init (&sha1);
+	status = SHA1_Update (&sha1, &buf, sizeof(buf));
+	status = SHA1_Final (&h, &sha1);
+
+	$DUMPHEX(&h, sizeof(h));
+
+	return	STS$K_SUCCESS;
+}
+
 int	main	(int argc, char *argv[])
 {
 int	status, *pstatus;
 pthread_t rtid, ptid;
-/*
+
+
+//	vrfhash ();
+
+//	return	0;
+
+	/*
 	 * Is there a minimum arguments?
 	 */
 	if ( argc < 2)
@@ -911,12 +934,6 @@ pthread_t rtid, ptid;
 		return	status;
 
 	outparams ();
-
-	/*
-	 * Initialize a conversion context
-	 */
-	if ( 0 > (iconv_cd = iconv_open("UTF-8", "")) )
-		return	$LOG(STS$K_FATAL, "iconv_open() ->%d", errno);
 
 	/*
 	 * Start HTTP/TCP stream receiver receiver thread
@@ -946,10 +963,6 @@ pthread_t rtid, ptid;
 
 	if ( status = pthread_join (ptid, &pstatus ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
-
-
-	if ( iconv_close(iconv_cd) )
-		$LOG(STS$K_ERROR, "iconv_close() ->%d", errno);
 
 	return	STS$K_SUCCESS;
 }

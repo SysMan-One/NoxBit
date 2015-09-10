@@ -242,3 +242,10 @@ int	status, i;
 
 	return	STS$K_SUCCESS;
 }
+
+#if	0
+int	bencode_test	(void)
+{
+
+}
+#endif

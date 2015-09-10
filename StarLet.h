@@ -18,6 +18,7 @@
 **				https://attractivechaos.wordpress.com/2011/10/06/multi-threaded-programming-efficiency-of-locking/
 **	 4-SEP-2015	RRL	Added item_list_2 and item_list_3 defs;
 **	 7-SEP-2015	RRL	Some cosmetic changes in the $ASC macros.
+**	10-SEP-2015	RRL	Added facility prefix into the message is produce by %LOG() stuff.
 **
 **
 */
@@ -31,7 +32,6 @@ extern "C" {
 
 #include	"ssdef.h"
 #include	"libdef.h"
-
 
 #pragma	pack	(push)
 #pragma	pack	()
@@ -376,6 +376,10 @@ void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
 #endif
 
 /* Logging facility	*/
+#ifndef	__FAC__
+	#define	__FAC__	"%UNDEF"
+#endif
+
 #define STS$K_WARN	0
 #define STS$K_SUCCESS	1
 #define STS$K_ERROR	2
@@ -383,13 +387,15 @@ void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
 #define STS$K_FATAL	4
 #define STS$K_UNDEF	5
 
-unsigned	starlet$log	(unsigned severity, const char *fmt, ...);
-unsigned	starlet$logd	(unsigned severity, const char *fmt, const char *func, unsigned line, ...);
+unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
+unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *func, unsigned line, ...);
+
+
 
 #ifdef	_DEBUG
-	#define $LOG(severity, fmt, ...)	starlet$logd(severity, fmt, __FUNCTION__, __LINE__ , __VA_ARGS__)
+	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , __VA_ARGS__)
 #else
-	#define $LOG(severity, fmt, ...)	starlet$log(severity, fmt, __VA_ARGS__)
+	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, __VA_ARGS__)
 #endif
 
 /* Counted (length-byte-prefixed) ASCII string, see VMS's ASCIC */

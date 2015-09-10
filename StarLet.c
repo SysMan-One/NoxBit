@@ -35,7 +35,7 @@ void	__starlet$dumphex	(
 			)
 {
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
-	out[6 + 16 * 3 + 2 + 16 + 1];
+	out[128];
 unsigned char *srcp = src, low, high;
 unsigned olen, i, j;
 struct tm *tm_ptr;
@@ -145,13 +145,11 @@ time_t now;
 	puts (out);
 }
 
-
-
-const char severity[STS$K_UNDEF + 1][4] = { "-W-", "-S-", "-E-", "-I-", "-F-", "-?-"};
-
+const char severity[STS$K_UNDEF + 1][16] = { "-W-", "-S-", "-E-", "-I-", "-F-", "-?-"};
 
 unsigned	starlet$log
 			(
+		const char *	fac,
 		unsigned	sev,
 		const char *	fmt,
 			...
@@ -159,7 +157,7 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u %3s: "}, out[1024];
+char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u %s%3s", out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 time_t now;
@@ -179,7 +177,7 @@ time_t now;
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
-		severity[sev]);
+		fac, severity[sev]);
 
 	va_start (arglist, fmt);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
@@ -193,6 +191,7 @@ time_t now;
 
 unsigned	starlet$logd
 			(
+		const char *	fac,
 		unsigned	sev,
 		const char *	fmt,
 		const char *	__fi,
@@ -202,7 +201,7 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]%3s: "}, out[1024];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u] %s%3s"}, out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 time_t now;
@@ -222,7 +221,7 @@ time_t now;
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
-		__fi, __li, severity[sev]);
+		__fi, __li, fac, severity[sev]);
 
 	va_start (arglist, __li);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
