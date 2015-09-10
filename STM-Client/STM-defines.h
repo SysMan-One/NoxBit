@@ -20,6 +20,9 @@
 
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/prctl.h>
+#include <fcntl.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <netinet/in.h>
@@ -31,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <list>
 
 
 #define     __TRACE__           /* Enable $TRACE facility macro				*/
@@ -40,6 +44,8 @@
 
 #define     MAX_CHUNK_SZ        4096
 #define     MAX_CHUNK_COUNT     10
+#define     NAMEDPIPE_NAME      "/tmp/stm-download"
+#define     NAMEDPIPE_SIZE      256
 
 /*
 ** Contains one chunk of video stream
@@ -61,8 +67,9 @@ typedef struct stream_buffer
 } STM_BUFFER;
 
 
-int start_stream_agent(int client_sock);
-void* scan_dir(void *arg);
+int start_stream_agent(char* content_id, int client_sock);
+int start_downloader(char *content_id);
+
 
 
 #endif // STMDEFINES_H
