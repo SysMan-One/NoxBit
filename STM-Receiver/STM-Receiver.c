@@ -41,6 +41,8 @@
 *				chunk's size boundary.
 *	 7-SEP-2015	RRL	Change concepts: now we prepare : one videofragment - one torrent file.
 *	 8-SEP-2015	RRL	Added make_torrinfo(), changed 'source' to 'source', added 'ltt';
+*	10-SEP-2015	RRL	Fixed a bug with a file truncation and piece's hashes computation;
+*				jump to OpenSSL's version of the SHA1 routines.
 *
 *
 *--
@@ -635,7 +637,7 @@ char	sfspec[256];
 		/*
 		 * Create file ...
 		 */
-		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY, 0)) )
+		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY | O_TRUNC, 0)) )
 			return	$LOG(STS$K_ERROR, "open('%s') -> %d", sfspec, errno);
 		else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d", sfspec, fout);
 
