@@ -19,6 +19,7 @@
 **	 4-SEP-2015	RRL	Added item_list_2 and item_list_3 defs;
 **	 7-SEP-2015	RRL	Some cosmetic changes in the $ASC macros.
 **	10-SEP-2015	RRL	Added facility prefix into the message is produce by %LOG() stuff.
+**	11-SEP-2015	RRL	Turn off annoyng diagnostic by using GCC's pragma.
 **
 **
 */
@@ -35,6 +36,10 @@ extern "C" {
 
 #pragma	pack	(push)
 #pragma	pack	()
+
+#pragma GCC diagnostic push
+
+#pragma GCC diagnostic ignored  "-Wparentheses"
 
 
 /*
@@ -124,7 +129,7 @@ inline	static	int __starlet$unlockspin (int * lock)
 inline static int __starlet$insqtail (void * que, void * ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
-ENTRY *	_entold, *_entnew = ent;
+ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
 	/*
 	 * Sanity check
@@ -175,7 +180,7 @@ ENTRY *	_entold, *_entnew = ent;
 inline static int __starlet$insqhead (void * que, void * ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
-ENTRY *	_entold, *_entnew = ent;
+ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
 	/*
 	 * Sanity check
@@ -192,10 +197,8 @@ ENTRY *	_entold, *_entnew = ent;
 	*count = _que->count;
 
 	if ( _entold = _que->head )
-		{
-		_entold->left	= ent;
-		}
-	else	_que->head = ent;
+		_entold->left	= (ENTRY *) ent;
+	else	_que->head = (ENTRY *) ent;
 
 	_entnew->right	= _entold;
 	_entnew->left	= NULL;
@@ -415,12 +418,13 @@ typedef	struct _asc
 #define	$ASCP(a)	(((ASC *) a)->len),(((ASC *) a)->sts)
 
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
-void	__starlet$dumphex	(const void *__fi, unsigned __li, const void *src, unsigned short srclen);
+void	__starlet$dumphex	(const void *__fi, unsigned __li, void *src, unsigned short srclen);
 
 
 
+
+#pragma GCC diagnostic pop
 #pragma	pack (pop)
-
 
 #ifdef __cplusplus
 }

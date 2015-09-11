@@ -9,6 +9,7 @@
 **
 **	25-AUG-2015	RRL	Restored from memory after deletion.
 **	 1-SEP-2015	RRL	Added startlet$dumphex().
+**	11-SEP-2015	RRL	Some cosmetic changes, added some piece of routine's description.
 **
 **
 */
@@ -17,20 +18,31 @@
 #include	<stdarg.h>
 #include	<time.h>
 #include	<ctype.h>
+#include	<string.h>
 
 #include	"StarLet.h"
 
-
 /*
  *++
- *  Description: dump byte array to sys$output in hex
+ *  Description: dump byte array to sys$output in hex, is supposed to be called indirectly by $DUMPHEX macro.
+ *
+ * Input:
+ *	__fi:	A file name or module name string
+ *	__li:	Line number in the sourve file
+ *	src:	A pointer to source buffer  do be dumped
+ *	srclen:	A Length of the source buffer
+ *
+ * Output:
+ *	NONE
+ * Return:
+ *	NONE
  *
  *--
  */
 void	__starlet$dumphex	(
 		const void *	__fi,
 		unsigned	__li,
-		const void *	src,
+		void *	src,
 		unsigned short	srclen
 			)
 {
@@ -61,18 +73,18 @@ time_t now;
 	*/
 	for (i = 0; i < ((srclen / 16));  i++)
 		{
-		sprintf(out, "\t+%02x  ", i * 16);
-		memset(out + 6, ' ', sizeof(out) - 6);
+		olen = sprintf(out, "\t+%04x:  ", i * 16);
+		memset(out + olen, ' ', sizeof(out) - olen);
 
 		for (j = 0; j < 16; j++, srcp++)
 			{
 			high = (*srcp) >> 4;
 			low = (*srcp) & 0x0f;
 
-			out[6 + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
-			out[6 + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
+			out[olen + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
+			out[olen + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
 
-			out[6 + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
+			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
 			}
 
 		out[sizeof(out)] = '\0';
@@ -81,32 +93,40 @@ time_t now;
 
 	if ( srclen % 16 )
 		{
-		sprintf(out, "\t+%02x  ", i * 16);
-		memset(out + 6, ' ', sizeof(out) - 6);
+		olen = sprintf(out, "\t+%04x  ", i * 16);
+		memset(out + olen, ' ', sizeof(out) - olen);
 
 		for (j = 0; j < srclen % 16; j++, srcp++)
 			{
 			high = (*srcp) >> 4;
 			low = (*srcp) & 0x0f;
 
-			out[6 + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
-			out[6 + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
+			out[olen + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
+			out[olen + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
 
-			out[6 + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
+			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
 			}
 
 		out[sizeof(out)] = '\0';
 		puts (out);
 		}
-
 }
-
 
 
 /*
  *++
- *  Description: print to sys$output a programm trace information, supposed to be caled from
+ *  Description: print to sys$output a programm trace information, supposed to be called from
  *		$TRACE 	macro.
+ *
+ * Input:
+ *	fmt:	A format string
+ *	__fi:	A file name or module name string
+ *	__li:	Line number in the source file
+ *	...	Format string arguments
+ * Output:
+ *	NONE
+ * Return:
+ *	NONE
  *
  *--
  */
@@ -145,6 +165,9 @@ time_t now;
 	puts (out);
 }
 
+/*
+ *
+ */
 const char severity[STS$K_UNDEF + 1][16] = { "-W-", "-S-", "-E-", "-I-", "-F-", "-?-"};
 
 unsigned	starlet$log

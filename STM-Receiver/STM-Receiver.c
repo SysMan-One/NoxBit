@@ -75,7 +75,7 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#define		__FAC__	"%STMS"
+#define		__FAC__	"%STMSRCV"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"bencode.h"
 
