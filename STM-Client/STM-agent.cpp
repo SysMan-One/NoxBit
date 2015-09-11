@@ -208,13 +208,59 @@ CHUNK buf;
 */
 int start_stream_agent(char* content_id, int client_sock)
 {
+int stm_fd, received_bytes, status, sock;
+fd_set read_s;
+struct timeval _time_out;
 pthread_t scan_thrd;
-char dir_name[256]; // content_id
-chunk buf;
+char dir_name[256], pipe_name[256];
+CHUNK buf;
 
     pid = getpid();
 
     $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", pid, "Streaming agent was started");
+
+    /*
+    ** Open Named pipe
+    */
+    sprintf(&pipe_name[0], "/tmp/%s", content_id);
+    if ( (stm_fd = open(&pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
+    {
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Cannot open Named pipe  \"%s\" : %s", pid, &pipe_name[0], strerror(errno));
+        return -1;
+    }
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Named pipe \"%s\" is opened", pid, &pipe_name[0]);
+
+    while ( 1 )
+    {
+        FD_ZERO(&read_s);
+        FD_SET(stm_fd, &read_s);
+        _time_out.tv_sec = 1 ; //one second for select;
+
+        if ( (status = select(stm_fd + 1, &read_s, NULL, NULL, &_time_out)) > 0 )
+        {
+            if ( (received_bytes = read(stm_fd, (void*)&sock, sizeof(int))) == -1 )
+            {
+                $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while reading from Named pipe  \"%s\" : %s", pid, &pipe_name[0], strerror(errno));
+                continue;
+                close(stm_fd);
+                remove(&pipe_name[0]);
+                return -1;
+            }
+            else if ( received_bytes )
+            {
+                $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Read %d bytes from Named pipe  \"%s\"", pid, received_bytes, &pipe_name[0]);
+                $LOG(STS$K_INFO, "STM-agent (PID %d) : Message from Named pipe  \"%s\" : %d", pid, &pipe_name[0], sock);
+            }
+        }
+        else if ( status == -1 )
+        {
+            $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while use 'select()' to Named pipe  \"%s\" : %s", pid, &pipe_name[0], strerror(errno));
+            close(stm_fd);
+            remove(&pipe_name[0]);
+            return -1;
+        }
+    }
+
     return 0;
 
     /*
@@ -230,7 +276,6 @@ chunk buf;
                                         "Version: HTTP/1.1\r\n"
                                         "Content-Type: application/octet-stream\r\n"
                                         "\r\n");
-
     /*
     ** Create and launch scanning directory thread
     */
@@ -249,7 +294,7 @@ chunk buf;
         $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while sending answer header to client : %s", pid, strerror(errno));
         close(client_sock);
         exit_flag = 1;
-		return -1;
+        return -1;
 	}
 
     /*

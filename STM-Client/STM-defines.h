@@ -35,10 +35,11 @@
 #include <stdlib.h>
 #include <pthread.h>
 #include <list>
-
+#include <map>
 
 #define     __TRACE__           /* Enable $TRACE facility macro                     */
 #define		_DEBUG              /* Turn ON additional debuging output of the $LOG	*/
+#define	__FAC__	""              /* Enable empty FAC prefix                          */
 #include "../StarLet.h"
 
 

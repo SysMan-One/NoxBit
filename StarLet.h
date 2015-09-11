@@ -124,7 +124,7 @@ inline	static	int __starlet$unlockspin (int * lock)
 inline static int __starlet$insqtail (void * que, void * ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
-ENTRY *	_entold, *_entnew = ent;
+ENTRY *	_entold, *_entnew = (ENTRY*)ent;
 
 	/*
 	 * Sanity check
@@ -175,7 +175,7 @@ ENTRY *	_entold, *_entnew = ent;
 inline static int __starlet$insqhead (void * que, void * ent, unsigned * count)
 {
 QUEUE * _que = (QUEUE *) que;
-ENTRY *	_entold, *_entnew = ent;
+ENTRY *	_entold, *_entnew = (ENTRY*)ent;
 
 	/*
 	 * Sanity check
@@ -193,9 +193,9 @@ ENTRY *	_entold, *_entnew = ent;
 
 	if ( _entold = _que->head )
 		{
-		_entold->left	= ent;
+        _entold->left	= (ENTRY*)ent;
 		}
-	else	_que->head = ent;
+    else	_que->head = (ENTRY*)ent;
 
 	_entnew->right	= _entold;
 	_entnew->left	= NULL;

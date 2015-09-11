@@ -1,11 +1,12 @@
 #include "STM-defines.h"
 
-pid_t torrent_pid, stm_pid;
+pid_t torrent_pid;
 
-int stm_downloader_started = 0,     /* flag for STM-Downloader process                              */
+int stm_downloader_started = 0,     /* flag for STM-Downloader process                                          */
     torrent_fd = 0;
 
-std::list<char*> content_ids;       /* List of channels (content_ids) which already streaming       */
+std::map<char*, int> ids;           /* Map of channels (content_ids) and corresponding named pipes descriptors  */
+
 
 /*
 ** Prints usage syntaxis
@@ -153,6 +154,9 @@ int sent_bytes = 0, rv = 0;
     }
     else
     {
+        /*
+        ** Add content_id to STM-Downloader
+        */
         if ( (sent_bytes = write(torrent_fd, content_id, strlen(content_id))) == -1 )
         {
             $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"%s\" : %s", NAMEDPIPE_NAME, strerror(errno));
@@ -191,24 +195,33 @@ int sent_bytes = 0, rv = 0;
 */
 int start_streamer_process(char* content_id, int client_sock)
 {
-int stm_agent_exist = 0, rv = 0;
+int stm_agent_exist = 0, rv = 0, stm_fd = 0, sent_bytes = 0;
 pid_t stm_pid;
-char *tmp;
+char pipe_name[256], *tmp;
+std::map<char*, int>::iterator it;
 
-    /*
-    ** Check if STM-agent with content_id already started and send it socket descriptor or start it
-    */
-    for (std::list<char*>::iterator it = content_ids.begin(); it != content_ids.end(); ++it)
+    for (it = ids.begin(); it != ids.end(); ++it)
     {
-        if ( !strcmp(*it, content_id) )
+        if ( !strcmp(it->first, content_id) )
         {
             stm_agent_exist = 1;
             break;
         }
     }
 
+    sprintf(&pipe_name[0], "/tmp/%s", content_id);
+
     if ( !stm_agent_exist )
     {
+        /*
+        ** Create named pipe for sending content_id`s to STM-Agent
+        */
+        if ( mkfifo(&pipe_name[0], 0777) )
+        {
+                $LOG(STS$K_ERROR, "Main : Named pipe \"/tmp/%s\" creation failed : %s", content_id, strerror(errno));
+                //return -1;
+        }
+
         /*
         ** Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
         */
@@ -226,23 +239,49 @@ char *tmp;
                     rv = 1;
                 exit(rv);
 
-            default:
+          default:
                 $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", stm_pid);
+                if ( (stm_fd = open(&pipe_name[0], O_WRONLY)) == -1 )
+                {
+                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"/tmp/%s\" : %s", content_id, strerror(errno));
+                    return -1;
+                }
+                $LOG(STS$K_SUCCESS, "Main : Named pipe \"/tmp/%s\" is opened", content_id);
+
                 tmp = (char*)malloc(sizeof(strlen(content_id)));
                 strcpy(tmp, content_id);
-                content_ids.push_back(tmp);
-         }
+                ids.insert(std::pair<char*, int>(tmp, stm_fd));
+       }
     }
     else
     {
-        $LOG(STS$K_SUCCESS, "Main : STM-agent with content_id \"%s\" exist", content_id);
-        //TODO fifo: Send client socket descriptor to STM-Agent
-        //fwrite(fifo, content_id, client_sock);
+        /*
+        ** Add content_id to STM-agent
+        */
+        for (it = ids.begin(); it != ids.end(); ++it)
+        {
+            if ( !strcmp(it->first, content_id) )
+            {
+                stm_fd = it->second;
+                break;
+            }
+        }
+
+        if ( (sent_bytes = write(stm_fd, (void*)&client_sock, sizeof(int))) == -1 )
+        {
+            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"/tmp/%s\" : %s", content_id, strerror(errno));
+            close(stm_fd);
+            remove(content_id);
+            return -1;
+        }
+        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"/tmp/%s\"", sent_bytes, content_id);
+        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"/tmp/%s\" : %d", content_id, client_sock);
     }
     stm_agent_exist = 0;
 
     return 0;
 }
+
 
 /*
 **++
@@ -264,21 +303,15 @@ char *tmp;
 */
 int main(int argc, char* argv[])
 {
-int stm_agent_exist = 0;            /* flag for check if STM-agent with specific content_id exist   */
-
-struct sockaddr_in remote;          /* client socket address structure                              */
+struct sockaddr_in remote;          /* client socket address structure */
 socklen_t len = sizeof(remote);
 
-int sock, client_sock, rv = 0;
+int sock, client_sock = 0;
 unsigned int port;
-
-pid_t stm_pid;
 
 CHUNK buf;
 
 char *tmp, content_id[256];
-
-    remove(NAMEDPIPE_NAME);
 
     /*
     ** Parse arguments
@@ -288,6 +321,11 @@ char *tmp, content_id[256];
         print_usage();
         exit(0);
     }
+
+    /*
+    ** Remove Named pipes
+    */
+    remove(NAMEDPIPE_NAME);
 
     port = atoi(argv[1]);
 
@@ -340,14 +378,13 @@ char *tmp, content_id[256];
         */
         tmp = strchr(&buf.data[0], '/');
         tmp = strtok(tmp, " ");
-        strcpy(&content_id[0], tmp+1);
+        strcpy(&content_id[0], tmp+1);       
 
         /*
         ** Start torrent downloader or add received cointent_id to exist process
         */
         if ( start_downloader_process(&content_id[0]) == -1 )
             exit(1);
-
 
         /*
         ** Start streaming process or add received cointent_id to exist process
@@ -356,7 +393,6 @@ char *tmp, content_id[256];
             exit(1);
 
         //TODO open pipe and receive messages
-
     }
 
     /*
