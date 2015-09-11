@@ -43,6 +43,7 @@
 *	 8-SEP-2015	RRL	Added make_torrinfo(), changed 'source' to 'source', added 'ltt';
 *	10-SEP-2015	RRL	Fixed a bug with a file truncation and piece's hashes computation;
 *				jump to OpenSSL's version of the SHA1 routines.
+*	11-SEP-2015	RRL	Fixed a bug with empty hash in the .torrent for a last chunk/piece.
 *
 *
 *--
@@ -710,6 +711,13 @@ char	sfspec[256];
 	 */
 	if ( filelen < runparams.filesz )
 		return	STS$K_SUCCESS;
+
+
+	/*
+	 *
+	 */
+	if ( !SHA1_Final (hash[hashidx], &sha1) )
+		return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
 
 	/*
 	 * Close current file, we will start recording a new file
