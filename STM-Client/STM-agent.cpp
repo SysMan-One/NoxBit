@@ -210,7 +210,7 @@ int start_stream_agent(char* content_id, int client_sock)
 {
 int stm_fd, received_bytes, status, sock;
 fd_set read_s;
-struct timeval _time_out;
+struct timeval time_out;
 pthread_t scan_thrd;
 char dir_name[256], pipe_name[256];
 CHUNK buf;
@@ -234,7 +234,7 @@ CHUNK buf;
     {
         FD_ZERO(&read_s);
         FD_SET(stm_fd, &read_s);
-        _time_out.tv_sec = 1 ; //one second for select;
+        time_out.tv_sec = 1 ; //one second for select;
 
         if ( (status = select(stm_fd + 1, &read_s, NULL, NULL, &_time_out)) > 0 )
         {
