@@ -37,14 +37,14 @@
 #include <list>
 
 
-#define     __TRACE__           /* Enable $TRACE facility macro				*/
+#define     __TRACE__           /* Enable $TRACE facility macro                     */
 #define		_DEBUG              /* Turn ON additional debuging output of the $LOG	*/
-#include "../__Utils.h"
+#include "../StarLet.h"
 
 
 #define     MAX_CHUNK_SZ        4096
 #define     MAX_CHUNK_COUNT     10
-#define     NAMEDPIPE_NAME      "/tmp/stm-download"
+#define     NAMEDPIPE_NAME      "/tmp/stm-dwnldr-pipe"
 #define     NAMEDPIPE_SIZE      256
 
 /*

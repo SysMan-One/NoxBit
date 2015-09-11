@@ -7,12 +7,10 @@ SOURCES += \
     STM-agent.cpp \
     STM-downloader.cpp \
     STM-hypervisor.cpp \
-    ../__Utils.c
+    ../StarLet.c
 
 HEADERS += \
     STM-defines.h \
-    ../__Utils.h
+    ../StarLet.h
 
 LIBS += -lpthread
-
-#INCLUDEPATH	+= ../
