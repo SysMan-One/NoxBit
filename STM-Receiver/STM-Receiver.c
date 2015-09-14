@@ -28,6 +28,8 @@
 			-trace
 			-ltt="udp://bt.rutor.org:2710"
 *
+*	-source=http://185.74.221.226:3500/udp/235.0.0.160:1234 -spool=./  -chname="My First Channel"  -cid=starlet -bitrate=215035 -chunkdt=10 -filedt=60 -keep=240
+*
 *
 *  Modification history:
 *
@@ -44,6 +46,9 @@
 *	10-SEP-2015	RRL	Fixed a bug with a file truncation and piece's hashes computation;
 *				jump to OpenSSL's version of the SHA1 routines.
 *	11-SEP-2015	RRL	Fixed a bug with empty hash in the .torrent for a last chunk/piece.
+*	14-SEP-2015	RRL	Change logic of selecting files for deletion in the purger(): now 'keep' interval is
+*				added to the 'filedt' ;
+*				added some more diagnostic outout;
 *
 *
 *--
@@ -75,7 +80,7 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#define		__FAC__	"%STMSRCV"
+#define		__FAC__	"%STMRCV"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"bencode.h"
 
@@ -85,8 +90,7 @@
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
-#define	STMS$K_MAXFILES		128
-#define	STMS$K_MAXCHUNKS	1024
+#define	STMS$K_MAXCHUNKS	8192
 
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool,			/* A directory root to keep accumulated files	*/
@@ -119,7 +123,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 
 RUNPARAMS runparams = {
 		{$ASCINI("/tmp")},
-		{$ASCINI("$$$-")},
+		{$ASCINI("stm-")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
@@ -232,7 +236,8 @@ char	port[16];
 	runparams.chunkdt	= $RANGE(runparams.chunkdt, STMS$K_MINDELTA, STMS$K_MINDELTA * 13);
 	runparams.filedt	= runparams.chunkdt * ((runparams.filedt / runparams.chunkdt) + 1);
 	runparams.filedt	= runparams.chunkdt * $MIN(STMS$K_MAXCHUNKS, runparams.filedt/runparams.chunkdt);
-	runparams.keep		= runparams.filedt * ((runparams.keep / runparams.filedt) + 1);
+	runparams.keep		= runparams.filedt + $MAX(STMS$K_MINDELTA, runparams.keep);
+	runparams.keep		= runparams.filedt + runparams.keep;
 
 	/*
 	 * Compute a size of the videofragment by using fragment's chunk duration and bitrate,
@@ -242,11 +247,7 @@ char	port[16];
 	if ( !(runparams.chunksz = runparams.chunkdt * runparams.bitrate) )
 		return	$LOG(STS$K_ERROR, "Chunk size iz zero, check inputs: -bitrate (%u) & -chunkdt (%u)", runparams.bitrate, runparams.chunkdt);
 
-	/* ????? */
-	runparams.chunksz = 16384;
-
-
-	if ( !(runparams.filesz = runparams.filedt * runparams.chunksz) )
+	if ( !(runparams.filesz = runparams.filedt * runparams.bitrate) )
 		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runparams.bitrate, runparams.filedt);
 
 	return	STS$K_SUCCESS;
@@ -349,16 +350,20 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
 	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
 	$LOG(STS$K_INFO, "\tsource[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
-	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
+
+	$LOG(STS$K_INFO, "\tchunkdt\t= %u sec", runparams.chunkdt);
+	$LOG(STS$K_INFO, "\tfiledt\t= %u sec", runparams.filedt);
+	$LOG(STS$K_INFO, "\tkeep\t= %u sec", runparams.keep);
+
 
 	$LOG(STS$K_INFO, "\tbitrate\t= %u bytes per sec", runparams.bitrate);
 	$LOG(STS$K_INFO, "\tchunksz\t= %u octets", runparams.chunksz);
 	$LOG(STS$K_INFO, "\tfilesz\t= %u octets", runparams.filesz);
+
+	$LOG(STS$K_INFO, "\t%u piece per file", runparams.filesz / runparams.chunksz );
+
 	$LOG(STS$K_INFO, "\ttrace\t= %u", 1 == runparams.trace);
 
-	$LOG(STS$K_INFO, "\tkeep\t= %u sec", runparams.keep);
-	$LOG(STS$K_INFO, "\tchunkdt\t= %u sec", runparams.chunkdt);
-	$LOG(STS$K_INFO, "\tfiledt\t= %u sec", runparams.filedt);
 
 	$LOG(STS$K_INFO, "\thostname\t= %s:%u", runparams.hostname, runparams.port);
 	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
@@ -556,7 +561,7 @@ unsigned short sflen = 0;
 				/*
 				 * Construct a full file specification
 				 */
-				sprintf(buf, "%.*s/%s", $ASC(&runparams.spool), dent->d_name);
+				sprintf(buf, "%.*s%s", $ASC(&runparams.spool), dent->d_name);
 
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
@@ -622,10 +627,10 @@ char	sfspec[256];
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s/%.*s-%.*s-%05u.dat", $ASC(&runparams.spool),
+		sprintf(sfspec, "%.*s%.*s-%.*s-%05u.dat", $ASC(&runparams.spool),
 					$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
 
-		sprintf(tfspec, "%.*s/%.*s-%.*s-%05u.torrent", $ASC(&runparams.spool),
+		sprintf(tfspec, "%.*s%.*s-%.*s-%05u.torrent", $ASC(&runparams.spool),
 			$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
 
 		/*
@@ -893,7 +898,7 @@ int	retlen = 0, fout, hlen;
 	return	STS$K_SUCCESS;
 
 }
-
+#if	0
 int	vrfhash	(void)
 {
 int	finp, status;
@@ -914,6 +919,9 @@ char	buf[16384];
 
 	return	STS$K_SUCCESS;
 }
+#endif
+
+
 
 int	main	(int argc, char *argv[])
 {
