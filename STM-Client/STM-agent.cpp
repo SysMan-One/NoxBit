@@ -31,32 +31,27 @@ __pid_t pid;                /* pid of current child process                 */
 */
 void stm_put(CHUNK buf)
 {
-    //for (int i = 0; i < stm_curr_count; i++)
-    //{
-
     pthread_mutex_lock(&mutex);
 
-    if ( stm.count == MAX_CHUNK_COUNT )
+    if ( stm.count == MAX_CHUNKS_COUNT )
         pthread_cond_wait(&condition, &mutex);
 
     if ( !exit_flag )
     {
-        memcpy(&stm.chunks[stm.end++ % MAX_CHUNK_COUNT], &buf, sizeof(chunk));
+        memcpy(&stm.chunks[stm.end++ % MAX_CHUNKS_COUNT], &buf, sizeof(chunk));
         stm.count++;
-        stm.count %= MAX_CHUNK_COUNT + 1;
+        stm.count %= MAX_CHUNKS_COUNT + 1;
     }
 
     pthread_mutex_unlock(&mutex);
     pthread_cond_signal(&condition);
-
-    //}
 }
 
 
 /*
 ** Get chunk to stream buffer
 */
-void stm_get(CHUNK *buf) //int stm_pos
+void stm_get(CHUNK *buf)
 {
     pthread_mutex_lock(&mutex);
 
@@ -65,9 +60,9 @@ void stm_get(CHUNK *buf) //int stm_pos
 
     if ( !exit_flag )
     {
-        memcpy(buf, &stm.chunks[stm.top++ % MAX_CHUNK_COUNT], sizeof(chunk));
+        memcpy(buf, &stm.chunks[stm.top++ % MAX_CHUNKS_COUNT], sizeof(chunk));
         stm.count--;
-        stm.count %= MAX_CHUNK_COUNT + 1;
+        stm.count %= MAX_CHUNKS_COUNT + 1;
     }
 
     pthread_mutex_unlock(&mutex);
@@ -236,7 +231,7 @@ CHUNK buf;
         FD_SET(stm_fd, &read_s);
         time_out.tv_sec = 1 ; //one second for select;
 
-        if ( (status = select(stm_fd + 1, &read_s, NULL, NULL, &_time_out)) > 0 )
+        if ( (status = select(stm_fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
         {
             if ( (received_bytes = read(stm_fd, (void*)&sock, sizeof(int))) == -1 )
             {

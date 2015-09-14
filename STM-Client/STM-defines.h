@@ -44,9 +44,17 @@
 
 
 #define     MAX_CHUNK_SZ        4096
-#define     MAX_CHUNK_COUNT     10
-#define     NAMEDPIPE_NAME      "/tmp/stm-dwnldr-pipe"
-#define     NAMEDPIPE_SIZE      256
+#define     MAX_CHUNKS_COUNT    10
+
+#define     TORRENT_NP_NAME     "stm-dwnldr-pipe"
+
+#define     MAIN_NP_NAME        "stm-main-pipe"
+#define     MAIN_NP_SIZE        256
+
+#define     ARR_MAX_SIZE        256
+
+
+
 
 /*
 ** Contains one chunk of video stream
@@ -64,13 +72,23 @@ typedef struct stream_buffer
 {
     int count;
     int top, end;
-    CHUNK chunks[MAX_CHUNK_COUNT];
+    CHUNK chunks[MAX_CHUNKS_COUNT];
 } STM_BUFFER;
 
 
+/*
+** Contains process information: pid of process, content_id (actual only for STM-Agents) and descriptor of named pipe, corresponding this process
+*/
+typedef struct proc_info
+{
+    pid_t pid;    
+    int fd;
+    char pipe_name[ARR_MAX_SIZE];
+    char content_id[ARR_MAX_SIZE];
+} PROC_INFO;
+
+
 int start_stream_agent(char* content_id, int client_sock);
-int start_downloader(char *content_id);
-
-
+int start_downloader(PROC_INFO downloader);
 
 #endif // STMDEFINES_H
