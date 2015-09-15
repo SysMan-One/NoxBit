@@ -544,13 +544,6 @@ unsigned short sflen = 0;
 			time(&now);
 			past	= now - runparams.keep;
 
-//			$TRACE("Start scanning '%.*s'", $ASC(&runparams.spool));
-//			$TRACE("now = %s", ctime(&now));
-//			$TRACE("past = %s", ctime(&past));
-
-			/*
-			 * Run over current file list
-			 */
 			while ( dent = readdir (dir) )
 				{
 //				$TRACE("file: '%s'", dent->d_name);

@@ -250,6 +250,7 @@ time_t now;
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
 	va_end (arglist);
 
+
 	puts(out);
 
 	return	_sev;
