@@ -30,7 +30,8 @@
 *
 *  Modification history:
 *
-*	12-SEP-2015	RRL	Added processing of command line options.
+*	12-SEP-2015	RRL	Added processing of command line options;
+*				added checking of torrent data file status and purging torrents with missing files.
 *
 *--
 */
@@ -105,7 +106,6 @@ struct opts	{
 		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
 		{"seeder",	&runparams.seeder, sizeof(runparams.seeder),		OPTS$K_OPT},
 		{"rescan",	&runparams.rescan, sizeof(runparams.rescan),		OPTS$K_INT},
-
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
@@ -114,6 +114,10 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
  */
 using namespace libtorrent;
 session s;
+
+
+bool yes(libtorrent::torrent_status const&) { return true; }
+
 
 /*
  * Description: initiali scan a 'spool' directory for .torrent files, load-up it,
@@ -137,6 +141,7 @@ error_code ec;
 char buf [1024 + sizeof(struct inotify_event) + NAME_MAX + 1 ];
 struct inotify_event *event = (struct inotify_event *) &buf;
 fd_set	infdset;
+struct stat	sb;
 
 	/*
 	 * File monitoring initialization
@@ -197,7 +202,8 @@ fd_set	infdset;
 				 * Initalize a new torrent object
 				 */
 				add_torrent_params tp;
-				tp.save_path = $ASCPTR(&runparams.spool);
+				//tp.save_path = $ASCPTR(&runparams.spool);
+				tp.name = $ASCPTR(&runparams.spool);
 				tp.flags |= add_torrent_params::flag_seed_mode;
 				tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
@@ -215,14 +221,55 @@ fd_set	infdset;
 				* Load Up new torrent to session, to be served
 				*/
 				s.add_torrent(tp, ec);
-				if (ec && (errors::duplicate_torrent != ec.value ()) )
+				if ( ec && (errors::duplicate_torrent == ec.value ()) )
+					{
+					//delete	tp.ti;
+					//delete	tp;
+					}
+				else if ( ec )
 					$LOG(STS$K_FATAL, "%s", ec.message().c_str());
-				else if (!ec)
+				else if ( !ec )
 					$LOG(STS$K_SUCCESS, "Loaded '%s'", dent->d_name);
 				}
 
 			closedir(dir);
 			}
+		/*
+		 * Dump to sys$output all has been loadded torrents
+		 */
+		{
+		std::vector<torrent_handle> ths = s.get_torrents();
+
+		for (std::vector<torrent_handle>::iterator i = ths.begin(); i != ths.end(); ++i)
+			{
+			struct stat sb;
+			char fspec[NAME_MAX];
+			torrent_handle& h = *i;
+			torrent_status st = h.status(torrent_handle::query_save_path | torrent_handle::query_name);
+
+			sprintf(fspec, "%s/%s", st.save_path.c_str (), st.name.c_str ());
+
+			$TRACE("path = '%s, name = '%s', fspec = '%s' ", st.save_path.c_str (), st.name.c_str (), fspec);
+
+
+			/*
+			 * Query 'stat block' for the data file othe torrent
+			 */
+			if ( stat(fspec, &sb) )
+				{
+				$TRACE("stat('%s') -> %d", fspec, errno);
+
+				/*
+				 * In case of any error - remove this torrent, assume that it has been deleted,
+				 * we request to delete torrent's files also
+				 */
+				s.remove_torrent(h, session::delete_files);
+				if ( ec )
+					$LOG(STS$K_FATAL, "s.remove_torrent(%s) -> %s", fspec, ec.message().c_str());
+				else	$TRACE("Removed '%'", fspec);
+				}
+			}
+		}
 
 		status = STS$K_SUCCESS;
 		}
