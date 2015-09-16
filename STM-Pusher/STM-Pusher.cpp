@@ -21,10 +21,16 @@
 *
 *  Usage:
 *	$STM-Pusher <options list>
+* 		-spool=./
+		-pref=stm
+		-trace
+		-seeder
+		-rescan=13
 *
 *
 *  Modification history:
 *
+*	12-SEP-2015	RRL	Added processing of command line options.
 *
 *--
 */
@@ -109,6 +115,19 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 using namespace libtorrent;
 session s;
 
+/*
+ * Description: initiali scan a 'spool' directory for .torrent files, load-up it,
+ *	start monitoring for file events to catch new .torrent file and start recsaning/reload on this event.clear
+ *
+ * Implicit input:
+ *	runparams:	a configuration vector
+ *
+ * Implicit output:
+ *	s:		added new torrent's object into the session object
+ *
+ * Return:
+ *	NONE
+ */
 void	*	scanner	(void *)
 {
 int	status, ifd, wd = IN_CLOSE_WRITE, iflag = 0;
@@ -123,18 +142,18 @@ fd_set	infdset;
 	 * File monitoring initialization
 	 */
 	if ( 0 > (ifd = inotify_init()) )
-		$LOG(STS$K_FATAL, "inotify_init() -> %d", errno);
+		status = $LOG(STS$K_FATAL, "inotify_init() -> %d", errno);
+	else  if ( 0 > (wd = inotify_add_watch(ifd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE)) )
+		status = $LOG(STS$K_FATAL, "inotify_add_watch() -> %d", errno);
+	else if ( 0 > fcntl(ifd, F_SETFL, O_NONBLOCK) )
+		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
+	else	status = STS$K_SUCCESS;
 
-	if ( 0 > (wd = inotify_add_watch(ifd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE)) )
-		$LOG(STS$K_FATAL, "inotify_add_watch() -> %d", errno);
-
-	if ( 0 > fcntl(ifd, F_SETFL, O_NONBLOCK) )
-		$LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
 
 	/*
 	 * Scan directory for torrent files and load-up it
 	 */
-	for ( int i = 0;  !exit_flag; i++ )
+	while ( (1 & status) && !exit_flag )
 		{
 		if ( iflag )
 			{
@@ -145,7 +164,7 @@ fd_set	infdset;
 			FD_ZERO(&infdset);
 			FD_SET(ifd, &infdset);
 
-			struct timeval tmo = {.tv_sec = 13};
+			struct timeval tmo = { .tv_sec = 13, .tv_usec = 0};
 
 			if( 0 >  (status = select(ifd + 1, &infdset, NULL, NULL, &tmo)) )
 				$LOG(STS$K_ERROR, "select() -> %d", errno);
@@ -179,6 +198,11 @@ fd_set	infdset;
 				 */
 				add_torrent_params tp;
 				tp.save_path = $ASCPTR(&runparams.spool);
+				tp.flags |= add_torrent_params::flag_seed_mode;
+				tp.flags |= add_torrent_params::flag_super_seeding;
+				tp.flags |= add_torrent_params::flag_upload_mode;
+				tp.flags |= add_torrent_params::flag_duplicate_is_error;
+				tp.flags |= add_torrent_params::flag_super_seeding;
 
 				/*
 				* Load torrent's intormation from a given file
@@ -191,15 +215,16 @@ fd_set	infdset;
 				* Load Up new torrent to session, to be served
 				*/
 				s.add_torrent(tp, ec);
-				if (ec)
+				if (ec && (errors::duplicate_torrent != ec.value ()) )
 					$LOG(STS$K_FATAL, "%s", ec.message().c_str());
-				else	$LOG(STS$K_SUCCESS, "Loaded '%s'", dent->d_name);
+				else if (!ec)
+					$LOG(STS$K_SUCCESS, "Loaded '%s'", dent->d_name);
 				}
 
 			closedir(dir);
 			}
 
-		for (status = 3; status = ::sleep(status); );
+		status = STS$K_SUCCESS;
 		}
 
 	/*
@@ -213,15 +238,108 @@ fd_set	infdset;
 
 
 
+/*
+ *
+ *  Description: processing command line arguments to extract parameters according of options table;
+ *		performs basic syntax checking, copy options values to local storage for using at run-time.
+ *  Input:
+ *	argc:	an argument count
+ *	argv:	an array of command line options
+ *
+ *  Output:
+ *	fills the 'runparams' vector by option
+ *
+ *  Return:
+ *	SS$_NORMAL
+ *
+ */
+int	getparams	(
+		int	argc,
+		char *	argv[]
+			)
+{
+int	i, j, argslen, status;
+char	*argp, *valp;
+
+	/*
+	* We expect to see opts in form: -<options_name>=<options_value>
+	*/
+	for ( i = 1; i < argc; i++ )
+		{
+		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+
+		if ( *(argp = argv[i]) != '-')
+			{
+			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
+			continue;
+			}
+
+		if ( valp = strchr(++argp, '=') )
+			{
+			argslen = valp - argp;
+			valp++;
+			}
+		else	{
+			argslen = strlen(argp);
+			valp = NULL;
+			}
+
+		/*
+		*
+		*/
+		for (j = 0; j < optslen; j++)
+			{
+			//$TRACE("argp='%s' vs optstbl[%u].name='%s', argslen=%u",argp, j, optstbl[j].name, argslen );
+			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
+				break;
+			}
+
+		if ( !(j < optslen) )
+			{
+			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
+			continue;
+			}
+
+		switch ( optstbl[j].type )
+			{
+			case OPTS$K_OPT:
+				* ((int *)optstbl[j].ptr) = 1;
+				$TRACE("%s=%s", optstbl[j].name, "ON");
+				break;
+
+			case	OPTS$K_INT:
+				* ((int *) optstbl[j].ptr) = atoi(valp);
+				$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
+				break;
+
+			case	OPTS$K_STR:
+				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
+				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
+				$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+				break;
+
+			default:
+				$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
+			}
+		}
+	return	STS$K_SUCCESS;
+}
+
 int main(int argc, char* argv[])
 {
 int	status;
 pthread_t	stid;
 
+//	if (argc != 2)
+//		return	$LOG(STS$K_INFO, "Usage: %s <options-list>\n" \
+//			"t\t\to stop the client, press return ...\n", argv[0]);
 
-	if (argc != 2)
-		return	$LOG(STS$K_INFO, "Usage: %s <options-list>\n" \
-				"t\t\to stop the client, press return ...\n", argv[0]);
+	/*
+	 * Process command line arguments
+	 */
+	if ( ! (1 & (status = getparams(argc, argv))) )
+		return	status;
+
 
 	/*
 	 * Initalize session
