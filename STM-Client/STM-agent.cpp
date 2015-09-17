@@ -17,30 +17,127 @@
 **/
 #include "STM-defines.h"
 
+PROC_INFO agent;            /* process information                          */
 
 STM_BUFFER stm;             /* stream buffer for synchronize threads data   */
-int exit_flag;              /* flag for wprking/stoping scanning thread     */
+int exit_flag,              /* flag for wprking/stoping scanning thread     */
+    stm_count;              /* surrent count of streaming threads           */
 
-pthread_mutex_t mutex;      /* mutex and condition for synchronize multiple */
-pthread_cond_t condition;   /* access to STM_BUFFER stm                     */
-__pid_t pid;                /* pid of current child process                 */
+SOCK_LIST *top, *end;
+
+pthread_mutex_t mutex,       /* mutex for block list of queues               */
+                list_mutex;
+pthread_cond_t condition;
+
+
+/*
+** Add new node to the list of socket descriptors
+*/
+void add_node(int client_sock)
+{
+SOCK_LIST *new_node;
+
+    /*
+    ** Create and initialize new node with specific socket descriptor
+    */
+    new_node = (SOCK_LIST*)malloc(sizeof(SOCK_LIST));
+    new_node->client_sock = client_sock;
+    new_node->next = new_node->prev = NULL;
+
+    /*
+    ** Block list for preventing add/remove nodes
+    */
+    pthread_mutex_lock(&list_mutex);
+    {        
+        /*
+        ** Add created node to the end of list
+        */
+        if ( top == NULL )
+            top = new_node;
+        else
+        {
+            new_node->prev = end;
+            end->next = new_node;
+        }
+        end = new_node;
+
+    }
+    pthread_mutex_unlock(&list_mutex);
+
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Node %d was added", agent.pid, client_sock);
+}
+
+
+/*
+** Remove list with specific socket descriptor
+*/
+void rem_node(SOCK_LIST *curr)
+{
+int client_sock = curr->client_sock;
+
+    /*
+    ** Block list for preventing add/remove nodes
+    */
+    pthread_mutex_lock(&list_mutex);
+    {
+        if ( (curr == top) && (curr == end) )
+            top = end = NULL;
+        else if ( curr == top )
+        {
+            curr->next->prev = NULL;
+            top = top->next;
+        }
+        else if ( curr == end )
+        {
+            curr->prev->next = NULL;
+            end = end->prev;
+        }
+        else
+        {
+            curr->prev->next = curr->next;
+            curr->next->prev = curr->prev;
+        }
+
+        delete curr;
+    }
+    pthread_mutex_unlock(&list_mutex);
+    stm_count--;
+
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Node %d was removed", agent.pid, client_sock);
+}
+
+int clients()
+{
+int status = 0;
+
+    pthread_mutex_lock(&list_mutex);
+    {
+        if ( top != NULL )
+            status = 1;
+    }
+    pthread_mutex_unlock(&list_mutex);
+
+    return status;
+}
+
 
 
 /*
 ** Put chunk to stream buffer
 */
-void stm_put(CHUNK buf)
+
+void put_chunk(CHUNK buf)
 {
     pthread_mutex_lock(&mutex);
 
-    if ( stm.count == MAX_CHUNKS_COUNT )
+    if ( stm.count == MAX_CHUNK_COUNT )
         pthread_cond_wait(&condition, &mutex);
 
     if ( !exit_flag )
     {
-        memcpy(&stm.chunks[stm.end++ % MAX_CHUNKS_COUNT], &buf, sizeof(chunk));
+        memcpy(&stm.chunks[stm.end++ % MAX_CHUNK_COUNT], &buf, sizeof(chunk));
         stm.count++;
-        stm.count %= MAX_CHUNKS_COUNT + 1;
+        stm.count %= MAX_CHUNK_COUNT + 1;
     }
 
     pthread_mutex_unlock(&mutex);
@@ -51,7 +148,7 @@ void stm_put(CHUNK buf)
 /*
 ** Get chunk to stream buffer
 */
-void stm_get(CHUNK *buf)
+void get_chunk(CHUNK *buf)
 {
     pthread_mutex_lock(&mutex);
 
@@ -60,9 +157,9 @@ void stm_get(CHUNK *buf)
 
     if ( !exit_flag )
     {
-        memcpy(buf, &stm.chunks[stm.top++ % MAX_CHUNKS_COUNT], sizeof(chunk));
+        memcpy(buf, &stm.chunks[stm.top++ % MAX_CHUNK_COUNT], sizeof(chunk));
         stm.count--;
-        stm.count %= MAX_CHUNKS_COUNT + 1;
+        stm.count %= MAX_CHUNK_COUNT + 1;
     }
 
     pthread_mutex_unlock(&mutex);
@@ -97,14 +194,15 @@ struct dirent *dent;
 FILE *file;
 CHUNK buf;  
 
-    $LOG(STS$K_SUCCESS, "STM-agent (PID %d): %s", pid, "Scanning thread was started successfully");
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d): %s", agent.pid, "Scanning thread was started");
 
     /*
     ** Open dir with torrent files with specified content_id
     */
     if ( (dir = opendir(dir_name)) == NULL )
     {        
-        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Opening directory %s failure : %s", pid, dir_name, strerror(errno));
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Opening directory %s failure : %s", agent.pid, dir_name, strerror(errno));
+        exit_flag = 1;
         return NULL;
     }
 
@@ -151,16 +249,16 @@ CHUNK buf;
 
             if ( (file = fopen(&filename[0], "rb")) == NULL )
             {
-                $LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", pid, filename, strerror(errno));
+                $LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", agent.pid, filename, strerror(errno));
                 break;
             }
 
             while ( ((buf.size = fread(&buf.data[0], 1, MAX_CHUNK_SZ, file)) > 0) & !exit_flag )
             {
                 /*
-                ** Put chunk from file to shared memory buffer
+                ** Put chunk from file to every streaming thread queue
                 */
-                stm_put(buf);
+                put_chunk(buf);
             }
 
             fclose(file);
@@ -176,9 +274,87 @@ CHUNK buf;
     }
 
     closedir(dir);
+    exit_flag = 1;
 
-    $LOG(STS$K_SUCCESS, "PID %d : %s", pid, "Scanning thread was stopped successfully");
+    $LOG(STS$K_SUCCESS, "PID %d : %s", agent.pid, "Scanning thread was stopped");
 
+    return NULL;
+}
+
+
+/*
+**++
+**
+**  FUNCTIONAL DESCRIPTION:
+**
+**
+**
+**  FORMAL PARAMETERS:
+**
+**      arg[in] -
+**
+**  RETURN VALUE:
+**
+**      NONE
+**
+**--
+*/
+void* send_stream(void *arg)
+{
+CHUNK buf;
+SOCK_LIST *curr, *tmp;
+int client_sock = *(int*)arg;
+
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Streaming thread was started", agent.pid);
+
+    /*
+    ** Start sending video stream
+    */
+    while ( clients() )
+    {
+        /*
+        ** Get chunk from streaming queue
+        */
+        get_chunk(&buf);
+
+        /*
+        ** Get head of list
+        */
+        pthread_mutex_lock(&list_mutex);
+        {
+            curr = top;
+        }
+        pthread_mutex_unlock(&list_mutex);
+
+        /*
+        ** Main loop of sending chunk to every socket descriptor in the list
+        */
+        while ( curr != NULL )
+        {
+            /*
+            ** Send chunk to client
+            */
+            if ( send(curr->client_sock, &buf.data[0], buf.size, 0) == -1 )
+            {
+                if ( errno == ECONNRESET )
+                    $LOG(STS$K_WARN, "STM-agent (PID %d) : Stream sending aborted : %s", agent.pid, strerror(errno));
+                else
+                    $LOG(STS$K_ERROR, "STM-agent (PID %d) : Stream sending failure : %s", agent.pid, strerror(errno));
+
+                /*
+                ** Save pointer to current node, then shift to the next node and delete current
+                */
+                tmp = curr;
+                curr = curr->next;
+                rem_node(tmp);
+            }
+            else
+                curr = curr->next;
+        }        
+    }
+
+    exit_flag = 1;
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Streaming thread %d was stopped", agent.pid, client_sock);
     return NULL;
 }
 
@@ -201,134 +377,155 @@ CHUNK buf;
 **
 **--
 */
-int start_stream_agent(char* content_id, int client_sock)
+//int start_stream_agent(char* content_id, int client_sock)
+void* start_stream_agent(void *arg)
 {
-int stm_fd, received_bytes, status, sock;
+int received_bytes, status = 0;
 fd_set read_s;
 struct timeval time_out;
-pthread_t scan_thrd;
-char dir_name[256], pipe_name[256];
+pthread_t scan_thrd, stm_thrd;
+char dir_name[ARR_MAX_SIZE];
 CHUNK buf;
 
-    pid = getpid();
 
-    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", pid, "Streaming agent was started");
-
-    /*
-    ** Open Named pipe
-    */
-    sprintf(&pipe_name[0], "/tmp/%s", content_id);
-    if ( (stm_fd = open(&pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
+    struct tempor
     {
-        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Cannot open Named pipe  \"%s\" : %s", pid, &pipe_name[0], strerror(errno));
-        return -1;
-    }
-    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Named pipe \"%s\" is opened", pid, &pipe_name[0]);
+        int sock;
+        char*content_id;
+    };
 
-    while ( 1 )
-    {
-        FD_ZERO(&read_s);
-        FD_SET(stm_fd, &read_s);
-        time_out.tv_sec = 1 ; //one second for select;
+    struct tempor tmp = *((struct tempor*)arg);
 
-        if ( (status = select(stm_fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
-        {
-            if ( (received_bytes = read(stm_fd, (void*)&sock, sizeof(int))) == -1 )
-            {
-                $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while reading from Named pipe  \"%s\" : %s", pid, &pipe_name[0], strerror(errno));
-                continue;
-                close(stm_fd);
-                remove(&pipe_name[0]);
-                return -1;
-            }
-            else if ( received_bytes )
-            {
-                $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Read %d bytes from Named pipe  \"%s\"", pid, received_bytes, &pipe_name[0]);
-                $LOG(STS$K_INFO, "STM-agent (PID %d) : Message from Named pipe  \"%s\" : %d", pid, &pipe_name[0], sock);
-            }
-        }
-        else if ( status == -1 )
-        {
-            $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while use 'select()' to Named pipe  \"%s\" : %s", pid, &pipe_name[0], strerror(errno));
-            close(stm_fd);
-            remove(&pipe_name[0]);
-            return -1;
-        }
-    }
+    int client_sock = tmp.sock;
+    char *content_id = tmp.content_id;
 
-    return 0;
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", agent.pid, "Streaming agent was started");
 
     /*
     ** Cleanup stream buffer
     */
     exit_flag = 0;
-    memset(&stm, '\0', sizeof(stm));
+    stm_count = 0;
+    top = end = NULL;
+    pthread_mutex_init(&mutex, NULL);
+    pthread_cond_init(&condition, NULL);
 
-	/*
-	** Prepare header of answer
-	*/
+    /*
+    ** Save process information
+    */
+    agent.pid = getpid();
+    agent.ppid = getppid();
+    strcpy(&agent.content_id[0], content_id);
+    sprintf(&agent.pipe_name[0], "/tmp/%s", content_id);
+
+    /*
+    ** Open Named pipe
+    */
+    if ( (agent.fd = open(&agent.pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
+    {
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Cannot open Named pipe  \"%s\" : %s", agent.pid, &agent.pipe_name[0], strerror(errno));
+       // return -1;
+    }
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Named pipe \"%s\" is opened", agent.pid, &agent.pipe_name[0]);
+
+    /*
+    ** Create and launch scanning directory thread
+    */
+    sprintf(&dir_name[0], "torrent/%s", content_id);
+    if ( pthread_create(&scan_thrd, NULL, scan_dir, (void*)&dir_name[0]) != 0 )
+    {
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Creation scanning thread was failed : %s", agent.pid, strerror(errno));
+        close(client_sock);
+      //  return -1;
+    }
+
+    /*
+    ** Prepare header of answer
+    */
     buf.size = sprintf(&buf.data[0],    "HTTP/1.1 200 OK\r\n"
                                         "Version: HTTP/1.1\r\n"
                                         "Content-Type: application/octet-stream\r\n"
                                         "\r\n");
     /*
-    ** Create and launch scanning directory thread
+    ** Send header to client
     */
-    if ( pthread_create(&scan_thrd, NULL, scan_dir, (void*)&dir_name[1]) != 0 )
-    {        
-        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Creation scanning thread was failed : %s", pid, strerror(errno));
-        close(client_sock);
-        return -1;
-    }
-
-	/*
-	** Send header to client
-	*/
     if ( send(client_sock, &buf.data[0], buf.size, 0) !=  buf.size )
-	{
-        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while sending answer header to client : %s", pid, strerror(errno));
+    {
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while sending answer header to client : %s", agent.pid, strerror(errno));
         close(client_sock);
-        exit_flag = 1;
-        return -1;
-	}
+        return NULL;
+    }
+    add_node(client_sock);
 
     /*
-    ** Start sending video stream
+    ** Start streaming thread
     */
-    while ( 1 )
+    if ( pthread_create(&stm_thrd, NULL, send_stream, (void*)&client_sock) != 0 )
     {
-        /*
-        ** Get chunk from stream buffer
-        */
-        stm_get(&buf);
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Creation streaming thread was failed : %s", agent.pid, strerror(errno));
+        close(client_sock);
+       // return -1;
+    }
 
-        //for (int i = 0; i < curr_stm_count; i++)
-        //send buf to all sockets - stm_socks[i]
+    /*
+    ** Main loop of waiting new socket descriptors and launching streaming threads
+    */
+    while ( clients() )
+    {
+        FD_ZERO(&read_s);
+        FD_SET(agent.fd, &read_s);
+        time_out.tv_sec = 1 ; //one second for select;
 
-        /*
-        ** Send chunk to client
-        */
-        if ( send(client_sock, &buf.data[0], buf.size, 0) == -1 )
-        {            
-            if ( errno == ECONNRESET )
-                $LOG(STS$K_WARN, "STM-agent (PID %d) : Stream sending aborted : %s", pid, strerror(errno));
-            else
-                $LOG(STS$K_ERROR, "STM-agent (PID %d) : Stream sending failure : %s", pid, strerror(errno));
+        if ( (status = select(agent.fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
+        {
+            if ( (received_bytes = read(agent.fd, (void*)&client_sock, sizeof(int))) == -1 )
+            {
+                $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while reading from Named pipe  \"%s\" : %s", agent.pid, &agent.pipe_name[0], strerror(errno));
+                continue;
+                close(agent.fd);
+                remove(&agent.pipe_name[0]);
+                status = -1;
+                break;
+            }
+            else if ( received_bytes )
+            {
+                $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Read %d bytes from Named pipe  \"%s\"", agent.pid, received_bytes, &agent.pipe_name[0]);
+                $LOG(STS$K_INFO, "STM-agent (PID %d) : Message from Named pipe  \"%s\" : %d", agent.pid, &agent.pipe_name[0], client_sock);
 
-            exit_flag = 1;
+                /*
+                ** Prepare header of answer
+                */
+                buf.size = sprintf(&buf.data[0],    "HTTP/1.1 200 OK\r\n"
+                                                    "Version: HTTP/1.1\r\n"
+                                                    "Content-Type: application/octet-stream\r\n"
+                                                    "\r\n");
+                /*
+                ** Send header to client
+                */
+                if ( send(client_sock, &buf.data[0], buf.size, 0) !=  buf.size )
+                {
+                    $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while sending answer header to client : %s", agent.pid, strerror(errno));
+                    close(client_sock);
+                    return NULL;
+                }
+
+                /*
+                ** Add socket descriptor to the list
+                */
+                add_node(client_sock);
+            }
+        }
+        else if ( status == -1 )
+        {
+            $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while use 'select()' to Named pipe  \"%s\" : %s", agent.pid, &agent.pipe_name[0], strerror(errno));
+            close(agent.fd);
+            remove(&agent.pipe_name[0]);
+            status = -1;
             break;
         }
     }
 
-	/*
-    ** Close client connection and stop scanning thread
-	*/
-    close(client_sock);
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", agent.pid, "Streaming agent was stopped");
 
-    pthread_cond_broadcast(&condition);
-    pthread_join(scan_thrd, NULL);
-
-    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", pid, "Streaming agent was stopped");
-
-    return 0;
+   // return (status ? 0 : -1);
 }

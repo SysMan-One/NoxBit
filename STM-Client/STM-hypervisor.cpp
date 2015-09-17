@@ -144,13 +144,13 @@ int sent_bytes = 0, rv = 0;
                 prctl(PR_SET_NAME, "STM-Downloader");
                 $LOG(STS$K_SUCCESS, "STM-Downloader : PID -- %d", getpid());
 
-                if ( start_downloader(downloader) == -1 )
+                if ( start_downloader(content_id) == -1 )
                     rv = 1;
                 exit(rv);
 
             default:
                 $LOG(STS$K_SUCCESS, "Main : STM-Downloader forked with PID -- %d", downloader.pid);
-
+                downloader.ppid = getpid();
                 if ( (downloader.fd = open(&downloader.pipe_name[0], O_WRONLY)) == -1 )
                 {
                     $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
@@ -204,6 +204,7 @@ int start_streamer_process(char* content_id, int client_sock)
 {
 PROC_INFO agent;
 int rv = 0, sent_bytes = 0;
+pthread_t thrd;
 
     memset(&agent, '\0', sizeof(PROC_INFO));
 
@@ -240,7 +241,7 @@ int rv = 0, sent_bytes = 0;
         /*
         ** Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
         */
-        switch ( agent.pid = fork() )
+/*        switch ( agent.pid = fork() )
         {
             case -1:
                 $LOG(STS$K_ERROR, "Main : Forking Streaming agent failure : %s", strerror(errno));
@@ -255,6 +256,23 @@ int rv = 0, sent_bytes = 0;
                 exit(rv);
 
           default:
+ */
+        struct tempor
+        {
+            int sock;
+            char*content_id;
+        };
+
+        struct tempor tmp;
+
+        tmp.sock = client_sock;
+        tmp.content_id = content_id;
+
+                pthread_create(&thrd, NULL, start_stream_agent, (void*)&tmp);
+                agent.pid = 1;
+
+
+
                 $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", agent.pid);
                 if ( (agent.fd = open(&agent.pipe_name[0], O_WRONLY)) == -1 )
                 {
@@ -263,7 +281,7 @@ int rv = 0, sent_bytes = 0;
                 }
                 $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", &agent.pipe_name[0]);
                 agents.push_back(agent);
-       }
+     //  }
     }
     else
     {
@@ -385,8 +403,8 @@ char *tmp, content_id[256];
         /*
         ** Start torrent downloader or add received cointent_id to exist process
         */
-        if ( start_downloader_process(&content_id[0]) == -1 )
-            exit(1);
+//       if ( start_downloader_process(&content_id[0]) == -1 )
+//            exit(1);
 
         /*
         ** Start streaming process or add received cointent_id to exist process

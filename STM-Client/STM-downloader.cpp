@@ -1,7 +1,9 @@
 #include "STM-defines.h"
 
-int start_downloader(PROC_INFO downloader)
+
+int start_downloader(char* init_id)
 {
+PROC_INFO downloader;
 std::list<char*> ids;
 char content_id[ARR_MAX_SIZE], *tmp;
 int bytes, status;
@@ -10,10 +12,21 @@ struct timeval time_out;
 
     $LOG(STS$K_SUCCESS, "STM-Downloader : started with content_id \"%s\"", &downloader.content_id[0]);
 
-    tmp = (char*)malloc(sizeof(strlen(&downloader.content_id[0])));
-    strcpy(tmp, &downloader.content_id[0]);
+    tmp = (char*)malloc(sizeof(strlen(init_id)));
+    strcpy(tmp, init_id);
     ids.push_back(tmp);
 
+    /*
+    ** Save process information
+    */
+    downloader.pid = getpid();
+    downloader.ppid = getppid();
+    strcpy(&downloader.content_id[0], init_id);
+    sprintf(&downloader.pipe_name[0], "/tmp/%s", TORRENT_NP_NAME);
+
+    /*
+    ** Open named pipe for get new content_id
+    */
     if ( (downloader.fd = open(&downloader.pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
     {
         $LOG(STS$K_ERROR, "STM-Downloader : Cannot open Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
@@ -21,6 +34,10 @@ struct timeval time_out;
     }
     $LOG(STS$K_SUCCESS, "STM-Downloader : Named pipe \"%s\" is opened", &downloader.pipe_name[0]);
 
+
+    /*
+    ** Main sycle of downloading torrents
+    */
     while ( !ids.empty() )
     {
         FD_ZERO(&read_s);
@@ -57,6 +74,7 @@ struct timeval time_out;
     }
 
     //TODO Send signal to main process
+    //kill(downloader.ppid, SIGUSR1);
 
     $LOG(STS$K_SUCCESS, "STM-Downloader : %s", "was stopped");
 
