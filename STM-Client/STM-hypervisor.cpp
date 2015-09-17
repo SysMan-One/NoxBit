@@ -1,11 +1,7 @@
 #include "STM-defines.h"
 
-pid_t torrent_pid;
-
-int stm_downloader_started = 0,     /* flag for STM-Downloader process                                          */
-    torrent_fd = 0;
-
-std::map<char*, int> ids;           /* Map of channels (content_ids) and corresponding named pipes descriptors  */
+PROC_INFO downloader;               /* Contains information about STM-Downloader process                        */
+std::list<PROC_INFO> agents;        /* Contains list of child STM-Agent processes and its content_id            */
 
 
 /*
@@ -74,6 +70,15 @@ int status = 0;
     $LOG(STS$K_SUCCESS, "Socket has binded to port %d", port);
 
     /*
+    ** Set to NonBlocking mode
+    */
+/*    if ( ( status = fcntl(*sock, F_SETFL, O_NONBLOCK, 1) ) == -1 )
+    {
+        $LOG(STS$K_ERROR,"Switching to non-blocked mode failure : %s", port , strerror(errno));
+        return status;
+    }
+*/
+    /*
     ** Switching socket to listening mode
     */
     if( (status = listen(*sock, 1)) == - 1 )
@@ -111,22 +116,25 @@ int start_downloader_process(char* content_id)
 int sent_bytes = 0, rv = 0;
 
     /*
-    ** Create STM-Downloader if not exist and send content_id to it
+    ** Start STM-Downloader process if not exist and send content_id to it
     */
-    if ( !stm_downloader_started )
+    if ( !downloader.pid )
     {
+        strcpy(&downloader.content_id[0], content_id);
+
         /*
         ** Create named pipe for sending content_id`s to STM-Downloader
         */
-        if ( mkfifo(NAMEDPIPE_NAME, 0777) )
+        remove(&downloader.pipe_name[0]);
+        if ( mkfifo(&downloader.pipe_name[0], 0777) )
         {
-                $LOG(STS$K_ERROR, "Main : Named pipe \"%s\" creation failed : %s", NAMEDPIPE_NAME, strerror(errno));
+                $LOG(STS$K_ERROR, "Main : Named pipe \"%s\" creation failed : %s", &downloader.pipe_name[0], strerror(errno));
                 return -1;
         }
 
-        $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is created", NAMEDPIPE_NAME);
+        $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is created", &downloader.pipe_name[0]);
 
-        switch ( torrent_pid = fork() )
+        switch ( downloader.pid = fork() )
         {
             case -1:
                 $LOG(STS$K_ERROR, "Main : Forking STM-Downloader failure : %s", strerror(errno));
@@ -136,20 +144,19 @@ int sent_bytes = 0, rv = 0;
                 prctl(PR_SET_NAME, "STM-Downloader");
                 $LOG(STS$K_SUCCESS, "STM-Downloader : PID -- %d", getpid());
 
-                if ( start_downloader(content_id) == -1 )
+                if ( start_downloader(downloader) == -1 )
                     rv = 1;
                 exit(rv);
 
             default:
-                stm_downloader_started = 1;
-                $LOG(STS$K_SUCCESS, "Main : STM-Downloader forked with PID -- %d", torrent_pid);
+                $LOG(STS$K_SUCCESS, "Main : STM-Downloader forked with PID -- %d", downloader.pid);
 
-                if ( (torrent_fd = open(NAMEDPIPE_NAME, O_WRONLY)) == -1 )
+                if ( (downloader.fd = open(&downloader.pipe_name[0], O_WRONLY)) == -1 )
                 {
-                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"%s\" : %s", NAMEDPIPE_NAME, strerror(errno));
+                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
                     return -1;
                 }
-                $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", NAMEDPIPE_NAME);
+                $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", &downloader.pipe_name[0]);
         }
     }
     else
@@ -157,15 +164,15 @@ int sent_bytes = 0, rv = 0;
         /*
         ** Add content_id to STM-Downloader
         */
-        if ( (sent_bytes = write(torrent_fd, content_id, strlen(content_id))) == -1 )
+        if ( (sent_bytes = write(downloader.fd, content_id, strlen(content_id))) == -1 )
         {
-            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"%s\" : %s", NAMEDPIPE_NAME, strerror(errno));
-            close(torrent_fd);
-            remove(NAMEDPIPE_NAME);
+            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
+            close(downloader.fd);
+            remove(&downloader.pipe_name[0]);
             return -1;
         }
-        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"%s\"", sent_bytes, NAMEDPIPE_NAME);
-        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"%s\" : %.*s", NAMEDPIPE_NAME, sent_bytes, content_id);
+        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"%s\"", sent_bytes, &downloader.pipe_name[0]);
+        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"%s\" : %.*s", &downloader.pipe_name[0], sent_bytes, content_id);
     }
 
     return 0;
@@ -195,37 +202,45 @@ int sent_bytes = 0, rv = 0;
 */
 int start_streamer_process(char* content_id, int client_sock)
 {
-int stm_agent_exist = 0, rv = 0, stm_fd = 0, sent_bytes = 0;
-pid_t stm_pid;
-char pipe_name[256], *tmp;
-std::map<char*, int>::iterator it;
+PROC_INFO agent;
+int rv = 0, sent_bytes = 0;
 
-    for (it = ids.begin(); it != ids.end(); ++it)
+    memset(&agent, '\0', sizeof(PROC_INFO));
+
+    /*
+    ** Find already started process with 'content_id'
+    */
+    for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
     {
-        if ( !strcmp(it->first, content_id) )
+        if ( !strcmp(&(*it).content_id[0], content_id) )
         {
-            stm_agent_exist = 1;
+            agent = *it;
             break;
         }
-    }
+    }    
 
-    sprintf(&pipe_name[0], "/tmp/%s", content_id);
-
-    if ( !stm_agent_exist )
+    if ( !agent.pid )
     {
         /*
-        ** Create named pipe for sending content_id`s to STM-Agent
+        ** Create Name of named pipe and save content_id of Agent
         */
-        if ( mkfifo(&pipe_name[0], 0777) )
+        sprintf(&agent.pipe_name[0], "/tmp/%s", content_id);
+        strcpy(&agent.content_id[0], content_id);
+
+        /*
+        ** Create named pipe for sending future requested content_id`s to STM-Agent
+        */        
+        remove(&agent.pipe_name[0]);
+        if ( mkfifo(&agent.pipe_name[0], 0777) )
         {
-                $LOG(STS$K_ERROR, "Main : Named pipe \"/tmp/%s\" creation failed : %s", content_id, strerror(errno));
-                //return -1;
+                $LOG(STS$K_ERROR, "Main : Named pipe \"%s\" creation failed : %s", &agent.pipe_name[0], strerror(errno));
+                return -1;
         }
 
         /*
         ** Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
         */
-        switch ( stm_pid = fork() )
+        switch ( agent.pid = fork() )
         {
             case -1:
                 $LOG(STS$K_ERROR, "Main : Forking Streaming agent failure : %s", strerror(errno));
@@ -240,44 +255,31 @@ std::map<char*, int>::iterator it;
                 exit(rv);
 
           default:
-                $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", stm_pid);
-                if ( (stm_fd = open(&pipe_name[0], O_WRONLY)) == -1 )
+                $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", agent.pid);
+                if ( (agent.fd = open(&agent.pipe_name[0], O_WRONLY)) == -1 )
                 {
-                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"/tmp/%s\" : %s", content_id, strerror(errno));
+                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"%s\" : %s", &agent.pipe_name[0], strerror(errno));
                     return -1;
                 }
-                $LOG(STS$K_SUCCESS, "Main : Named pipe \"/tmp/%s\" is opened", content_id);
-
-                tmp = (char*)malloc(sizeof(strlen(content_id)));
-                strcpy(tmp, content_id);
-                ids.insert(std::pair<char*, int>(tmp, stm_fd));
+                $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", &agent.pipe_name[0]);
+                agents.push_back(agent);
        }
     }
     else
     {
         /*
-        ** Add content_id to STM-agent
+        ** Send new client socket descriptor to STM-Agent
         */
-        for (it = ids.begin(); it != ids.end(); ++it)
+        if ( (sent_bytes = write(agent.fd, (void*)&client_sock, sizeof(int))) == -1 )
         {
-            if ( !strcmp(it->first, content_id) )
-            {
-                stm_fd = it->second;
-                break;
-            }
-        }
-
-        if ( (sent_bytes = write(stm_fd, (void*)&client_sock, sizeof(int))) == -1 )
-        {
-            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"/tmp/%s\" : %s", content_id, strerror(errno));
-            close(stm_fd);
-            remove(content_id);
+            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"%s\" : %s", &agent.pipe_name[0], strerror(errno));
+            close(agent.fd);
+            remove(&agent.pipe_name[0]);
             return -1;
         }
-        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"/tmp/%s\"", sent_bytes, content_id);
-        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"/tmp/%s\" : %d", content_id, client_sock);
+        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"%s\"", sent_bytes, &agent.pipe_name[0]);
+        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"%s\" : %d", &agent.pipe_name[0], client_sock);
     }
-    stm_agent_exist = 0;
 
     return 0;
 }
@@ -310,8 +312,13 @@ int sock, client_sock = 0;
 unsigned int port;
 
 CHUNK buf;
-
 char *tmp, content_id[256];
+
+    /*
+    ** Initialize 'downloader' structure
+    */
+    memset(&downloader, '\0', sizeof(PROC_INFO));
+    sprintf(&downloader.pipe_name[0], "/tmp/%s", TORRENT_NP_NAME);
 
     /*
     ** Parse arguments
@@ -321,11 +328,6 @@ char *tmp, content_id[256];
         print_usage();
         exit(0);
     }
-
-    /*
-    ** Remove Named pipes
-    */
-    remove(NAMEDPIPE_NAME);
 
     port = atoi(argv[1]);
 
@@ -391,8 +393,6 @@ char *tmp, content_id[256];
         */
         if ( start_streamer_process(&content_id[0], client_sock) == -1 )
             exit(1);
-
-        //TODO open pipe and receive messages
     }
 
     /*

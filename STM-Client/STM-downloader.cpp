@@ -1,57 +1,62 @@
 #include "STM-defines.h"
 
-int start_downloader(char *init_id)
+int start_downloader(PROC_INFO downloader)
 {
-char content_id[256];
-int torrent_fd, received_bytes, status;
+std::list<char*> ids;
+char content_id[ARR_MAX_SIZE], *tmp;
+int bytes, status;
 fd_set read_s;
 struct timeval time_out;
 
-    $LOG(STS$K_SUCCESS, "STM-Downloader : started with content_id \"%s\"", init_id);
+    $LOG(STS$K_SUCCESS, "STM-Downloader : started with content_id \"%s\"", &downloader.content_id[0]);
 
-    if ( (torrent_fd = open(NAMEDPIPE_NAME, O_RDONLY | O_NONBLOCK)) == -1 )
+    tmp = (char*)malloc(sizeof(strlen(&downloader.content_id[0])));
+    strcpy(tmp, &downloader.content_id[0]);
+    ids.push_back(tmp);
+
+    if ( (downloader.fd = open(&downloader.pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
     {
-        $LOG(STS$K_ERROR, "STM-Downloader : Cannot open Named pipe  \"%s\" : %s", NAMEDPIPE_NAME, strerror(errno));
+        $LOG(STS$K_ERROR, "STM-Downloader : Cannot open Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
         return -1;
     }
-    $LOG(STS$K_SUCCESS, "STM-Downloader : Named pipe \"%s\" is opened", NAMEDPIPE_NAME);
+    $LOG(STS$K_SUCCESS, "STM-Downloader : Named pipe \"%s\" is opened", &downloader.pipe_name[0]);
 
-    while ( 1 )
+    while ( !ids.empty() )
     {
         FD_ZERO(&read_s);
-        FD_SET(torrent_fd, &read_s);
+        FD_SET(downloader.fd, &read_s);
         time_out.tv_sec = 1; //one second for select;
 
-        if ( (status = select(torrent_fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
+        if ( (status = select(downloader.fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
         {
-            if ( (received_bytes = read(torrent_fd, &content_id[0], NAMEDPIPE_SIZE)) == -1 )
+            if ( (bytes = read(downloader.fd, &content_id[0], ARR_MAX_SIZE)) == -1 )
             {
-                $LOG(STS$K_ERROR, "STM-Downloader : Error while reading from Named pipe  \"%s\" : %s", NAMEDPIPE_NAME, strerror(errno));
-                continue;
-                close(torrent_fd);
-                remove(NAMEDPIPE_NAME);
+                $LOG(STS$K_ERROR, "STM-Downloader : Error while reading from Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
+                close(downloader.fd);
+                remove(&downloader.pipe_name[0]);
                 return -1;
             }
-            else if ( received_bytes )
+            else if ( bytes )
             {
-                $LOG(STS$K_SUCCESS, "STM-Downloader : Read %d bytes from Named pipe  \"%s\"", received_bytes, NAMEDPIPE_NAME);
-                $LOG(STS$K_INFO, "STM-Downloader : Message from Named pipe  \"%s\" : %.*s", NAMEDPIPE_NAME, received_bytes, &content_id[0]);
+                $LOG(STS$K_SUCCESS, "STM-Downloader : Read %d bytes from Named pipe  \"%s\"", bytes, &downloader.pipe_name[0]);
+                $LOG(STS$K_INFO, "STM-Downloader : Message from Named pipe  \"%s\" : %.*s", &downloader.pipe_name[0], bytes, &content_id[0]);
 
+                //TODO parse message and add torrent
+                tmp = (char*)malloc(sizeof(strlen(&downloader.content_id[0])));
+                strcpy(tmp, &downloader.content_id[0]);
+                ids.push_back(tmp);
             }
         }
         else if ( status == -1 )
         {
-            $LOG(STS$K_ERROR, "STM-Downloader : Error while use 'select()' to Named pipe  \"%s\" : %s", NAMEDPIPE_NAME, strerror(errno));
-            close(torrent_fd);
-            remove(NAMEDPIPE_NAME);
+            $LOG(STS$K_ERROR, "STM-Downloader : Error while use 'select()' to Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));
+            close(downloader.fd);
+            remove(&downloader.pipe_name[0]);
             return -1;
         }
-        //else
-        //  $LOG(STS$K_SUCCESS, "STM-Downloader : Nothing to read from Named pipe  \"%s\"", NAMEDPIPE_NAME);
-
-        //TODO PARSE MESSAGE FROM NAMED PIPE
-        //ADD TO SESSION OR EXIT PROCESS
     }
+
+    //TODO Send signal to main process
 
     $LOG(STS$K_SUCCESS, "STM-Downloader : %s", "was stopped");
 
