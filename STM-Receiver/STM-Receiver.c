@@ -49,6 +49,7 @@
 *	14-SEP-2015	RRL	Change logic of selecting files for deletion in the purger(): now 'keep' interval is
 *				added to the 'filedt' ;
 *				added some more diagnostic outout;
+*	17-SEP-2015	RRL	Removed unused 'pref' command line option.
 *
 *
 *--
@@ -94,7 +95,6 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool,			/* A directory root to keep accumulated files	*/
-			pref,			/* A multimedia files preffix			*/
 			chname,			/* A channel readable name string		*/
 			cid,			/* A channel id string, used internaly		*/
 			source;			/* An URI of source of videostream		*/
@@ -123,7 +123,6 @@ typedef struct	_runparams	{ /* A global configuration vector */
 
 RUNPARAMS runparams = {
 		{$ASCINI("/tmp")},
-		{$ASCINI("stm-")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
@@ -138,7 +137,8 @@ RUNPARAMS runparams = {
 		"",
 		80,
 		{$ASCINI("/")},
-		{$ASCINI("udp://bt.rutor.org:2710")}
+		{$ASCINI("http://217.12.199.132/announce")}
+
 };
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
@@ -153,7 +153,6 @@ struct opts	{
 	} optstbl [] = {
 		{"source",	&runparams.source, sizeof(runparams.source.sts),	OPTS$K_STR},
 		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-		{"pref",	&runparams.pref, sizeof(runparams.pref.sts),		OPTS$K_STR},
 		{"chname",	&runparams.chname, sizeof(runparams.chname.sts),	OPTS$K_STR},
 		{"cid",		&runparams.cid, sizeof(runparams.cid.sts),		OPTS$K_STR},
 		{"bitrate",	&runparams.bitrate, sizeof(runparams.bitrate),		OPTS$K_INT},
@@ -346,7 +345,6 @@ char	*argp, *valp;
 void	outparams	(void)
 {
 	$LOG(STS$K_INFO, "\tspool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
-	$LOG(STS$K_INFO, "\tpref[0:%u]\t= '%.*s'", $ASCLEN(&runparams.pref), $ASC(&runparams.pref));
 	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
 	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
 	$LOG(STS$K_INFO, "\tsource[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
@@ -478,13 +476,16 @@ char	buf[1024], getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 	 */
 	for (i = 0; !exit_flag; )
 		{
+
 		/*
 		 * Wait for incoming data ...
 		 */
 		FD_ZERO(&infdset);
 		FD_SET(*sock, &infdset);
 
-		if( 0 >  (status = select(*sock + 1, &infdset, NULL, NULL, &tmo)) )
+		struct timeval ltmo = tmo;
+
+		if( 0 >  (status = select(*sock + 1, &infdset, NULL, NULL, &ltmo)) )
 			return	$LOG(STS$K_ERROR, "select() -> %d", errno);
 		else if( !FD_ISSET(*sock, &infdset) )
 			continue;
@@ -510,7 +511,6 @@ char	buf[1024], getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 
 	$LOG(STS$K_INFO, "Recvd: '%.*s'", i, buf);
 
-
 	return	STS$K_SUCCESS;
 }
 
@@ -526,13 +526,7 @@ DIR	*dir;
 struct dirent *dent;
 struct stat	sb;
 time_t	now, past;
-char	sfspec[256], buf[256];
-unsigned short sflen = 0;
-
-	/*
-	 * Construct a file mask
-	 */
-	sflen = sprintf(sfspec, "%.*s-%.*s-", $ASC(&runparams.pref),$ASC(&runparams.cid));
+char	buf[256];
 
 	while ( !exit_flag )
 		{
@@ -548,7 +542,7 @@ unsigned short sflen = 0;
 				{
 //				$TRACE("file: '%s'", dent->d_name);
 
-				if ( strncasecmp (dent->d_name, sfspec, sflen) )
+				if ( strncasecmp (dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
 					continue;
 
 				/*
@@ -561,24 +555,24 @@ unsigned short sflen = 0;
 				else	{
 //					$TRACE("Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
 
-					if ( (sb.st_mtime < past) && unlink(buf) )
-						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
+					if ( (sb.st_mtime < past) )
+						{
+						if ( unlink(buf) )
+							$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
+						else	$TRACE ("Deleted : '%s'", buf);
+						}
 					}
-
 				}
 
 			closedir (dir);
 			}
-		else	{
-			$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
-			}
+		else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
 
 		/*
 		 * Sleep for chunk delta time
 		 */
-		sleep(runparams.chunkdt * 2);
+		for (status = runparams.filedt + 3; status = sleep(status); );
 		}
-
 
 	pthread_exit(&status);
 }
@@ -620,16 +614,13 @@ char	sfspec[256];
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s%.*s-%.*s-%05u.dat", $ASC(&runparams.spool),
-					$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
-
-		sprintf(tfspec, "%.*s%.*s-%.*s-%05u.torrent", $ASC(&runparams.spool),
-			$ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
+		sprintf(sfspec, "%.*s%.*s-%04x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
+		sprintf(tfspec, "%.*s%.*s-%04x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		sprintf(sfname, "%.*s-%.*s-%05u.dat", $ASC(&runparams.pref),$ASC(&runparams.cid), fnum);
+		sprintf(sfname, "%.*s-%04x.dat", $ASC(&runparams.cid), fnum);
 
 		hashidx = 0;
 
@@ -709,7 +700,6 @@ char	sfspec[256];
 	 */
 	if ( filelen < runparams.filesz )
 		return	STS$K_SUCCESS;
-
 
 	/*
 	 *
@@ -822,7 +812,13 @@ int	retlen = 0, fout, hlen;
 	retlen += sprintf(dst + retlen, "l");
 
 	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local/announce"));
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://tracker.openbittorrent.com:80/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local:2710/announce"));
+
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
+
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710/announce"));
 
 /*
 	while (announce_list++)
