@@ -34,16 +34,17 @@ extern "C" {
 #include	"ssdef.h"
 #include	"libdef.h"
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+
 #pragma	pack	(push)
 #pragma	pack	()
 
-#pragma GCC diagnostic push
-
-#pragma GCC diagnostic ignored  "-Wparentheses"
-
 
 /*
+ *
  * Item List Element
+ *
  */
 typedef	struct	__ile2	{
 	unsigned short	code, len;
@@ -56,11 +57,15 @@ typedef	struct	__ile3	{
 	unsigned short * retlen;
 } ILE3;
 
+
+/* Macros to initialize Item List with a given values */
 #define	$ILE2INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen
 #define	$ILE3INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen = retlen
 
 /*
- * Linked List type & macros definitions
+ *
+ * Queue & Entry types & macros definitions
+ *
  */
 #pragma	pack (push)
 #pragma	pack	(8)
@@ -423,12 +428,16 @@ void	__starlet$dumphex	(const void *__fi, unsigned __li, void *src, unsigned sho
 
 
 
+
+
+
+
+
 #pragma GCC diagnostic pop
 #pragma	pack (pop)
 
 #ifdef __cplusplus
 }
 #endif
-
 
 #endif	/*	__STARLET$UTILS__	*/

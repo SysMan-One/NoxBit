@@ -10,6 +10,7 @@
 **	25-AUG-2015	RRL	Restored from memory after deletion.
 **	 1-SEP-2015	RRL	Added startlet$dumphex().
 **	11-SEP-2015	RRL	Some cosmetic changes, added some piece of routine's description.
+**	16-SEP-2015	RRL	Fixed incorrect severity status validation in the starlet$log[d]() routines.
 **
 **
 */
@@ -188,7 +189,7 @@ time_t now;
 	/*
 	** Some sanity check
 	*/
-	if ( !($ISINRANGE(sev, STS$K_WARN, STS$K_INFO)) )
+	if ( !($ISINRANGE(sev, STS$K_WARN, STS$K_FATAL)) )
 		sev = STS$K_UNDEF;
 
 	/*
@@ -232,7 +233,7 @@ time_t now;
 	/*
 	** Some sanity check
 	*/
-	if ( !($ISINRANGE(sev, STS$K_WARN, STS$K_INFO)) )
+	if ( !($ISINRANGE(sev, STS$K_WARN, STS$K_FATAL)) )
 		sev = STS$K_UNDEF;
 
 	/*
@@ -249,6 +250,7 @@ time_t now;
 	va_start (arglist, __li);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
 	va_end (arglist);
+
 
 	puts(out);
 
