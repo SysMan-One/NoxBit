@@ -21,7 +21,57 @@
 #include "STM-defines.h"
 
 PROC_INFO downloader;               /* Contains information about STM-Downloader process                        */
-std::list<PROC_INFO> agents;        /* Contains list of child STM-Agent processes and its content_id            */
+std::list<PROC_INFO*> agents;       /* Contains list of child STM-Agent processes and its content_id            */
+
+
+/*
+** Signal handler
+*/
+void signal_handler(int sig, siginfo_t *siginfo, void *context)
+{
+int status = 0;
+
+    if ( sig != SIGCHLD)
+        return;
+
+    $LOG(STS$K_SUCCESS, "Main : Signal handled, sending PID -- %d", siginfo->si_pid);
+
+    /*
+    ** Check which child process finished
+    */
+    if ( siginfo->si_pid == downloader.pid )
+    {
+        /*
+        ** Close named pipe and erase Downloader process information structure
+        */
+        close(downloader.fd);
+        remove(&downloader.pipe_name[0]);
+        downloader.pid = 0;
+    }
+    else /* One of STM-Agents processes finished */
+    {
+        /*
+        ** Find process with 'content_id' in list close named pipe and delete info from memory
+        */
+        for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+        {
+            if ( (*it)->pid == siginfo->si_pid )
+            {
+                close((*it)->fd);
+                remove(&(*it)->pipe_name[0]);
+                delete (*it);
+                break;
+            }
+        }
+    }
+
+    /*
+    ** Destroy zombi child process
+    */
+    waitpid(siginfo->si_pid, &status, WNOHANG);
+
+    $LOG(STS$K_SUCCESS, "Main : %s", "Signal processing finished");
+}
 
 
 /*
@@ -92,12 +142,13 @@ int status = 0;                 /* store status code of system call */
     /*
     ** Set to NonBlocking mode
     */
-/*    if ( ( status = fcntl(*sock, F_SETFL, O_NONBLOCK, 1) ) == -1 )
+/*  if ( ( status = fcntl(*sock, F_SETFL, O_NONBLOCK, 1) ) == -1 )
     {
         $LOG(STS$K_ERROR,"Switching to non-blocked mode failure : %s", port , strerror(errno));
         return status;
     }
 */
+
     /*
     ** Switching socket to listening mode
     */
@@ -138,6 +189,7 @@ int sent_bytes = 0, rv = 0;
     /*
     ** Start STM-Downloader process if not exist and/or send content_id to it
     */
+
     if ( !downloader.pid )
     {
         /*
@@ -235,21 +287,21 @@ int sent_bytes = 0, rv = 0;
 */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent;
+PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 int rv = 0, sent_bytes = 0;
-pthread_t thrd;
+//pthread_t thrd;
 
     /*
     ** Erase agent structure for prevent any trash in fields
     */
-    memset(&agent, '\0', sizeof(PROC_INFO));
+    memset(agent, '\0', sizeof(PROC_INFO));
 
     /*
     ** Find already started process with 'content_id'
     */
-    for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
+    for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
     {
-        if ( !strcmp(&(*it).content_id[0], content_id) )
+        if ( !strcmp(&(*it)->content_id[0], content_id) )
         {
             agent = *it;
             break;
@@ -259,35 +311,35 @@ pthread_t thrd;
     /*
     ** If agent not found - start new child STM-agent process
     */
-    if ( !agent.pid )
+    if ( !agent->pid )
     {
         /*
         ** Save Name of named pipe and content_id of Agent
         */
-        sprintf(&agent.pipe_name[0], "/tmp/%s", content_id);
-        strcpy(&agent.content_id[0], content_id);
+        sprintf(&agent->pipe_name[0], "/tmp/%s", content_id);
+        strcpy(&agent->content_id[0], content_id);
 
         /*
         ** Create named pipe for sending future requested content_id`s to STM-Agent
         */        
-        remove(&agent.pipe_name[0]);
-        if ( mkfifo(&agent.pipe_name[0], 0777) )
+        remove(&agent->pipe_name[0]);
+        if ( mkfifo(&agent->pipe_name[0], 0777) )
         {
-                $LOG(STS$K_ERROR, "Main : Named pipe \"%s\" creation failed : %s", &agent.pipe_name[0], strerror(errno));
+                $LOG(STS$K_ERROR, "Main : Named pipe \"%s\" creation failed : %s", &agent->pipe_name[0], strerror(errno));
                 return -1;
         }
 
         /*
         ** Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
         */
-/*        switch ( agent.pid = fork() )
+        switch ( agent->pid = fork() )
         {
-            /* On any error
+            /* On any error */
             case -1:
                 $LOG(STS$K_ERROR, "Main : Forking Streaming agent failure : %s", strerror(errno));
                 return -1;
 
-            /* STM-agent branch (entry point)
+            /* STM-agent branch (entry point) */
             case 0:
                 prctl(PR_SET_NAME, "STM-Agent");
                 $LOG(STS$K_SUCCESS, "STM-Agent : PID -- %d", getpid());
@@ -296,13 +348,13 @@ pthread_t thrd;
                     rv = 1;
                 exit(rv);
 
-           /* Main branch
+           /* Main branch */
            default:
 
 /*
 **-------------------------------------------------------------------------------
 **                          TEMPORARY BLOCK FOR DEBUGGING
-*/
+*
 struct tempor
 {
     int sock;
@@ -314,36 +366,36 @@ struct tempor tmp;
     tmp.content_id = content_id;
 
     pthread_create(&thrd, NULL, start_stream_agent, (void*)&tmp);
-    agent.pid = 1;
+    agent->pid = 1;
 
 /*
 **                              END OF TEMPORARY BLOCK
 **------------------------------------------------------------------------------
 */
-                $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", agent.pid);
-                if ( (agent.fd = open(&agent.pipe_name[0], O_WRONLY)) == -1 )
+                $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", agent->pid);
+                if ( (agent->fd = open(&agent->pipe_name[0], O_WRONLY)) == -1 )
                 {
-                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"%s\" : %s", &agent.pipe_name[0], strerror(errno));
+                    $LOG(STS$K_ERROR, "Main : Cannot open Named pipe  \"%s\" : %s", &agent->pipe_name[0], strerror(errno));
                     return -1;
                 }
-                $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", &agent.pipe_name[0]);
+                $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", &agent->pipe_name[0]);
                 agents.push_back(agent);
-       //}
+        }
     }
     else
     {
         /*
         ** Send new client socket descriptor to STM-Agent
         */
-        if ( (sent_bytes = write(agent.fd, (void*)&client_sock, sizeof(int))) == -1 )
+        if ( (sent_bytes = write(agent->fd, (void*)&client_sock, sizeof(int))) == -1 )
         {
-            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"%s\" : %s", &agent.pipe_name[0], strerror(errno));
-            close(agent.fd);
-            remove(&agent.pipe_name[0]);
+            $LOG(STS$K_ERROR, "Main : Error while writing to Named pipe  \"%s\" : %s", &agent->pipe_name[0], strerror(errno));
+            close(agent->fd);
+            remove(&agent->pipe_name[0]);
             return -1;
         }
-        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"%s\"", sent_bytes, &agent.pipe_name[0]);
-        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"%s\" : %d", &agent.pipe_name[0], client_sock);
+        $LOG(STS$K_SUCCESS, "Main : Written %d bytes to Named pipe \"%s\"", sent_bytes, &agent->pipe_name[0]);
+        $LOG(STS$K_INFO, "Main : Message to Named pipe  \"%s\" : %d", &agent->pipe_name[0], client_sock);
     }
 
     return 0;
@@ -373,11 +425,27 @@ int main(int argc, char* argv[])
 int sock, client_sock = 0;
 unsigned int port;
 
-struct sockaddr_in remote;          /* client socket address structure */
-socklen_t len = sizeof(remote);     /* length of adress structure      */
+struct sigaction act;               /* struct for redefine signal handler   */
+struct sockaddr_in remote;          /* client socket address structure      */
+socklen_t len = sizeof(remote);     /* length of adress structure           */
 CHUNK buf;
 
 char *tmp, content_id[256];
+
+    /*
+    ** Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
+    **  Use the sa_sigaction field because the handles has two additional parameters
+    **  The SA_SIGINFO flag tells sigaction() to use the sa_sigaction field, not sa_handler
+    **  The SA_RESTART flag tells sigaction() to recall interrupted system call after process signal
+    */
+    memset (&act, '\0', sizeof(act));
+    act.sa_sigaction = &signal_handler;
+    act.sa_flags = SA_SIGINFO | SA_RESTART;
+    if ( sigaction(SIGCHLD, &act, NULL) == -1 )
+    {
+        $LOG(STS$K_ERROR, "Main : Registering signal handler failure : %s", strerror(errno));
+        exit(1);
+    }
 
     /*
     ** Initialize 'downloader' structure
@@ -450,8 +518,8 @@ char *tmp, content_id[256];
         /*
         ** Start torrent downloader or add received cointent_id to exist process
         */
-//       if ( start_downloader_process(&content_id[0]) == -1 )
-//            exit(1);
+       if ( start_downloader_process(&content_id[0]) == -1 )
+            exit(1);
 
         /*
         ** Start streaming process or add received cointent_id to exist process

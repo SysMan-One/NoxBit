@@ -4,10 +4,10 @@ CONFIG -= app_bundle
 CONFIG -= qt
 
 SOURCES += \
-    STM-agent.cpp \
     STM-downloader.cpp \
     STM-hypervisor.cpp \
-    ../StarLet.c
+    ../StarLet.c \
+    STM-agent.cpp
 
 HEADERS += \
     STM-defines.h \

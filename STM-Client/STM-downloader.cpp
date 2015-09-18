@@ -46,8 +46,6 @@ int bytes, status;
 fd_set read_s;
 struct timeval time_out;
 
-    $LOG(STS$K_SUCCESS, "STM-Downloader : started with content_id \"%s\"", &downloader.content_id[0]);
-
     /*
     ** Save initial content_id
     */
@@ -63,6 +61,24 @@ struct timeval time_out;
     strcpy(&downloader.content_id[0], init_id);
     sprintf(&downloader.pipe_name[0], "/tmp/%s", TORRENT_NP_NAME);
 
+
+
+    $LOG(STS$K_SUCCESS, "STM-Downloader : started with content_id \"%s\"", &downloader.content_id[0]);
+
+//--------------------------------TODO------------------------------------------
+
+    /*
+    ** Connect to server and request torrent file wit hspecific content_id
+    */
+    //TODO
+
+    /*
+    ** Create libTorent session, start listen and add first torrent to it
+    */
+    //TODO
+//------------------------------END TODO----------------------------------------
+
+
     /*
     ** Open named pipe for get new content_ids
     */
@@ -76,7 +92,10 @@ struct timeval time_out;
     /*
     ** Main sycle of downloading torrents
     */
-    while ( !ids.empty() )
+    int tjmp = 0;
+    sleep(5);
+
+    while ( tjmp /*!ids.empty()*/ )
     {
         FD_ZERO(&read_s);
         FD_SET(downloader.fd, &read_s);

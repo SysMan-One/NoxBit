@@ -24,6 +24,8 @@
 */
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/prctl.h>
 #include <fcntl.h>
@@ -112,8 +114,8 @@ SOCK_LIST;
 /*
 ** functions for starting downloader and streaming processes
 */
-//int start_stream_agent(char* content_id, int client_sock);
-void* start_stream_agent(void *arg);
+int start_stream_agent(char* content_id, int client_sock);
+//void* start_stream_agent(void *arg);
 int start_downloader(char* init_id);
 
 

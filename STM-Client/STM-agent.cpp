@@ -35,50 +35,51 @@ pthread_cond_t condition;
 /*
 ** Add new socket descriptor to the list
 */
-void add_node(int client_sock)
+void add_item(int client_sock)
 {
-SOCK_LIST *new_node;
+SOCK_LIST *new_item;
 
     /*
-    ** Create and initialize new node with specific socket descriptor
+    ** Create and initialize new item with specific socket descriptor
     */
-    new_node = (SOCK_LIST*)malloc(sizeof(SOCK_LIST));
-    new_node->client_sock = client_sock;
-    new_node->next = new_node->prev = NULL;
+    new_item = (SOCK_LIST*)malloc(sizeof(SOCK_LIST));
+    new_item->client_sock = client_sock;
+    new_item->next = new_item->prev = NULL;
 
     /*
-    ** Block list for preventing add/remove nodes
+    ** Block list for preventing add/remove items
     */
     pthread_mutex_lock(&list_mutex);
     {        
         /*
-        ** Add created node to the end of list
+        ** Add created item to the end of list
         */
         if ( top == NULL )
-            top = new_node;
+            top = new_item;
         else
         {
-            new_node->prev = end;
-            end->next = new_node;
+            new_item->prev = end;
+            end->next = new_item;
         }
-        end = new_node;
+        end = new_item;
 
     }
     pthread_mutex_unlock(&list_mutex);
+    stm_count++;
 
-    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Node %d was added", agent.pid, client_sock);
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : item %d was added, stm_count %d", agent.pid, client_sock, stm_count);
 }
 
 
 /*
 ** Remove list item with specific socket descriptor
 */
-void rem_node(SOCK_LIST *curr)
+void rem_item(SOCK_LIST *curr)
 {
 int client_sock = curr->client_sock;
 
     /*
-    ** Block list for preventing add/remove nodes
+    ** Block list for preventing add/remove items
     */
     pthread_mutex_lock(&list_mutex);
     {
@@ -105,7 +106,7 @@ int client_sock = curr->client_sock;
     pthread_mutex_unlock(&list_mutex);
     stm_count--;
 
-    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Node %d was removed", agent.pid, client_sock);
+    $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : item %d was removed, stm_count %d", agent.pid, client_sock, stm_count);
 }
 
 
@@ -346,11 +347,11 @@ int client_sock = *(int*)arg;
                     $LOG(STS$K_ERROR, "STM-agent (PID %d) : Stream sending failure : %s", agent.pid, strerror(errno));
 
                 /*
-                ** Save pointer to current node, then shift to the next node and delete current
+                ** Save pointer to current item, then shift to the next item and delete current
                 */
                 tmp = curr;
                 curr = curr->next;
-                rem_node(tmp);
+                rem_item(tmp);
             }
             else
                 curr = curr->next;
@@ -381,8 +382,8 @@ int client_sock = *(int*)arg;
 **
 **--
 */
-//int start_stream_agent(char* content_id, int client_sock)
-void* start_stream_agent(void *arg)
+int start_stream_agent(char* content_id, int client_sock)
+//void* start_stream_agent(void *arg)
 {
 int received_bytes, status = 0;
 fd_set read_s;
@@ -394,7 +395,7 @@ CHUNK buf;
 /*
 **-----------------------------------------------------------------------------------------
 **                      TEMPORARY BLOCK FOR DEBUGGING
-*/
+*
 struct tempor
 {
     int sock;
@@ -434,7 +435,7 @@ char *content_id = tmp.content_id;
     if ( (agent.fd = open(&agent.pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
     {
         $LOG(STS$K_ERROR, "STM-agent (PID %d) : Cannot open Named pipe  \"%s\" : %s", agent.pid, &agent.pipe_name[0], strerror(errno));
-       // return -1;
+        return -1;
     }
     $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Named pipe \"%s\" is opened", agent.pid, &agent.pipe_name[0]);
 
@@ -446,7 +447,7 @@ char *content_id = tmp.content_id;
     {
         $LOG(STS$K_ERROR, "STM-agent (PID %d) : Creation scanning thread was failed : %s", agent.pid, strerror(errno));
         close(client_sock);
-      //  return -1;
+        return -1;
     }
 
     /*
@@ -463,9 +464,9 @@ char *content_id = tmp.content_id;
     {
         $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while sending answer header to client : %s", agent.pid, strerror(errno));
         close(client_sock);
-        return NULL;
+        return -1;
     }
-    add_node(client_sock);
+    add_item(client_sock);
 
     /*
     ** Start streaming thread
@@ -474,13 +475,13 @@ char *content_id = tmp.content_id;
     {
         $LOG(STS$K_ERROR, "STM-agent (PID %d) : Creation streaming thread was failed : %s", agent.pid, strerror(errno));
         close(client_sock);
-       // return -1;
+        return -1;
     }
 
     /*
     ** Main loop of waiting new socket descriptors and launching streaming threads
     */
-    while ( clients() )
+    while ( !exit_flag )
     {
         FD_ZERO(&read_s);
         FD_SET(agent.fd, &read_s);
@@ -516,13 +517,14 @@ char *content_id = tmp.content_id;
                 {
                     $LOG(STS$K_ERROR, "STM-agent (PID %d) : Error while sending answer header to client : %s", agent.pid, strerror(errno));
                     close(client_sock);
-                    return NULL;
+                    status = -1;
+                    break;
                 }
 
                 /*
                 ** Add socket descriptor to the list
                 */
-                add_node(client_sock);
+                add_item(client_sock);
             }
         }
         else if ( status == -1 )
@@ -535,7 +537,10 @@ char *content_id = tmp.content_id;
         }
     }
 
+    pthread_join(scan_thrd, NULL);
+    pthread_join(stm_thrd, NULL);
+
     $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", agent.pid, "Streaming agent was stopped");
 
-   // return (status ? 0 : -1);
+    return 0;
 }
