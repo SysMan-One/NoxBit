@@ -18,6 +18,10 @@
 #ifndef STMDEFINES_H
 #define STMDEFINES_H
 
+
+/*
+** System includes
+*/
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -35,25 +39,26 @@
 #include <stdlib.h>
 #include <pthread.h>
 #include <list>
-#include <map>
 
+
+/*
+** Defines and icnludes for enable extend trace and logging
+*/
 #define     __TRACE__           /* Enable $TRACE facility macro                     */
 #define		_DEBUG              /* Turn ON additional debuging output of the $LOG	*/
-#define	__FAC__	""              /* Enable empty FAC prefix                          */
-#include "../StarLet.h"
+#define     __FAC__	""          /* Enable empty FAC prefix                          */
+#include    "../StarLet.h"      /* Trace and logging utils                          */
 
 
+/*
+** User defines: maximum size of one chunk, name of named pipe etc
+*/
 #define     MAX_CHUNK_SZ        4096
-#define     MAX_CHUNKS_COUNT    10
-
+#define     MAX_CHUNK_COUNT     50
 #define     TORRENT_NP_NAME     "stm-dwnldr-pipe"
-
 #define     MAIN_NP_NAME        "stm-main-pipe"
 #define     MAIN_NP_SIZE        256
-
 #define     ARR_MAX_SIZE        256
-
-
 
 
 /*
@@ -65,6 +70,23 @@ typedef struct chunk
     char data[MAX_CHUNK_SZ];
 } CHUNK;
 
+
+/*
+** Contains process information:    pid of process,
+**                                  parent pid,
+**                                  descriptor of named pipe, corresponding this process,
+**                                  name of named pipe,
+**                                  content_id
+*/
+typedef struct proc_info
+{
+    pid_t pid, ppid;
+    int fd;
+    char pipe_name[ARR_MAX_SIZE];
+    char content_id[ARR_MAX_SIZE];
+} PROC_INFO;
+
+
 /*
 ** Structure for send/receive data between threads of STM-agent process
 */
@@ -72,23 +94,27 @@ typedef struct stream_buffer
 {
     int count;
     int top, end;
-    CHUNK chunks[MAX_CHUNKS_COUNT];
+    CHUNK chunks[MAX_CHUNK_COUNT];
 } STM_BUFFER;
 
 
 /*
-** Contains process information: pid of process, content_id (actual only for STM-Agents) and descriptor of named pipe, corresponding this process
+** Implementation of list which contains socket descriptors
 */
-typedef struct proc_info
+typedef struct sock_list
 {
-    pid_t pid;    
-    int fd;
-    char pipe_name[ARR_MAX_SIZE];
-    char content_id[ARR_MAX_SIZE];
-} PROC_INFO;
+    int client_sock;
+    sock_list *next, *prev;
+
+} SOCK_LIST;
 
 
-int start_stream_agent(char* content_id, int client_sock);
-int start_downloader(PROC_INFO downloader);
+/*
+** functions for starting downloader and streaming processes
+*/
+//int start_stream_agent(char* content_id, int client_sock);
+void* start_stream_agent(void *arg);
+int start_downloader(char* init_id);
+
 
 #endif // STMDEFINES_H
