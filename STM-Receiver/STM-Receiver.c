@@ -50,6 +50,7 @@
 *				added to the 'filedt' ;
 *				added some more diagnostic outout;
 *	17-SEP-2015	RRL	Removed unused 'pref' command line option.
+*	18-SEP-2015	RRL	Added 'bitrate', 'filedt', 'chunkdt' dictionary values into the torrent info structure.
 *
 *
 *--
@@ -77,6 +78,7 @@
 	#include	<sys/select.h>
 	#include	<iconv.h>
 	#include	<openssl/sha.h>
+	#include	<sys/stat.h>
 #endif
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
@@ -182,6 +184,117 @@ int	usage	(void)
 {
 	puts(_usage);
 	return	-1;
+}
+
+
+
+int	make_torrinfo	(
+		unsigned	filesz
+			)
+{
+char dst[16000];
+int	retlen = 0, fout, hlen;
+
+	/*
+	* Create torrent file ...
+	*/
+	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY, 0)) )
+		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
+	else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d",  tfspec, fout);
+
+	/*
+	* First announcer
+	*/
+	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt) );
+
+	/*
+	 * Optional list of announcers
+	 */
+	retlen += sprintf(dst + retlen, "13:announce-list");
+	retlen += sprintf(dst + retlen, "l");
+
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local:2710/announce"));
+
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
+
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710/announce"));
+
+/*
+	while (announce_list++)
+		retlen += sprintf(dst + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
+*/
+
+	retlen += sprintf(dst + retlen, "e");
+
+	/*
+	 * Comments ... - no comments
+	*/
+	retlen += sprintf(dst + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
+
+	/*
+	 * Hmm ... place for us ...
+	 */
+	retlen += sprintf(dst + retlen, "10:created by%u:%s", $ASCINI("by StarLet Team P2P $treaming $ystem") );
+
+	/*
+	 * bitrate, chunkdt, filedt ...
+	 */
+	retlen += sprintf(dst + retlen, "7:bitratei%ue", runparams.bitrate);
+	retlen += sprintf(dst + retlen, "7:chunkdti%ue", runparams.chunkdt);
+	retlen += sprintf(dst + retlen, "6:filedti%ue", runparams.filedt);
+
+	/*
+	 *
+	 */
+	retlen += sprintf(dst + retlen, "13:creation datei%ue", time(0));
+
+	/*
+	 * Fucking shit
+	 */
+	retlen += sprintf(dst + retlen, "8:encoding%u:%s", $ASCINI("UTF-8") );
+
+	/*
+	 * Main section
+	 */
+
+	/* 4:infod6:lengthi1470000e4:name22:$$$--starlet-00001.dat   12:piece lengthi65536e6:pieces460: */
+	retlen += sprintf(dst + retlen,  "4:infod6:lengthi%ue4:name%u:%s", filesz, strlen(sfname), sfname );
+
+	/*
+	 *
+	 */
+	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", runparams.chunksz);
+
+	/*
+	 *
+	 */
+	hlen = (hashidx + 1) * SHA_DIGEST_LENGTH;
+	retlen += sprintf(dst + retlen, "6:pieces%u:", hlen);
+
+	$TRACE("Torrent info[0:%u]%.*s ...", retlen, retlen, dst);
+
+	memcpy(dst + retlen, hash, hlen);
+	retlen += hlen;
+
+	$TRACE("Added %u hashes, total length = %u octets", hashidx + 1, hlen);
+
+	dst[retlen++] = 'e';
+	dst[retlen++] = 'e';
+
+	if ( retlen != write (fout, dst, retlen) )
+		$LOG(STS$K_ERROR, "write(%u bytes) -> %d", retlen, errno);
+
+
+	if ( close(fout) )
+		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
+
+	$LOG(STS$K_INFO, "Closed '%s', handle=%u.", tfspec, fout);
+
+	return	STS$K_SUCCESS;
+
 }
 
 
@@ -597,7 +710,6 @@ int	stream2file	(
 		unsigned	srclen
 			)
 {
-int	status;
 static	int fout = 0;
 static unsigned	fnum = 0, filelen = 0, chunklen = 0;
 unsigned restbytes = 0;
@@ -649,7 +761,7 @@ char	sfspec[256];
 		 * Add last source portion in the current hash
 		 */
 		if ( !SHA1_Update (&sha1, src, srclen - restbytes) )
-			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", srclen - restbytes, status);
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", srclen - restbytes);
 
 		/*
 		 * Store hash of the current piece
@@ -693,7 +805,7 @@ char	sfspec[256];
 	filelen += srclen;
 
 	if ( srclen != write (fout, src, srclen) )
-		return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", status, errno);
+		return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", srclen, errno);
 
 	/*
 	 * Do we need to switch output file?
@@ -786,107 +898,7 @@ fd_set	infdset;
 	pthread_exit(&status);
 }
 
-int	make_torrinfo	(
-		unsigned	filesz
-			)
-{
-char dst[16000];
-int	retlen = 0, fout, hlen;
 
-	/*
-	* Create torrent file ...
-	*/
-	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY, 0)) )
-		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
-	else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d",  tfspec, fout);
-
-	/*
-	* First announcer
-	*/
-	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt) );
-
-	/*
-	 * Optional list of announcers
-	 */
-	retlen += sprintf(dst + retlen, "13:announce-list");
-	retlen += sprintf(dst + retlen, "l");
-
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local/announce"));
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local:2710/announce"));
-
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
-
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710/announce"));
-
-/*
-	while (announce_list++)
-		retlen += sprintf(dst + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
-*/
-
-	retlen += sprintf(dst + retlen, "e");
-
-	/*
-	 * Comments ... - no comments
-	*/
-	retlen += sprintf(dst + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
-
-	/*
-	 * Hmm ... place for us ...
-	 */
-	retlen += sprintf(dst + retlen, "10:created by%u:%s", $ASCINI("by StarLet Team P2P $treaming $ystem") );
-
-	/*
-	 *
-	 */
-	retlen += sprintf(dst + retlen, "13:creation datei%ue", time(0));
-
-	/*
-	 * Fucking shit
-	 */
-	retlen += sprintf(dst + retlen, "8:encoding%u:%s", $ASCINI("UTF-8") );
-
-	/*
-	 * Main section
-	 */
-
-	/* 4:infod6:lengthi1470000e4:name22:$$$--starlet-00001.dat   12:piece lengthi65536e6:pieces460: */
-	retlen += sprintf(dst + retlen,  "4:infod6:lengthi%ue4:name%u:%s", filesz, strlen(sfname), sfname );
-
-	/*
-	 *
-	 */
-	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", runparams.chunksz);
-
-	/*
-	 *
-	 */
-	hlen = (hashidx + 1) * SHA_DIGEST_LENGTH;
-	retlen += sprintf(dst + retlen, "6:pieces%u:", hlen);
-
-	$TRACE("Torrent info[0:%u]%.*s ...", retlen, retlen, dst);
-
-	memcpy(dst + retlen, hash, hlen);
-	retlen += hlen;
-
-	$TRACE("Added %u hashes, total length = %u octets", hashidx + 1, hlen);
-
-	dst[retlen++] = 'e';
-	dst[retlen++] = 'e';
-
-	if ( retlen != write (fout, dst, retlen) )
-		$LOG(STS$K_ERROR, "write(%u bytes) -> %d", retlen, errno);
-
-
-	if ( close(fout) )
-		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
-
-	$LOG(STS$K_INFO, "Closed '%s', handle=%u.", tfspec, fout);
-
-	return	STS$K_SUCCESS;
-
-}
 #if	0
 int	vrfhash	(void)
 {
