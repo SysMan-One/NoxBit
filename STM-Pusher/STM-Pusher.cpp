@@ -17,12 +17,11 @@
 *
 *  Environment: M$ Windoze and other *ix-ish ...
 *
-*  Creation date: 15-SEP-2015
+*  Creation date: 11-SEP-2015
 *
 *  Usage:
 *	$STM-Pusher <options list>
 * 		-spool=./
-		-pref=stm
 		-trace
 		-seeder
 		-rescan=13
@@ -30,7 +29,8 @@
 *
 *  Modification history:
 *
-*	12-SEP-2015	RRL	Added processing of command line options.
+*	16-SEP-2015	RRL	Added processing of command line options;
+*				added checking of torrent data file status and purging torrents with missing files.
 *
 *--
 */
@@ -74,8 +74,7 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 
 typedef struct	_runparams	{ /* A global configuration vector */
-	ASC		spool,			/* A directory root to keep accumulated files	*/
-			pref;			/* A multimedia files preffix			*/
+	ASC		spool;			/* A directory root to keep accumulated files	*/
 
 	unsigned	trace,			/* Produce extensible diagnostic output		*/
 			seeder;			/* Start in seeder mode				*/
@@ -83,8 +82,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
-		{$ASCINI("./")},
-		{$ASCINI("stm-")},
+		{$ASCINI("")},
 		1,
 		1,
 		13
@@ -101,11 +99,9 @@ struct opts	{
 		int	type;		/* Value type, see OPTS$K_* constants	*/
 	} optstbl [] = {
 		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-		{"pref",	&runparams.pref, sizeof(runparams.pref.sts),		OPTS$K_STR},
 		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
 		{"seeder",	&runparams.seeder, sizeof(runparams.seeder),		OPTS$K_OPT},
 		{"rescan",	&runparams.rescan, sizeof(runparams.rescan),		OPTS$K_INT},
-
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
@@ -114,6 +110,10 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
  */
 using namespace libtorrent;
 session s;
+
+
+bool yes(libtorrent::torrent_status const&) { return true; }
+
 
 /*
  * Description: initiali scan a 'spool' directory for .torrent files, load-up it,
@@ -149,7 +149,6 @@ fd_set	infdset;
 		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
 	else	status = STS$K_SUCCESS;
 
-
 	/*
 	 * Scan directory for torrent files and load-up it
 	 */
@@ -164,7 +163,7 @@ fd_set	infdset;
 			FD_ZERO(&infdset);
 			FD_SET(ifd, &infdset);
 
-			struct timeval tmo = { .tv_sec = 13, .tv_usec = 0};
+			struct timeval tmo = { .tv_sec = runparams.rescan, .tv_usec = 0};
 
 			if( 0 >  (status = select(ifd + 1, &infdset, NULL, NULL, &tmo)) )
 				$LOG(STS$K_ERROR, "select() -> %d", errno);
@@ -173,7 +172,11 @@ fd_set	infdset;
 				while (status >= 0)
 					{
 					if ( 0 > (status = read(ifd, buf, sizeof(buf))) )
-						$LOG(STS$K_FATAL, "read() -> %d", errno);
+						{
+						if ( errno != EAGAIN )
+							$LOG(STS$K_ERROR, "read() -> %d", errno);
+						break;
+						}
 					else	$TRACE("New file in '%s' : '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
 					}
 				}
@@ -191,13 +194,15 @@ fd_set	infdset;
 				if ( !strstr(dent->d_name, ".torrent") )
 					continue;
 
-				$TRACE("Processing file: '%s'", dent->d_name);
+				//$TRACE("Processing file: '%s'", dent->d_name);
 
 				/*
 				 * Initalize a new torrent object
 				 */
 				add_torrent_params tp;
 				tp.save_path = $ASCPTR(&runparams.spool);
+				tp.name = $ASCPTR(&runparams.spool);
+				tp.name += dent->d_name;
 				tp.flags |= add_torrent_params::flag_seed_mode;
 				tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
@@ -207,22 +212,55 @@ fd_set	infdset;
 				/*
 				* Load torrent's intormation from a given file
 				*/
-				tp.ti = new torrent_info(dent->d_name, ec);
+				tp.ti = new torrent_info(tp.name, ec);
 				if (ec)
-					$LOG(STS$K_FATAL, "%s", ec.message().c_str());
-
+					{
+					$LOG(STS$K_FATAL, "'%s' - %s", tp.name.c_str (), ec.message().c_str());
+					continue;
+					}
 				/*
-				* Load Up new torrent to session, to be served
-				*/
+				 * Load Up new torrent to session, to be served
+				 */
 				s.add_torrent(tp, ec);
-				if (ec && (errors::duplicate_torrent != ec.value ()) )
+				if ( ec && (errors::duplicate_torrent != ec.value ()) )
 					$LOG(STS$K_FATAL, "%s", ec.message().c_str());
-				else if (!ec)
-					$LOG(STS$K_SUCCESS, "Loaded '%s'", dent->d_name);
+				else if ( !ec )
+					$LOG(STS$K_SUCCESS, "Loaded '%s'", tp.name.c_str ());
 				}
 
 			closedir(dir);
 			}
+		/*
+		 * Check for expired and non-existent torrents
+		 */
+		{
+		std::vector<torrent_handle> ths = s.get_torrents();
+		struct stat sb;
+		char	fspec[NAME_MAX];
+
+		for (std::vector<torrent_handle>::iterator i = ths.begin(); i != ths.end(); ++i)
+			{
+			torrent_handle& h = *i;
+			torrent_status st = h.status(torrent_handle::query_save_path| torrent_handle::query_name);
+
+			sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
+
+			/*
+			 * Query 'stat block' for the data file othe torrent
+			 */
+			if ( stat(fspec, &sb) )
+				{
+				$TRACE("stat('%s') -> %d", fspec, errno);
+
+				/*
+				 * In case of any error - remove this torrent, assume that it has been deleted,
+				 * we request to delete torrent's files also
+				 */
+				s.remove_torrent(h);
+				$TRACE("Removed '%s'", fspec);
+				}
+			}
+		}
 
 		status = STS$K_SUCCESS;
 		}
@@ -235,8 +273,6 @@ fd_set	infdset;
 	pthread_exit(&status);
 
 }
-
-
 
 /*
  *
@@ -339,7 +375,6 @@ pthread_t	stid;
 	 */
 	if ( ! (1 & (status = getparams(argc, argv))) )
 		return	status;
-
 
 	/*
 	 * Initalize session
