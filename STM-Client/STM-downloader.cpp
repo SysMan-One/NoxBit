@@ -1,6 +1,42 @@
+/*
+** ++
+**
+**	ENVIRONMENT: Linux
+**
+**	ABSTRACT: STM-Downloader module: contains implementation of downloader,
+**              which using libTorrent for download TV stream using bittorrent protocol
+**
+**	AUTHOR: Artem R. Laishev
+**
+**	CREATION DATE: 31-AUG-2015
+**
+**	MODIFICATION HISTORY:
+**
+**		NONE
+**
+** --
+**/
 #include "STM-defines.h"
 
 
+/*
+**++
+**
+**  FUNCTIONAL DESCRIPTION:
+**
+**      Main downloader function, create torrent session, open named pipe and start downloading torrents
+**
+**  FORMAL PARAMETERS:
+**
+**      init_id[in]  -	pointer to string contains initial content_id (channel id)
+**
+**  RETURN VALUE:
+**
+**      0		-	if all operation success
+**     -1		-	otherwise
+**
+**--
+*/
 int start_downloader(char* init_id)
 {
 PROC_INFO downloader;
@@ -12,6 +48,9 @@ struct timeval time_out;
 
     $LOG(STS$K_SUCCESS, "STM-Downloader : started with content_id \"%s\"", &downloader.content_id[0]);
 
+    /*
+    ** Save initial content_id
+    */
     tmp = (char*)malloc(sizeof(strlen(init_id)));
     strcpy(tmp, init_id);
     ids.push_back(tmp);
@@ -25,7 +64,7 @@ struct timeval time_out;
     sprintf(&downloader.pipe_name[0], "/tmp/%s", TORRENT_NP_NAME);
 
     /*
-    ** Open named pipe for get new content_id
+    ** Open named pipe for get new content_ids
     */
     if ( (downloader.fd = open(&downloader.pipe_name[0], O_RDONLY | O_NONBLOCK)) == -1 )
     {
@@ -33,7 +72,6 @@ struct timeval time_out;
         return -1;
     }
     $LOG(STS$K_SUCCESS, "STM-Downloader : Named pipe \"%s\" is opened", &downloader.pipe_name[0]);
-
 
     /*
     ** Main sycle of downloading torrents
@@ -44,8 +82,14 @@ struct timeval time_out;
         FD_SET(downloader.fd, &read_s);
         time_out.tv_sec = 1; //one second for select;
 
+        /*
+        ** Check if new content_id exist in pipe
+        */
         if ( (status = select(downloader.fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
         {
+            /*
+            ** Read it
+            */
             if ( (bytes = read(downloader.fd, &content_id[0], ARR_MAX_SIZE)) == -1 )
             {
                 $LOG(STS$K_ERROR, "STM-Downloader : Error while reading from Named pipe  \"%s\" : %s", &downloader.pipe_name[0], strerror(errno));

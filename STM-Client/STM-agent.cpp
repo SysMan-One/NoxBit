@@ -3,7 +3,8 @@
 **
 **	ENVIRONMENT: Linux
 **
-**	ABSTRACT:
+**	ABSTRACT: STM-Downloader module: contains implementation of downloader,
+**              which using libTorrent for download TV stream using bittorrent protocol
 **
 **	AUTHOR: Artem R. Laishev
 **
@@ -17,21 +18,22 @@
 **/
 #include "STM-defines.h"
 
+
 PROC_INFO agent;            /* process information                          */
 
 STM_BUFFER stm;             /* stream buffer for synchronize threads data   */
 int exit_flag,              /* flag for wprking/stoping scanning thread     */
     stm_count;              /* surrent count of streaming threads           */
 
-SOCK_LIST *top, *end;
+SOCK_LIST *top, *end;       /* list of socket descriptors                   */
 
-pthread_mutex_t mutex,       /* mutex for block list of queues               */
-                list_mutex;
+pthread_mutex_t mutex,       /* mutex for block stream buffer               */
+                list_mutex;  /* mutex for block list of queues              */
 pthread_cond_t condition;
 
 
 /*
-** Add new node to the list of socket descriptors
+** Add new socket descriptor to the list
 */
 void add_node(int client_sock)
 {
@@ -69,7 +71,7 @@ SOCK_LIST *new_node;
 
 
 /*
-** Remove list with specific socket descriptor
+** Remove list item with specific socket descriptor
 */
 void rem_node(SOCK_LIST *curr)
 {
@@ -106,6 +108,10 @@ int client_sock = curr->client_sock;
     $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : Node %d was removed", agent.pid, client_sock);
 }
 
+
+/*
+** Check if list of clients is not empty (any termninals connected)
+*/
 int clients()
 {
 int status = 0;
@@ -121,25 +127,23 @@ int status = 0;
 }
 
 
-
 /*
 ** Put chunk to stream buffer
 */
-
 void put_chunk(CHUNK buf)
 {
     pthread_mutex_lock(&mutex);
-
-    if ( stm.count == MAX_CHUNK_COUNT )
-        pthread_cond_wait(&condition, &mutex);
-
-    if ( !exit_flag )
     {
-        memcpy(&stm.chunks[stm.end++ % MAX_CHUNK_COUNT], &buf, sizeof(chunk));
-        stm.count++;
-        stm.count %= MAX_CHUNK_COUNT + 1;
-    }
+        if ( stm.count == MAX_CHUNK_COUNT )
+            pthread_cond_wait(&condition, &mutex);
 
+        if ( !exit_flag )
+        {
+            memcpy(&stm.chunks[stm.end++ % MAX_CHUNK_COUNT], &buf, sizeof(chunk));
+            stm.count++;
+            stm.count %= MAX_CHUNK_COUNT + 1;
+        }
+    }
     pthread_mutex_unlock(&mutex);
     pthread_cond_signal(&condition);
 }
@@ -151,17 +155,17 @@ void put_chunk(CHUNK buf)
 void get_chunk(CHUNK *buf)
 {
     pthread_mutex_lock(&mutex);
-
-    if ( !stm.count )
-        pthread_cond_wait(&condition, &mutex);
-
-    if ( !exit_flag )
     {
-        memcpy(buf, &stm.chunks[stm.top++ % MAX_CHUNK_COUNT], sizeof(chunk));
-        stm.count--;
-        stm.count %= MAX_CHUNK_COUNT + 1;
-    }
+        if ( !stm.count )
+            pthread_cond_wait(&condition, &mutex);
 
+        if ( !exit_flag )
+        {
+            memcpy(buf, &stm.chunks[stm.top++ % MAX_CHUNK_COUNT], sizeof(chunk));
+            stm.count--;
+            stm.count %= MAX_CHUNK_COUNT + 1;
+        }
+    }
     pthread_mutex_unlock(&mutex);
     pthread_cond_signal(&condition);
 }
@@ -177,31 +181,34 @@ void get_chunk(CHUNK *buf)
 **
 **  FORMAL PARAMETERS:
 **
-**      arg[in] -	pointer to string, contains name of the directory
+**      arg[in] -	pointer to the name of the directory, contains files, corresponding content_id
 **
 **  RETURN VALUE:
 **
-**      NONE
+**      always NULL
 **
 **--
 */
 void* scan_dir (void *arg)
 {
-char *dir_name = (char*)arg;
-char filename[256];
-DIR *dir;
-struct dirent *dent;
-FILE *file;
-CHUNK buf;  
+char    filename[ARR_MAX_SIZE], dir_name[ARR_MAX_SIZE];
+
+DIR     *dir;
+struct  dirent *dent;
+
+FILE    *file;
+CHUNK   buf;
+
 
     $LOG(STS$K_SUCCESS, "STM-agent (PID %d): %s", agent.pid, "Scanning thread was started");
 
     /*
-    ** Open dir with torrent files with specified content_id
+    ** Save path to the directory with torrent files with specified content_id and open it
     */
-    if ( (dir = opendir(dir_name)) == NULL )
+    strcpy(&dir_name[0], (char*)arg);
+    if ( (dir = opendir(&dir_name[0])) == NULL )
     {        
-        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Opening directory %s failure : %s", agent.pid, dir_name, strerror(errno));
+        $LOG(STS$K_ERROR, "STM-agent (PID %d) : Opening directory %s failure : %s", agent.pid, &dir_name[0], strerror(errno));
         exit_flag = 1;
         return NULL;
     }
@@ -228,7 +235,7 @@ CHUNK buf;
             ** Reopen dir for updating directory info
             */
             closedir(dir);
-            dir  = opendir(dir_name);
+            dir  = opendir(&dir_name[0]);
 
             /*
             ** Skip '.' and '..' again
@@ -243,23 +250,20 @@ CHUNK buf;
         while ( (dent != NULL)  & !exit_flag )
         {
             /*
-            ** Open file and start reading bytes stream
+            ** Open next file in directory
             */
-            sprintf(filename, "%s/%s", dir_name, &dent->d_name[0]);
-
+            sprintf(filename, "%s/%s", &dir_name[0], &dent->d_name[0]);
             if ( (file = fopen(&filename[0], "rb")) == NULL )
             {
                 $LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", agent.pid, filename, strerror(errno));
                 break;
             }
 
+            /*
+            ** Read chunks from file and put it to stream buffer
+            */
             while ( ((buf.size = fread(&buf.data[0], 1, MAX_CHUNK_SZ, file)) > 0) & !exit_flag )
-            {
-                /*
-                ** Put chunk from file to every streaming thread queue
-                */
                 put_chunk(buf);
-            }
 
             fclose(file);
             dent = readdir(dir);
@@ -269,7 +273,7 @@ CHUNK buf;
         ** Reopen dir for next iteration of reading files loop
         */
         closedir(dir);
-        dir = opendir(dir_name);
+        dir = opendir(&dir_name[0]);
 
     }
 
@@ -387,22 +391,28 @@ pthread_t scan_thrd, stm_thrd;
 char dir_name[ARR_MAX_SIZE];
 CHUNK buf;
 
+/*
+**-----------------------------------------------------------------------------------------
+**                      TEMPORARY BLOCK FOR DEBUGGING
+*/
+struct tempor
+{
+    int sock;
+    char*content_id;
+};
 
-    struct tempor
-    {
-        int sock;
-        char*content_id;
-    };
+struct tempor tmp = *((struct tempor*)arg);
 
-    struct tempor tmp = *((struct tempor*)arg);
-
-    int client_sock = tmp.sock;
-    char *content_id = tmp.content_id;
+int client_sock = tmp.sock;
+char *content_id = tmp.content_id;
+/*
+**-----------------------------------------------------------------------------------------
+*/
 
     $LOG(STS$K_SUCCESS, "STM-agent (PID %d) : %s", agent.pid, "Streaming agent was started");
 
     /*
-    ** Cleanup stream buffer
+    ** Initialize variables
     */
     exit_flag = 0;
     stm_count = 0;
@@ -474,7 +484,7 @@ CHUNK buf;
     {
         FD_ZERO(&read_s);
         FD_SET(agent.fd, &read_s);
-        time_out.tv_sec = 1 ; //one second for select;
+        time_out.tv_sec = 1 ; //one second for select() timeout;
 
         if ( (status = select(agent.fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
         {

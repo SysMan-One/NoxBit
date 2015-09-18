@@ -1,3 +1,23 @@
+/*
+** ++
+**
+**	ENVIRONMENT: Linux
+**
+**	ABSTRACT: Main hypervisor module, which accept TCP-connections on specific port and
+**              launch components:
+**                          STM-Downloader  - download TV stream using torrent bitprotocol
+**                          STM-Agent       - stream TV stream to any terminals in LAN
+**
+**	AUTHOR: Artem R. Laishev
+**
+**	CREATION DATE: 31-AUG-2015
+**
+**	MODIFICATION HISTORY:
+**
+**		NONE
+**
+** --
+**/
 #include "STM-defines.h"
 
 PROC_INFO downloader;               /* Contains information about STM-Downloader process                        */
@@ -5,7 +25,7 @@ std::list<PROC_INFO> agents;        /* Contains list of child STM-Agent processe
 
 
 /*
-** Prints usage syntaxis
+** Prints usage syntaxis (more setting will be added)
 */
 void print_usage()
 {
@@ -23,7 +43,7 @@ void print_usage()
 **
 **  FORMAL PARAMETERS:
 **
-**      sock[out]	-	pointer to socket descriptor
+**      sock[out]	-	pointer to variable, which store socket descriptor
 **      port[in]	-	number of local port to which bind socket
 **
 **  RETURN VALUE:
@@ -35,8 +55,8 @@ void print_usage()
 */
 int create_and_listen(int *sock, int port)
 {
-struct sockaddr_in local;       /* server socket address structure                          */
-int status = 0;
+struct sockaddr_in local;       /* server socket address structure  */
+int status = 0;                 /* store status code of system call */
 
     /*
     ** Create an TCP socket and checking that creation is success,
@@ -97,12 +117,12 @@ int status = 0;
 **
 **  FUNCTIONAL DESCRIPTION:
 **
-**      Check if STM-Downloader process is stared and add new content_id to queue
-**      otherwise lauch child process STM-Downloader
+**      Check if STM-Downloader process is stared and add new content_id to queue (using Named Pipe)
+**      otherwise lauch child process STM-Downloader (using fork())
 **
 **  FORMAL PARAMETERS:
 **
-**      content_id[in]  -	pointer to string contain content_id (channel id)
+**      content_id[in]  -	pointer to string contains requested content_id (channel id)
 **
 **  RETURN VALUE:
 **
@@ -116,10 +136,13 @@ int start_downloader_process(char* content_id)
 int sent_bytes = 0, rv = 0;
 
     /*
-    ** Start STM-Downloader process if not exist and send content_id to it
+    ** Start STM-Downloader process if not exist and/or send content_id to it
     */
     if ( !downloader.pid )
     {
+        /*
+        ** Save initial startingcontent_id (Maybe will useful in the future, now it is not nessessary)
+        */
         strcpy(&downloader.content_id[0], content_id);
 
         /*
@@ -131,16 +154,23 @@ int sent_bytes = 0, rv = 0;
                 $LOG(STS$K_ERROR, "Main : Named pipe \"%s\" creation failed : %s", &downloader.pipe_name[0], strerror(errno));
                 return -1;
         }
-
         $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is created", &downloader.pipe_name[0]);
 
+        /*
+        ** Create child STM-Downloader process
+        */
         switch ( downloader.pid = fork() )
         {
+            /* On any error */
             case -1:
                 $LOG(STS$K_ERROR, "Main : Forking STM-Downloader failure : %s", strerror(errno));
                 return -1;
 
+            /* Child process branch (entry point) */
             case 0:
+                /*
+                ** Change name of process
+                */
                 prctl(PR_SET_NAME, "STM-Downloader");
                 $LOG(STS$K_SUCCESS, "STM-Downloader : PID -- %d", getpid());
 
@@ -148,7 +178,11 @@ int sent_bytes = 0, rv = 0;
                     rv = 1;
                 exit(rv);
 
+            /* Parent (continue after switch) bransh */
             default:
+                /*
+                ** Open Named Pipe for sending future requested content_ids
+                */
                 $LOG(STS$K_SUCCESS, "Main : STM-Downloader forked with PID -- %d", downloader.pid);
                 downloader.ppid = getpid();
                 if ( (downloader.fd = open(&downloader.pipe_name[0], O_WRONLY)) == -1 )
@@ -162,7 +196,7 @@ int sent_bytes = 0, rv = 0;
     else
     {
         /*
-        ** Add content_id to STM-Downloader
+        ** STM-Downloader already started, add new content_id
         */
         if ( (sent_bytes = write(downloader.fd, content_id, strlen(content_id))) == -1 )
         {
@@ -184,13 +218,12 @@ int sent_bytes = 0, rv = 0;
 **
 **  FUNCTIONAL DESCRIPTION:
 **
-**      Check if STM-Agent process with specific content_id is stared and add new content_id to queue
-**      otherwise lauch child process STM-Agent with cpecific content_id (channel id)
-**
+**      Check if STM-Agent process with specific content_id is stared and add new content_id to queue (using Named Pipe)
+**      otherwise lauch child process STM-Agent with specific content_id (channel id) (using fork())
 **
 **  FORMAL PARAMETERS:
 **
-**      content_id[in]  -	pointer to string contain content_id (channel id)
+**      content_id[in]  -	pointer to string contains content_id (channel id)
 **      client_sock[in]	-	socket descriptor of new connected client
 **
 **  RETURN VALUE:
@@ -206,6 +239,9 @@ PROC_INFO agent;
 int rv = 0, sent_bytes = 0;
 pthread_t thrd;
 
+    /*
+    ** Erase agent structure for prevent any trash in fields
+    */
     memset(&agent, '\0', sizeof(PROC_INFO));
 
     /*
@@ -220,10 +256,13 @@ pthread_t thrd;
         }
     }    
 
+    /*
+    ** If agent not found - start new child STM-agent process
+    */
     if ( !agent.pid )
     {
         /*
-        ** Create Name of named pipe and save content_id of Agent
+        ** Save Name of named pipe and content_id of Agent
         */
         sprintf(&agent.pipe_name[0], "/tmp/%s", content_id);
         strcpy(&agent.content_id[0], content_id);
@@ -243,10 +282,12 @@ pthread_t thrd;
         */
 /*        switch ( agent.pid = fork() )
         {
+            /* On any error
             case -1:
                 $LOG(STS$K_ERROR, "Main : Forking Streaming agent failure : %s", strerror(errno));
                 return -1;
 
+            /* STM-agent branch (entry point)
             case 0:
                 prctl(PR_SET_NAME, "STM-Agent");
                 $LOG(STS$K_SUCCESS, "STM-Agent : PID -- %d", getpid());
@@ -255,24 +296,30 @@ pthread_t thrd;
                     rv = 1;
                 exit(rv);
 
-          default:
- */
-        struct tempor
-        {
-            int sock;
-            char*content_id;
-        };
+           /* Main branch
+           default:
 
-        struct tempor tmp;
+/*
+**-------------------------------------------------------------------------------
+**                          TEMPORARY BLOCK FOR DEBUGGING
+*/
+struct tempor
+{
+    int sock;
+    char*content_id;
+};
+struct tempor tmp;
 
-        tmp.sock = client_sock;
-        tmp.content_id = content_id;
+    tmp.sock = client_sock;
+    tmp.content_id = content_id;
 
-                pthread_create(&thrd, NULL, start_stream_agent, (void*)&tmp);
-                agent.pid = 1;
+    pthread_create(&thrd, NULL, start_stream_agent, (void*)&tmp);
+    agent.pid = 1;
 
-
-
+/*
+**                              END OF TEMPORARY BLOCK
+**------------------------------------------------------------------------------
+*/
                 $LOG(STS$K_SUCCESS, "Main : STM-Agent forked with PID -- %d", agent.pid);
                 if ( (agent.fd = open(&agent.pipe_name[0], O_WRONLY)) == -1 )
                 {
@@ -281,7 +328,7 @@ pthread_t thrd;
                 }
                 $LOG(STS$K_SUCCESS, "Main : Named pipe \"%s\" is opened", &agent.pipe_name[0]);
                 agents.push_back(agent);
-     //  }
+       //}
     }
     else
     {
@@ -323,13 +370,13 @@ pthread_t thrd;
 */
 int main(int argc, char* argv[])
 {
-struct sockaddr_in remote;          /* client socket address structure */
-socklen_t len = sizeof(remote);
-
 int sock, client_sock = 0;
 unsigned int port;
 
+struct sockaddr_in remote;          /* client socket address structure */
+socklen_t len = sizeof(remote);     /* length of adress structure      */
 CHUNK buf;
+
 char *tmp, content_id[256];
 
     /*
@@ -398,7 +445,7 @@ char *tmp, content_id[256];
         */
         tmp = strchr(&buf.data[0], '/');
         tmp = strtok(tmp, " ");
-        strcpy(&content_id[0], tmp+1);       
+        strcpy(&content_id[0], tmp+1);
 
         /*
         ** Start torrent downloader or add received cointent_id to exist process
