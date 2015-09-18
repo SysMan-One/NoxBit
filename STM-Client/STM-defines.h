@@ -3,7 +3,7 @@
 **
 **	ENVIRONMENT: Linux
 **
-**	ABSTRACT:
+**	ABSTRACT:   Some useful defines for STM-CLient process
 **
 **	AUTHOR: Artem R. Laishev
 **
@@ -62,29 +62,27 @@
 
 
 /*
-** Contains one chunk of video stream
+** Contains one chunk of video stream (aka size prefixed string)
 */
 typedef struct chunk
 {
     unsigned int size;
     char data[MAX_CHUNK_SZ];
-} CHUNK;
+}
+CHUNK;
 
 
 /*
-** Contains process information:    pid of process,
-**                                  parent pid,
-**                                  descriptor of named pipe, corresponding this process,
-**                                  name of named pipe,
-**                                  content_id
+** Contains process information
 */
 typedef struct proc_info
 {
-    pid_t pid, ppid;
-    int fd;
-    char pipe_name[ARR_MAX_SIZE];
-    char content_id[ARR_MAX_SIZE];
-} PROC_INFO;
+    pid_t pid, ppid;                /* pid of process and parent pid                        */
+    int fd;                         /* descriptor of named pipe, corresponding this process */
+    char pipe_name[ARR_MAX_SIZE];   /* name of named pip                                    */
+    char content_id[ARR_MAX_SIZE];  /* content_id                                           */
+}
+PROC_INFO;
 
 
 /*
@@ -95,7 +93,8 @@ typedef struct stream_buffer
     int count;
     int top, end;
     CHUNK chunks[MAX_CHUNK_COUNT];
-} STM_BUFFER;
+}
+STM_BUFFER;
 
 
 /*
@@ -106,7 +105,8 @@ typedef struct sock_list
     int client_sock;
     sock_list *next, *prev;
 
-} SOCK_LIST;
+}
+SOCK_LIST;
 
 
 /*
