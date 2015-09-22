@@ -51,6 +51,7 @@
 *				added some more diagnostic outout;
 *	17-SEP-2015	RRL	Removed unused 'pref' command line option.
 *	18-SEP-2015	RRL	Added 'bitrate', 'filedt', 'chunkdt' dictionary values into the torrent info structure.
+*	21-SEP-2015	RRL	Correct filename part from %04x to %08x according of the 32 unsigned.
 *
 *
 *--
@@ -726,13 +727,13 @@ char	sfspec[256];
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s%.*s-%04x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
-		sprintf(tfspec, "%.*s%.*s-%04x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
+		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
+		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		sprintf(sfname, "%.*s-%04x.dat", $ASC(&runparams.cid), fnum);
+		sprintf(sfname, "%.*s-%08x.dat", $ASC(&runparams.cid), fnum);
 
 		hashidx = 0;
 
@@ -770,8 +771,6 @@ char	sfspec[256];
 		if ( !SHA1_Final (hash[hashidx], &sha1) )
 			return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
 
-//		$DUMPHEX(hash[hashidx], SHA1HashSize);
-
 		/*
 		 * Switch to a next piece
 		 */
@@ -780,7 +779,6 @@ char	sfspec[256];
 			return	$LOG(STS$K_FATAL, "Too many chunks '%s', %u (is allowed %u)", sfname, hashidx, STMS$K_MAXCHUNKS);
 
 		chunklen = restbytes;
-//		$TRACE("fname.hashidx = %u", hashidx);
 
 		/*
 		 * Reset hash's context and add a rest of source into the hash
@@ -922,17 +920,10 @@ char	buf[16384];
 }
 #endif
 
-
-
 int	main	(int argc, char *argv[])
 {
 int	status, *pstatus;
 pthread_t rtid, ptid;
-
-
-//	vrfhash ();
-
-//	return	0;
 
 	/*
 	 * Is there a minimum arguments?
@@ -952,6 +943,9 @@ pthread_t rtid, ptid;
 	if ( ! (1 & (status = chkparams())) )
 		return	status;
 
+	/*
+	 * Print out run params to the sys$output
+	 */
 	outparams ();
 
 	/*
@@ -961,7 +955,7 @@ pthread_t rtid, ptid;
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	/*
-	 * Start
+	 * Start old files deletion thread
 	 */
 	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
