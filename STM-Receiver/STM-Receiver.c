@@ -52,6 +52,7 @@
 *	17-SEP-2015	RRL	Removed unused 'pref' command line option.
 *	18-SEP-2015	RRL	Added 'bitrate', 'filedt', 'chunkdt' dictionary values into the torrent info structure.
 *	21-SEP-2015	RRL	Correct filename part from %04x to %08x according of the 32 unsigned.
+*	23-SEP-2015	RRL	Correct file duration computation from size bazed to time interval based.
 *
 *
 *--
@@ -77,9 +78,9 @@
 	#include	<dirent.h>
 	#include	<unistd.h>
 	#include	<sys/select.h>
-	#include	<iconv.h>
 	#include	<openssl/sha.h>
 	#include	<sys/stat.h>
+	#include	<time.h>
 #endif
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
@@ -713,6 +714,7 @@ int	stream2file	(
 {
 static	int fout = 0;
 static unsigned	fnum = 0, filelen = 0, chunklen = 0;
+static	struct timeval stime = {0,0}, etime = {0,0};
 unsigned restbytes = 0;
 static	SHA_CTX sha1;
 char	sfspec[256];
@@ -726,6 +728,9 @@ char	sfspec[256];
 		fnum++;			/* Switch to next file index			*/
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
+
+					/* Start time of mediastream capturing		*/
+		clock_gettime(CLOCK_MONOTONIC_COARSE, &stime);
 
 		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
 		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
@@ -808,8 +813,14 @@ char	sfspec[256];
 	/*
 	 * Do we need to switch output file?
 	 */
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &etime);
+	if ( (etime.tv_sec - stime.tv_sec) < runparams.filedt )
+		return	STS$K_SUCCESS;
+
+	/*
 	if ( filelen < runparams.filesz )
 		return	STS$K_SUCCESS;
+	*/
 
 	/*
 	 *

@@ -22,7 +22,7 @@
 *		-trace
 *
 *  Modification history:
-*
+*	23-SEP-2015	RRL	Some code clearing, improved error processing.
 *--
 */
 #include	<stdlib.h>
@@ -194,13 +194,14 @@ struct stat sb, sb2 = {.st_mtime = 0};
 
 	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
 
-	cidlen = $MIN(strnlen(req->cid.CID_val, req->cid.CID_len), STMS_K_MAXCIDLEN);
+	if ( !(cidlen = $MIN(strnlen(req->cid.CID_val, req->cid.CID_len), STMS_K_MAXCIDLEN)) )
+		return	ans->status = STS$K_ERROR;
 
 	/*
 	 *  Prepare for reading spool's directory
 	 */
 	if ( !(dir = opendir ($ASCPTR(&runparams.spool))) )
-		return	$LOG(STS$K_ERROR, "opendir('%.*s') -> %d", $ASC(&runparams.spool), errno);
+		return	ans->status = $LOG(STS$K_ERROR, "opendir('%.*s') -> %d", $ASC(&runparams.spool), errno);
 
 	/*
 	 *  Walk over spool's files ...
@@ -220,7 +221,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 
 		if ( stat(tfspec, &sb) )
 			{
-			$TRACE("stat('%s') -> %d", tfspec, errno);
+			$LOG(STS$K_ERROR, "stat('%s') -> %d", tfspec, errno);
 			continue;
 			}
 
@@ -249,7 +250,10 @@ struct stat sb, sb2 = {.st_mtime = 0};
 	 * Is the any torrent file has been found ?
 	 */
 	if ( !sb2.st_mtime )
-		return	STS$K_SUCCESS;
+		return	ans->status = STS$K_ERROR;
+
+	$TRACE("%s, sb2.st_mtime = %d", tfspec2, sb2.st_mtime);
+
 
 	/*
 	 * Allocate a buffer for whole .torrent file as is,
@@ -257,21 +261,21 @@ struct stat sb, sb2 = {.st_mtime = 0};
 	 * to remote requester.
 	 */
 	if ( !(ans->ti.TI_val =  malloc(sb2.st_size)) )
-		return	$LOG(STS$K_ERROR, "'%s', %malloc(%u) -> %d", tfspec2, errno);
+		ans->status = $LOG(STS$K_ERROR, "'%s', %malloc(%u) -> %d", tfspec2, errno);
+	else if ( 0 > (finp = open(tfspec2, O_RDONLY, 0)) )
+		ans->status = $LOG(STS$K_ERROR, "open('%s') -> %d", tfspec2, errno);
+	else if ( sb2.st_size != (status = read(finp, ans->ti.TI_val, sb2.st_size)) )
+		ans->status = $LOG(STS$K_ERROR, "read('%s', %u) -> %d", tfspec2, errno);
+	else	ans->status = STS$K_SUCCESS;
 
-	if ( 0 > (finp = open(tfspec2, O_RDONLY, 0)) )
-		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec2, errno);
-
-	if ( sb2.st_size != (status = read(finp, ans->ti.TI_val, sb2.st_size)) )
-		return	$LOG(STS$K_ERROR, "read('%s', %u) -> %d", tfspec2, errno);
-
-	if ( close(finp) )
-		return	$LOG(STS$K_ERROR, "close('%s') -> %d", tfspec2, errno);
-
+	if ( (finp > 0) && close(finp) )
+		$LOG(STS$K_ERROR, "close('%s') -> %d", tfspec2, errno);
 
 	ans->ti.TI_len = sb2.st_size;
 
-	return	ans->status = STS$K_SUCCESS;
+	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(32, ans->ti.TI_len), ans->ti.TI_val, ans->status);
+
+	return	ans->status;
 }
 
 
@@ -307,7 +311,7 @@ int	status;
 void	*argp, *resp;
 int  (*fun)(char *, void *, struct svc_req *);
 
-	$TRACE("[%08x:%04x/#%02x]rqstp->rq_proc = %d", transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port,
+	$TRACE("[%08x:%u/#%02x]rqstp->rq_proc = %d", transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port),
 		rqstp->rq_proc, rqstp->rq_proc);
 
 	if ( !rqstp->rq_proc )
@@ -329,8 +333,8 @@ int  (*fun)(char *, void *, struct svc_req *);
 	 */
 	if ( !(argp = malloc(stmreg_prog_1_table[rqstp->rq_proc].len_arg)) )
 		{
-		$LOG(STS$K_ERROR, "[%08x:%04x/#%02x]Allocation memory failed.",
-			transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port, rqstp->rq_proc);
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Allocation memory failed.",
+			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
 		svcerr_decode (transp);
 		return;
 		}
@@ -339,7 +343,7 @@ int  (*fun)(char *, void *, struct svc_req *);
 
 	if ( !svc_getargs (transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_arg , (caddr_t) argp))
 		{
-		$LOG(STS$K_ERROR, "Error return svc_getargs().",
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Error return svc_getargs().",
 			transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port, rqstp->rq_proc);
 		svcerr_decode (transp);
 		return;
@@ -347,8 +351,8 @@ int  (*fun)(char *, void *, struct svc_req *);
 
 	if ( !(resp = malloc(stmreg_prog_1_table[rqstp->rq_proc].len_res)) )
 		{
-		$LOG(STS$K_ERROR, "[%08x:%04x/#%02x]Allocation memory failed.",
-			transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port, rqstp->rq_proc);
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Allocation memory failed.",
+			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
 		svcerr_decode (transp);
 		return;
 		}
@@ -363,16 +367,16 @@ int  (*fun)(char *, void *, struct svc_req *);
 
 	if ( (1 & status) && !svc_sendreply(transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_res, resp) )
 		{
-		$LOG(STS$K_ERROR, "[%08x:%04x/#%02x]svc_sendreply().",
-			transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port, rqstp->rq_proc);
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_sendreply().",
+			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
 		svcerr_systemerr (transp);
 		}
 	/*
 	 * Release has been allocated resources
 	 */
 	if ( !svc_freeargs (transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_arg, (caddr_t) argp) )
-		$LOG(STS$K_ERROR, "[%08x:%04x/#%02x]svc_freeargs().",
-			transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port, rqstp->rq_proc);
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_freeargs().",
+			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
 
 	free(argp);
 	free(resp);
