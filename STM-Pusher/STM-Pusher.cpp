@@ -9,7 +9,7 @@
 *
 *	1 - load-up torrents from a given 'spool' directory
 *	2 - monitoring file events for the 'spool'
-*	3 - on event - check and load-up a fresh torrents
+*	3 - on event - check and load-up a fresh torrent
 *	4 - performs purging of old torrents
 *
 *
@@ -31,6 +31,7 @@
 *
 *	16-SEP-2015	RRL	Added processing of command line options;
 *				added checking of torrent data file status and purging torrents with missing files.
+*	24-SEP-2015	RRL	Replaced select() with poll(), some code cleanuping from unused stuff.
 *
 *--
 */
@@ -50,6 +51,7 @@
 	#include	<dirent.h>
 	#include	<unistd.h>
 	#include	<sys/inotify.h>
+	#include	<poll.h>
 #endif
 
 /*
@@ -111,7 +113,6 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 using namespace libtorrent;
 session s;
 
-
 bool yes(libtorrent::torrent_status const&) { return true; }
 
 
@@ -130,22 +131,22 @@ bool yes(libtorrent::torrent_status const&) { return true; }
  */
 void	*	scanner	(void *)
 {
-int	status, ifd, wd = IN_CLOSE_WRITE, iflag = 0;
+int	status, wd, iflag = 0;
 DIR	*dir;
 struct dirent *dent;
 error_code ec;
 char buf [1024 + sizeof(struct inotify_event) + NAME_MAX + 1 ];
 struct inotify_event *event = (struct inotify_event *) &buf;
-fd_set	infdset;
+struct pollfd pfd = {0, POLLIN, 0};
 
 	/*
 	 * File monitoring initialization
 	 */
-	if ( 0 > (ifd = inotify_init()) )
+	if ( 0 > (pfd.fd = inotify_init()) )
 		status = $LOG(STS$K_FATAL, "inotify_init() -> %d", errno);
-	else  if ( 0 > (wd = inotify_add_watch(ifd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE)) )
+	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE | IN_DELETE)) )
 		status = $LOG(STS$K_FATAL, "inotify_add_watch() -> %d", errno);
-	else if ( 0 > fcntl(ifd, F_SETFL, O_NONBLOCK) )
+	else if ( 0 > fcntl(pfd.fd, F_SETFL, O_NONBLOCK) )
 		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
 	else	status = STS$K_SUCCESS;
 
@@ -160,24 +161,19 @@ fd_set	infdset;
 			 * If it is not first loop, then we start monitoring for file events;
 			 * at the time we catch a fact of event, and we ignoring a file name in the event
 			 */
-			FD_ZERO(&infdset);
-			FD_SET(ifd, &infdset);
-
-			struct timeval tmo = { .tv_sec = runparams.rescan, .tv_usec = 0};
-
-			if( 0 >  (status = select(ifd + 1, &infdset, NULL, NULL, &tmo)) )
-				$LOG(STS$K_ERROR, "select() -> %d", errno);
-			else if( (FD_ISSET(ifd, &infdset)) )
+			if( 0 >  (status = poll(&pfd, 1, runparams.rescan * 1000)) )
+				$LOG(STS$K_ERROR, "poll() -> %d", errno);
+			else if( pfd.revents & POLLIN )
 				{
 				while (status >= 0)
 					{
-					if ( 0 > (status = read(ifd, buf, sizeof(buf))) )
+					if ( 0 > (status = read(pfd.fd, buf, sizeof(buf))) )
 						{
 						if ( errno != EAGAIN )
 							$LOG(STS$K_ERROR, "read() -> %d", errno);
 						break;
 						}
-					else	$TRACE("New file in '%s' : '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
+					else	$TRACE("Created/Deleted file in '%s' : '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
 					}
 				}
 			}
@@ -238,12 +234,18 @@ fd_set	infdset;
 		struct stat sb;
 		char	fspec[NAME_MAX];
 
+		$TRACE("---------------------------------------------------", 1);
+
 		for (std::vector<torrent_handle>::iterator i = ths.begin(); i != ths.end(); ++i)
 			{
-			torrent_handle& h = *i;
-			torrent_status st = h.status(torrent_handle::query_save_path| torrent_handle::query_name);
+			torrent_status st = i->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
 			sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
+			$TRACE("Stats for %s:%s", st.name.c_str (), st.is_seeding ? "Seeding" : "NOSeeding");
+			$TRACE("\ttotal_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
+				"num_peers = %u, num_uploads = %u, num_connections = %u",
+				st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
+				st.num_peers, st.num_uploads, st.num_connections);
 
 			/*
 			 * Query 'stat block' for the data file othe torrent
@@ -256,7 +258,7 @@ fd_set	infdset;
 				 * In case of any error - remove this torrent, assume that it has been deleted,
 				 * we request to delete torrent's files also
 				 */
-				s.remove_torrent(h);
+				s.remove_torrent(*i);
 				$TRACE("Removed '%s'", fspec);
 				}
 			}
@@ -397,7 +399,6 @@ pthread_t	stid;
 	 */
 	char a;
 	scanf("%c\n", &a);
-
 
 	return 0;
 }

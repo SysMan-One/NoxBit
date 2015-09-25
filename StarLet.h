@@ -355,7 +355,7 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
 }
 
-/* Return value bound to left or right border	*/
+/* Return result of checking value betwen two border: min and max	*/
 #define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, __min__, __max__)
 
 
