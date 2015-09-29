@@ -32,7 +32,8 @@
 *	16-SEP-2015	RRL	Added processing of command line options;
 *				added checking of torrent data file status and purging torrents with missing files.
 *	24-SEP-2015	RRL	Replaced select() with poll(), some code cleanuping from unused stuff.
-*	29-SEP-2015	RRL	Changed scanner () to get new file information from inotify's event.
+*	29-SEP-2015	RRL	Changed scanner () to get new file information from inotify's event;
+*				moved old torrents deletion from scanner() to purger().
 *
 *--
 */
@@ -145,7 +146,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 */
 	if ( 0 > (pfd.fd = inotify_init()) )
 		status = $LOG(STS$K_FATAL, "inotify_init() -> %d", errno);
-	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE | IN_DELETE)) )
+	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE)) )
 		status = $LOG(STS$K_FATAL, "inotify_add_watch() -> %d", errno);
 	else if ( 0 > fcntl(pfd.fd, F_SETFL, O_NONBLOCK) )
 		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
@@ -235,7 +236,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				if ( !strstr(event->name, ".torrent") )
 					continue;
 
-				$TRACE("Created/Deleted file in '%s' : '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
+				$TRACE("New file in '%s' is  '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
@@ -270,46 +271,76 @@ struct pollfd pfd = {0, POLLIN, 0};
 				}
 			}
 
+		status = STS$K_SUCCESS;
+		}
 
-		/*
-		 * Check for expired and non-existent torrents
-		 */
+	/*
+	 * Something went wrong ... set global exit_flag !!!
+	 */
+	exit_flag = status;
+	pthread_exit(&status);
+
+}
+
+
+/*
+ * Description: check torrent status, unload torrents with deleted files.
+ *
+ * Implicit input:
+ *	runparams:	a configuration vector
+ *
+ * Implicit output:
+ *	s:		removed torrent's object from the session object
+ *
+ * Return:
+ *	NONE
+ */
+void	*	purger	(void *)
+{
+int	status;
+error_code ec;
+std::vector<torrent_handle> ths;
+struct stat sb;
+char	fspec[NAME_MAX];
+
+	/*
+	 * Check for expired and non-existent torrents
+	 */
+	for ( ths = s.get_torrents(); !exit_flag; ths = s.get_torrents() )
 		{
-		std::vector<torrent_handle> ths = s.get_torrents();
-		struct stat sb;
-		char	fspec[NAME_MAX];
-
-		$TRACE("---------------------------------------------------", 1);
-
 		for (std::vector<torrent_handle>::iterator i = ths.begin(); i != ths.end(); ++i)
 			{
 			torrent_status st = i->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
 			sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
+/*
 			$TRACE("Stats for %s:%s", st.name.c_str (), st.is_seeding ? "Seeding" : "NOSeeding");
+
 			$TRACE("\ttotal_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
 				"num_peers = %u, num_uploads = %u, num_connections = %u",
 				st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
 				st.num_peers, st.num_uploads, st.num_connections);
-
+*/
 			/*
 			 * Query 'stat block' for the data file othe torrent
 			 */
 			if ( stat(fspec, &sb) )
 				{
-				$TRACE("stat('%s') -> %d", fspec, errno);
+//				$TRACE("stat('%s') -> %d", fspec, errno);
 
 				/*
 				 * In case of any error - remove this torrent, assume that it has been deleted,
 				 * we request to delete torrent's files also
 				 */
 				s.remove_torrent(*i);
-				$TRACE("Removed '%s'", fspec);
+				$LOG(STS$K_INFO, "Removed '%s'", fspec);
 				}
 			}
-		}
 
-		status = STS$K_SUCCESS;
+		/*
+		 * Sleep for chunk delta time
+		 */
+		for (status = runparams.rescan + 3; status = ::sleep(status); );
 		}
 
 	/*
@@ -320,6 +351,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	pthread_exit(&status);
 
 }
+
 
 /*
  *
@@ -411,7 +443,8 @@ char	*argp, *valp;
 int main(int argc, char* argv[])
 {
 int	status;
-pthread_t	stid;
+pthread_t	stid, ptid;
+
 
 //	if (argc != 2)
 //		return	$LOG(STS$K_INFO, "Usage: %s <options-list>\n" \
@@ -438,6 +471,9 @@ pthread_t	stid;
 	 */
 	 if ( status = pthread_create(&stid, 0, scanner, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+
+	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
+		 return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	/*
 	 * Wait for the user to end

@@ -27,17 +27,16 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__						/* Enable $TRACE facility macro				*/
-#define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-agent"					/* Enable empty FAC prefix				*/
-#include	"/media/sf_Works/Demos/Streaming-System/StarLet.h"	/* Trace and logging utils				*/
-#include	"/media/sf_Works/Demos/Streaming-System/STM-defines.h"
+#define		__TRACE__		/* Enable $TRACE facility macro				*/
+#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"%STMAGNT"	/* Enable empty FAC prefix				*/
+#include	"StarLet.h"		/* Trace and logging utils				*/
+#include	"STM-defines.h"
 
 /*
  * Header of answer which will be sent to client
  */
-static const char ans[] = {
-				"HTTP/1.1 200 OK\r\n"
+static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 				"Version: HTTP/1.1\r\n"
 				"Content-Type: application/octet-stream\r\n"
 				"\r\n"
@@ -46,7 +45,7 @@ static const char ans[] = {
 PROC_INFO agent;		/* process information                          */
 
 STM_BUFFER stm;			/* stream buffer for synchronize threads data	*/
-int exit_flag;			/* flag for wprking/stoping scanning thread     */
+int exit_flag;			/* Global 'stop working' flag			*/
 
 SOCK_LIST *head, *tail;		/* list of socket descriptors                   */
 
@@ -65,7 +64,7 @@ SOCK_LIST *new_item;
 	/*
 	 * Create and initialize new item with specific socket descriptor
 	 */
-	if ( (new_item = (SOCK_LIST*)malloc(sizeof(SOCK_LIST))) == NULL )
+	if ( !(new_item = (SOCK_LIST*)malloc(sizeof(SOCK_LIST))) )
 		return $LOG(STS$K_ERROR, "%d (%08x) : Cannot alocate memory for new socket descriptor %d", agent.pid, agent.pid, client_sock);
 
 	new_item->client_sock = client_sock;
@@ -260,15 +259,9 @@ char content_id[STMS_K_MAXCIDLEN];
  */
 int recv_sock_descriptor(int ipc_sock, char *content_id, int *client_sock)
 {
-struct iovec vector;	/* file name from the child */
-struct msghdr msg;	/* full message */
-struct cmsghdr cmsg;	/* control message with the fd */
-
-	/*
-	 * Set up the iovec for the content_id
-	 */
-	vector.iov_base = content_id;
-	vector.iov_len = STMS_K_MAXCIDLEN;
+struct iovec vector = { .iov_base = content_id, iov_len = STMS_K_MAXCIDLEN};
+struct msghdr msg;
+struct cmsghdr cmsg;
 
 	/*
 	 * The message we're expecting to receive
@@ -288,13 +281,16 @@ struct cmsghdr cmsg;	/* control message with the fd */
 	/*
 	 * Get message from STM-Hypervisor
 	 */
-	if ( !recvmsg(ipc_sock, &msg, 0) )
+	if ( 0 > recvmsg(ipc_sock, &msg, 0) )
 		return $LOG(STS$K_ERROR, "%d (%08x) : Error while receiving socket descriptor via IPC socket : %s", agent.pid, agent.pid, strerror(errno));
+	else if ( cmsg.cmsg_len != sizeof(*client_sock))
+		return $LOG(STS$K_ERROR, "%d (%08x) : Socket descriptor is too short %u (expected %u) bytes : %s", agent.pid, agent.pid,
+				cmsg.cmsg_len, sizeof(*client_sock) );
 
 	/*
 	 * Grab the file descriptor from the control structure
 	 */
-	memcpy(client_sock, CMSG_DATA(&cmsg), sizeof(*client_sock));
+	*client_sock = * ((int *) &cmsg.__cmsg_data);
 
 	return $LOG(STS$K_SUCCESS, "%d (%08x) : New socket descriptor was received with content_id \"%s\"", agent.pid, agent.pid, content_id);
 }
@@ -364,7 +360,7 @@ struct	inotify_event *event = (struct inotify_event *) &n_buf;
 	 * Read files in directory and copy to stream buffer
 	 */
 	for ( dent = readdir(dir); (dent != NULL) & !exit_flag ; dent = readdir(dir) )
-	{		
+	{
 		if ( !strstr(&dent->d_name[0], ".dat") )
 			continue;
 
@@ -397,7 +393,7 @@ struct	inotify_event *event = (struct inotify_event *) &n_buf;
 	 * Now we start reading files by using inotify
 	 */
 	while ( !exit_flag )
-	{		
+	{
 		/*
 		 * Get one file
 		 */
