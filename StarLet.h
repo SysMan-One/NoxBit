@@ -20,6 +20,7 @@
 **	 7-SEP-2015	RRL	Some cosmetic changes in the $ASC macros.
 **	10-SEP-2015	RRL	Added facility prefix into the message is produce by %LOG() stuff.
 **	11-SEP-2015	RRL	Turn off annoyng diagnostic by using GCC's pragma.
+**	28-SEP-2015	RRL	Added $MOVQTAIL, $MOVQHEAD macros and corresponding routines.
 **
 **
 */
@@ -81,6 +82,34 @@ typedef	struct	__queue	{
 } QUEUE;
 
 #pragma	pack	(pop)
+
+
+
+
+/* Logging facility	*/
+#ifndef	__FAC__
+	#define	__FAC__	"%UNDEF"
+#endif
+
+#define STS$K_WARN	0
+#define STS$K_SUCCESS	1
+#define STS$K_ERROR	2
+#define STS$K_INFO	3
+#define STS$K_FATAL	4
+#define STS$K_UNDEF	5
+
+unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
+unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *func, unsigned line, ...);
+
+
+
+#ifdef	_DEBUG
+	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , __VA_ARGS__)
+#else
+	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, __VA_ARGS__)
+#endif
+
+
 
 /*
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
@@ -277,7 +306,6 @@ ENTRY *	_entleft, * _entright = NULL;
 }
 
 
-
 /*
  * Description: Remove an entry from the head of the queue
  *
@@ -333,11 +361,195 @@ ENTRY *	_entleft = NULL, * _entright;
 }
 
 
+/*
+ * Description: Move an existen entry a top of queue.
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *	ent:	A pointer to ENTRY to be moved at head of queue
+ *
+ * Output:
+ *	NONE
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$movqhead (void * que, void **ent)
+{
+int	i;
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent )
+		return	SS$_ACCVIO;
+
+	if ( !(_que->count) )
+		return LIB$_QUEWASEMP;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	/*
+	 * Lookup in the queue an entry with a given address
+	 */
+	for (i = 0, entp = _que->head; i < _que->count; i++, entp = entp->right)
+		{
+		if ( entp == (ENTRY *) ent )
+			break;
+		}
+
+	/*
+	 * Is the entry already at top ?
+	 */
+	if ( !i )
+		{
+		/* Release the spinlock, return WARNING condition status */
+		__starlet$unlockspin(&_que->lock);
+
+		return	STS$K_SUCCESS;
+		}
+
+	/*
+	 * Is the entry with a given address live in the queue?
+	 */
+	if ( !entp )
+		{
+		/* Release the spinlock, return WARNING condition status */
+		__starlet$unlockspin(&_que->lock);
+
+		return	STS$K_ERROR;
+		}
+
+	/*
+	 * Exclude has been found entry from the chain
+	 */
+	if ( _entleft = entp->left )
+		_entleft->right = _entright;
+
+	if ( _entright= entp->right )
+		_entright->left = _entleft;
+
+	/*
+	 * Put has beend found entry at haed of tail
+	 */
+	entp->right = _que->head;
+	entp->left = NULL;
+	_que->head = entp;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+	return	SS$_NORMAL;
+}
+
+
+
+/*
+ * Description: Move an existen entry to end of queue.
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *	ent:	A pointer to ENTRY to be moved at head of queue
+ *
+ * Output:
+ *	NONE
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$movqtail (void * que, void **ent)
+{
+int	i;
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent )
+		return	SS$_ACCVIO;
+
+	if ( !(_que->count) )
+		return LIB$_QUEWASEMP;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	/*
+	 * Lookup in the queue an entry with a given address
+	 */
+	for (i = 0, entp = _que->head; i < _que->count; i++, entp = entp->right)
+		{
+		if ( entp == (ENTRY *) ent )
+			break;
+		}
+
+	/*
+	 * Is the entry already at top ?
+	 */
+	if ( i == _que->count )
+		{
+		/* Release the spinlock, return WARNING condition status */
+		__starlet$unlockspin(&_que->lock);
+
+		return	STS$K_SUCCESS;
+		}
+
+	/*
+	 * Is the entry with a given address live in the queue?
+	 */
+	if ( !entp )
+		{
+		/* Release the spinlock, return WARNING condition status */
+		__starlet$unlockspin(&_que->lock);
+
+		return	STS$K_ERROR;
+		}
+
+	/*
+	 * Exclude has been found entry from the chain
+	 */
+	if ( _entleft = entp->left )
+		_entleft->right = _entright;
+
+	if ( _entright= entp->right )
+		_entright->left = _entleft;
+
+	/*
+	 * Put has beend found entry at tail of queue
+	 */
+	entp->left = _que->tail;
+	entp->right = NULL;
+	_que->tail = entp;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+	return	SS$_NORMAL;
+}
+
+
 #define	$INSQHEAD(que, ent, count)	__starlet$insqhead (que, ent, count)
 #define	$INSQTAIL(que, ent, count)	__starlet$insqtail (que, ent, count)
 
 #define	$REMQHEAD(que, ent, count)	__starlet$remqhead (que, ent, count)
 #define	$REMQTAIL(que, ent, count)	__starlet$remqtail (que, ent, count)
+
+#define	$MOVQHEAD(que, ent)		__starlet$movqhead (que, ent)
+#define	$MOVQTAIL(que, ent)		__starlet$movqtail (que, ent)
 
 
 /* Return minimal value from two given integers		*/
@@ -383,28 +595,6 @@ void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
 	#define $TRACE(fmt, ...)	;
 #endif
 
-/* Logging facility	*/
-#ifndef	__FAC__
-	#define	__FAC__	"%UNDEF"
-#endif
-
-#define STS$K_WARN	0
-#define STS$K_SUCCESS	1
-#define STS$K_ERROR	2
-#define STS$K_INFO	3
-#define STS$K_FATAL	4
-#define STS$K_UNDEF	5
-
-unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
-unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *func, unsigned line, ...);
-
-
-
-#ifdef	_DEBUG
-	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , __VA_ARGS__)
-#else
-	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, __VA_ARGS__)
-#endif
 
 /* Counted (length-byte-prefixed) ASCII string, see VMS's ASCIC */
 typedef	struct _asc

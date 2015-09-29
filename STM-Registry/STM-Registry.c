@@ -5,9 +5,9 @@
 *
 *  Abstract: Streaming-System project
 *
-*  Description: This module contains an RPC's services implemenations of STM's componets.
+*  Description: This module contains an RPC's services implemenations of STM's components.
 *		STM-Registry component is a request processor to retrieve a Torrent Information
-*		from local DB/storage and return
+*		from local DB/storage and return <Torrent Info> to request originator.
 *
 *
 *  Author: Ruslan R. Laishev
@@ -25,6 +25,7 @@
 *	23-SEP-2015	RRL	Some code clearing, improved error processing.
 *--
 */
+
 #include	<stdlib.h>
 #include	<stdio.h>
 #include	<rpc/rpc.h>
@@ -77,6 +78,243 @@ struct opts	{
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
+/*
+ * Torrent info entries cache stuff.
+ * Cache entry: key - <content Id> , value = a pointer to <torrent>
+ */
+#define	STMS$K_TICACHESZ	1024
+typedef struct _cent	{
+		ENTRY	links;
+		char	cidlen,
+			cid[STMS_K_MAXCIDLEN];
+		TI	ti;
+} CENT;
+CENT	ticache [STMS$K_TICACHESZ];	/* An area to keep TI cache's entries	*/
+QUEUE	ticacheque = {0, 0};			/* A list to help implement LRU		*/
+unsigned	ticachecnt = 0;
+
+
+/*
+ *  Description: performs CID comparing , is supposed to be used in the qsort();
+ *
+ */
+int	qcidcmp	(
+	CENT	*	a,
+	CENT	*	b
+		)
+{
+int	status;
+
+	if ( status = a->cidlen - b->cidlen )
+		return	status;
+
+	return	strncasecmp (a->cid, b->cid, a->cidlen);
+}
+
+
+
+/*
+ *  Description: performs CID comparing , is supposed to be used in the bsearch();
+ *
+ */
+int	bcidcmp	(
+	CID	*	a,
+	CENT	*	b
+		)
+{
+int	status;
+
+	if ( status = a->CID_len - b->cidlen )
+		return	status;
+
+	return	strncasecmp (a->CID_val, b->cid, a->CID_len);
+}
+
+
+/*
+ * Description: add to cache a new entry, sort items in the 'ticache' to be ready using bsearch().
+ *	if no enough space for a new entry - purge cache by deleting oldest entry;
+ *
+ * Input:
+ *	cid:	<content ID> structure
+ *	ti:	<torrent info> block itself
+ *
+ * Output:
+ *	NONE
+ *
+ * Return:
+ *	condition status
+ */
+int	cache_add_ti	(
+		CID  *		cid,
+		TI *		ti
+			)
+{
+int	status, dummy;
+CENT *	centp;
+
+	/*
+	 * Some sanity checks ...
+	 */
+	if ( !cid || !cid->CID_len || !cid->CID_val || !ti || !ti->TI_len || !ti->TI_len)
+		return	STS$K_ERROR;
+
+	if ( (cid->CID_len > STMS_K_MAXCIDLEN) || (ti->TI_len > STMS_K_MAXTILEN) )
+		return	STS$K_ERROR;
+
+	/*
+	 * Is there is existen entry for the CID ?
+	 */
+	if ( centp = (CENT *) bsearch (&cid, ticache, ticachecnt, sizeof(CENT), bcidcmp) )
+		{
+		free(centp->ti.TI_val);
+
+		if ( !(centp->ti.TI_val = malloc (centp->ti.TI_len = ti->TI_len)))
+			return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
+
+		memcpy(centp->ti.TI_val, ti->TI_val, ti->TI_len);
+
+		$MOVQHEAD(&ticacheque, centp);
+
+		$TRACE("Update CID[0:%u] = '%.*s'", cid->CID_len, cid->CID_len, cid->CID_val);
+
+		return	STS$K_SUCCESS;
+		}
+
+	/*
+	 * Is there a free entry in the cache area?
+	 */
+	if ( ticachecnt < STMS$K_TICACHESZ )
+		{
+		centp = &ticache[ticachecnt];
+
+		/*
+		 * Add new cache entry at end of cache area
+		 */
+		if ( !(centp->ti.TI_val = malloc (centp->ti.TI_len = ti->TI_len)))
+			return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
+
+		memcpy(centp->ti.TI_val, ti->TI_val, ti->TI_len);
+		memcpy(centp->cid, cid->CID_val, centp->cidlen = (unsigned char) cid->CID_len);
+
+		/*
+		 * Add new entry into the LRU list at top!
+		 */
+		if ( !(1 & (status = $INSQHEAD(&ticacheque, centp, &dummy))) )
+			{
+			free(centp->ti.TI_val);
+			return	$LOG(STS$K_ERROR, "Insert entry in LRU, status = %08x", status);
+			}
+
+		$TRACE("Added CID[0:%u] = '%.*s' at %u/%u", centp->cidlen, centp->cidlen, centp->cid, ticachecnt, STMS$K_TICACHESZ);
+
+		/*
+		 * Sort entries in the cache for using bsearch(), The
+		 */
+		qsort(ticache, ticachecnt, sizeof(CENT), qcidcmp);
+
+		/*
+		 * Increment TI Cache's entries count
+		 */
+		ticachecnt++;
+		return	STS$K_SUCCESS;
+		}
+
+	/*
+	 * So there is not a free entry in the cache area,
+	 * we need to remove a least recently used CID entry
+	 */
+	if ( !(1 & (status = $REMQTAIL(&ticacheque, &centp, &dummy))) )
+		return	$LOG(STS$K_ERROR, "Remove entry from LRU, status = %08x", status);
+
+	$TRACE("Removed CID[0:%u] = '%.*s'", centp->cidlen, centp->cidlen, centp->cid);
+
+	/*
+	 *
+	 */
+	free(centp->ti.TI_val);
+
+	if ( !(centp->ti.TI_val = malloc (centp->ti.TI_len = ti->TI_len)))
+		return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
+
+	memcpy(centp->ti.TI_val, ti->TI_val, ti->TI_len);
+	memcpy(centp->cid, cid, centp->cidlen = (unsigned char ) cid->CID_len);
+
+	$TRACE("Added CID[0:%u] = '%.*s'", centp->cidlen, centp->cidlen, centp->cid);
+
+	/*
+	 * Put new entry into the LRU list as freshest entry!
+	 */
+	if ( !(1 & (status =  $INSQHEAD(&ticacheque, centp, &dummy))) )
+		{
+		free(centp->ti.TI_val);
+		return	$LOG(STS$K_ERROR, "Insert entry in LRU, status = %08x", status);
+		}
+
+	/*
+	 * Sort entries in the cache for using bsearch(), The
+	 */
+	qsort(ticache, ticachecnt, sizeof(CENT), qcidcmp);
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
+ * Description: look up and retreive TI for given CID from cache.
+ *
+ * Input:
+ *	cidlen:	a length of the <content Id> string
+ *	cid:	<content Id> string itself
+ *
+ * Output:
+ *
+ *	tilen:	a length of the <torrent info> data block
+ *	ti:	a returned block with <torrent info>
+ *
+ * Return:
+ *	condition status
+ */
+int	cache_get_ti	(
+		CID  *		cid,
+		TI *		ti
+			)
+{
+int	status, dummy;
+CENT *	centp;
+
+	/*
+	* Some sanity checks ...
+	*/
+	if ( !cid || !cid->CID_len || !cid->CID_val || !ti || !ti->TI_len || !ti->TI_len)
+		return	STS$K_ERROR;
+
+	if ( (cid->CID_len > STMS_K_MAXCIDLEN) || (ti->TI_len > STMS_K_MAXTILEN) )
+		return	STS$K_ERROR;
+
+	/*
+	 * Lookup up a TI's row in the cache with a given CID
+	 */
+	if ( !(centp = (CENT *) bsearch (&cid, ticache, ticachecnt, sizeof(CENT), bcidcmp)) )
+		return	STS$K_ERROR;
+
+	/*
+	 * Found this one, allocate a memory, duplicate TI content, move this cache row at top
+	 * of LRU list.
+	 */
+	if ( !(ti->TI_val = malloc (ti->TI_len = centp->ti.TI_len)))
+		return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
+
+	memcpy(ti->TI_val, centp->ti.TI_val, ti->TI_len);
+
+	$MOVQHEAD(&ticacheque, centp);
+
+	$TRACE("Moved at top CID[0:%u] = '%.*s'", centp->cidlen, centp->cidlen, centp->cid);
+
+	return	STS$K_SUCCESS;
+}
+
 
 /*
  *
@@ -85,6 +323,8 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
  *  Input:
  *	argc:	an argument count
  *	argv:	an array of command line options
+ *	optstbl:	an options - value table
+ *	optslen:	a number of options in the table
  *
  *  Output:
  *	fills the 'runparams' vector by option
@@ -95,7 +335,9 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
  */
 int	getparams	(
 		int	argc,
-		char *	argv[]
+		char *	argv[],
+	struct opts *	optstbl,
+	unsigned	optslen
 			)
 {
 int	i, j, argslen, status;
@@ -186,7 +428,7 @@ int	stms_get_ti_1_svc	(
 	struct svc_req *	svcrq
 				)
 {
-int	status, finp, cidlen;
+int	status, finp;
 DIR	*dir;
 struct dirent *dent;
 char tfspec[NAME_MAX], tfspec2[NAME_MAX];
@@ -194,8 +436,6 @@ struct stat sb, sb2 = {.st_mtime = 0};
 
 	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
 
-	if ( !(cidlen = $MIN(strnlen(req->cid.CID_val, req->cid.CID_len), STMS_K_MAXCIDLEN)) )
-		return	ans->status = STS$K_ERROR;
 
 	/*
 	 *  Prepare for reading spool's directory
@@ -211,7 +451,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 		/*
 		 * Pattern for selection <CID>*.torrent
 		 */
-		if ( status = strncasecmp (dent->d_name, req->cid.CID_val, cidlen) )
+		if ( status = strncasecmp (dent->d_name, req->cid.CID_val, req->cid.CID_len) )
 			continue;
 
 		if ( !strstr(dent->d_name, ".torrent") )
@@ -250,7 +490,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 	 * Is the any torrent file has been found ?
 	 */
 	if ( !sb2.st_mtime )
-		return	ans->status = STS$K_ERROR;
+		return	ans->status = STS$K_WARN;
 
 	$TRACE("%s, sb2.st_mtime = %d", tfspec2, sb2.st_mtime);
 
@@ -322,7 +562,7 @@ int  (*fun)(char *, void *, struct svc_req *);
 
 	if ( rqstp->rq_proc > stmreg_prog_1_nproc )
 		{
-		$LOG(STS$K_ERROR, "Not-implemented procedure #%d, request is ignored", transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port,
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Not-implemented procedure #%d, request is ignored", transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port,
 				rqstp->rq_proc, rqstp->rq_proc);
 		svcerr_noproc (transp);
 		return;
@@ -344,7 +584,7 @@ int  (*fun)(char *, void *, struct svc_req *);
 	if ( !svc_getargs (transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_arg , (caddr_t) argp))
 		{
 		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Error return svc_getargs().",
-			transp->xp_raddr.sin_addr.s_addr, transp->xp_raddr.sin_port, rqstp->rq_proc);
+			transp->xp_raddr.sin_addr.s_addr,ntohs( transp->xp_raddr.sin_port), rqstp->rq_proc);
 		svcerr_decode (transp);
 		return;
 		}
@@ -365,18 +605,21 @@ int  (*fun)(char *, void *, struct svc_req *);
 	fun = (int (*) (char *, void *,  struct svc_req *)) stmreg_prog_1_table[rqstp->rq_proc].proc;
 	status = (int) (*fun)((char *) argp, (void *)resp, rqstp);
 
-	if ( (1 & status) && !svc_sendreply(transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_res, resp) )
+	if ( !svc_sendreply(transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_res, resp) )
 		{
 		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_sendreply().",
 			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
 		svcerr_systemerr (transp);
 		}
+
 	/*
 	 * Release has been allocated resources
 	 */
 	if ( !svc_freeargs (transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_arg, (caddr_t) argp) )
 		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_freeargs().",
 			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
+
+	xdr_free (stmreg_prog_1_table[rqstp->rq_proc].xdr_res, (caddr_t) resp);
 
 	free(argp);
 	free(resp);
@@ -393,7 +636,7 @@ SVCXPRT *transp;
 	/*
 	 * Process command line arguments
 	*/
-	if ( ! (1 & (status = getparams(argc, argv))) )
+	if ( ! (1 & (status = getparams(argc, argv, optstbl, optslen))) )
 		return	status;
 
 	/*
