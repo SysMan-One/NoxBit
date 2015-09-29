@@ -51,6 +51,10 @@
 *				added some more diagnostic outout;
 *	17-SEP-2015	RRL	Removed unused 'pref' command line option.
 *	18-SEP-2015	RRL	Added 'bitrate', 'filedt', 'chunkdt' dictionary values into the torrent info structure.
+*	21-SEP-2015	RRL	Correct filename part from %04x to %08x according of the 32 unsigned.
+*	23-SEP-2015	RRL	Correct file duration computation from size bazed to time interval based.
+*	24-SEP-2015	RRL	Changed stream file name generation to using a current time clock.
+*	25-SEP-2015	RRL	Replaced select() with poll() to simplify code logic.
 *
 *
 *--
@@ -75,10 +79,10 @@
 	#include	<fcntl.h>
 	#include	<dirent.h>
 	#include	<unistd.h>
-	#include	<sys/select.h>
-	#include	<iconv.h>
 	#include	<openssl/sha.h>
 	#include	<sys/stat.h>
+	#include	<time.h>
+	#include	<poll.h>
 #endif
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
@@ -124,7 +128,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
-		{$ASCINI("/tmp")},
+		{$ASCINI("/tmp/")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
@@ -500,7 +504,6 @@ int	open_http_stream(
 			)
 {
 int	status, i;
-fd_set	infdset;
 struct hostent * hp = NULL;
 struct sockaddr_in host;
 char	buf[1024], getfmt [] = {"GET /%s HTTP/1.1\r\n"\
@@ -508,11 +511,12 @@ char	buf[1024], getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 			"Range: bytes=0-\r\n"\
 			"Connection: close\r\n"\
 			"User-Agent: STM-Receiver X-01\r\n\r\n"};
+struct pollfd pfd = {0, POLLIN, 0};
 
 	/*
 	 * Create handle of socket
 	 */
-	if ( 0 > (*sock = socket(AF_INET, SOCK_STREAM, 0)) )
+	if ( 0 > (pfd.fd = *sock = socket(AF_INET, SOCK_STREAM, 0)) )
 		return	$LOG(STS$K_ERROR, "socket() -> %d", errno);
 
 	/*
@@ -589,19 +593,18 @@ char	buf[1024], getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 	 */
 	for (i = 0; !exit_flag; )
 		{
-
 		/*
 		 * Wait for incoming data ...
 		 */
-		FD_ZERO(&infdset);
-		FD_SET(*sock, &infdset);
-
-		struct timeval ltmo = tmo;
-
-		if( 0 >  (status = select(*sock + 1, &infdset, NULL, NULL, &ltmo)) )
-			return	$LOG(STS$K_ERROR, "select() -> %d", errno);
-		else if( !FD_ISSET(*sock, &infdset) )
+		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
+			return	$LOG(STS$K_ERROR, "pollt() -> %d", errno);
+		else if ( !pfd.revents )
 			continue;
+		else if( !(pfd.revents & POLLIN) )
+			{
+			$LOG(STS$K_ERROR, "pool() return  %08x", pfd.revents);
+			continue;
+			}
 
 		/*
 		 * Get a next byte from the network buffer
@@ -711,7 +714,8 @@ int	stream2file	(
 			)
 {
 static	int fout = 0;
-static unsigned	fnum = 0, filelen = 0, chunklen = 0;
+static unsigned filelen = 0, chunklen = 0;
+static	struct timeval stime = {0,0}, etime = {0,0};
 unsigned restbytes = 0;
 static	SHA_CTX sha1;
 char	sfspec[256];
@@ -722,17 +726,19 @@ char	sfspec[256];
 		/*
 		 * Construct file name, open file, reset byte writtent counter
 		 */
-		fnum++;			/* Switch to next file index			*/
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s%.*s-%04x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
-		sprintf(tfspec, "%.*s%.*s-%04x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), fnum);
+					/* Start time of mediastream capturing		*/
+		clock_gettime(CLOCK_MONOTONIC_COARSE, &stime);
+
+		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
+		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		sprintf(sfname, "%.*s-%04x.dat", $ASC(&runparams.cid), fnum);
+		sprintf(sfname, "%.*s-%08x.dat", $ASC(&runparams.cid), stime.tv_sec);
 
 		hashidx = 0;
 
@@ -770,8 +776,6 @@ char	sfspec[256];
 		if ( !SHA1_Final (hash[hashidx], &sha1) )
 			return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
 
-//		$DUMPHEX(hash[hashidx], SHA1HashSize);
-
 		/*
 		 * Switch to a next piece
 		 */
@@ -780,7 +784,6 @@ char	sfspec[256];
 			return	$LOG(STS$K_FATAL, "Too many chunks '%s', %u (is allowed %u)", sfname, hashidx, STMS$K_MAXCHUNKS);
 
 		chunklen = restbytes;
-//		$TRACE("fname.hashidx = %u", hashidx);
 
 		/*
 		 * Reset hash's context and add a rest of source into the hash
@@ -810,8 +813,14 @@ char	sfspec[256];
 	/*
 	 * Do we need to switch output file?
 	 */
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &etime);
+	if ( (etime.tv_sec - stime.tv_sec) < runparams.filedt )
+		return	STS$K_SUCCESS;
+
+	/*
 	if ( filelen < runparams.filesz )
 		return	STS$K_SUCCESS;
+	*/
 
 	/*
 	 *
@@ -841,40 +850,41 @@ char	sfspec[256];
  */
 void *	receiver	(void)
 {
-int	status, sock = 0;
+int	status;
 char	buf[4096];
-fd_set	infdset;
+struct pollfd pfd = {0, POLLIN, 0};
 
-	if ( !(1 & (status = open_http_stream(&sock))) )
+	/*
+	 * Initate an HTTP session with source of the multimedia stream
+	 */
+	if ( !(1 & (status = open_http_stream(&pfd.fd))) )
 		{
 		$LOG(status, "open_http_stream() -> %d", status);
 		pthread_exit(&status);
 		}
 
 	/*
-	 * So, at the point we must be ready to reading a multimedia data stream from the socket
-	 * main loop ...
+	 * So, at the point we must be ready to reading a multimedia data stream from the socket ...
 	 */
 	while ( !exit_flag )
 		{
 		/*
 		 * Wait for incoming data ...
 		 */
-		FD_ZERO(&infdset);
-		FD_SET(sock, &infdset);
-
-		if( 0 >  (status = select(sock + 1, &infdset, NULL, NULL, &tmo)) )
-			{
-			$LOG(STS$K_ERROR, "select() -> %d", errno);
-			break;
-			}
-		else if( !FD_ISSET(sock, &infdset) )
+		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
+			return	$LOG(STS$K_ERROR, "poll() -> %d", errno);
+		else if ( !pfd.revents )
 			continue;
+		else if( !(pfd.revents & POLLIN) )
+			{
+			$LOG(STS$K_ERROR, "pool() -> revents = %08x", pfd.revents);
+			continue;
+			}
 
 		/*
 		 * Get a next portion of the media stream from the socket network buffer
 		 */
-		if ( 0 > (status = recv(sock, buf, sizeof(buf), 0)) )
+		if ( 0 > (status = recv(pfd.fd, buf, sizeof(buf), 0)) )
 			{
 			$LOG(STS$K_ERROR, "recv() -> %d", errno);
 			break;
@@ -889,6 +899,9 @@ fd_set	infdset;
 			break;
 			}
 		}
+
+	if ( close(pfd.fd) )
+		$LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
 
 	/*
 	 * Something went wrong ... set global exit_flag !!!
@@ -922,17 +935,10 @@ char	buf[16384];
 }
 #endif
 
-
-
 int	main	(int argc, char *argv[])
 {
 int	status, *pstatus;
 pthread_t rtid, ptid;
-
-
-//	vrfhash ();
-
-//	return	0;
 
 	/*
 	 * Is there a minimum arguments?
@@ -952,6 +958,9 @@ pthread_t rtid, ptid;
 	if ( ! (1 & (status = chkparams())) )
 		return	status;
 
+	/*
+	 * Print out run params to the sys$output
+	 */
 	outparams ();
 
 	/*
@@ -961,7 +970,7 @@ pthread_t rtid, ptid;
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	/*
-	 * Start
+	 * Start old files deletion thread
 	 */
 	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);

@@ -6,13 +6,15 @@
 *  Abstract: Streaming-System project
 *
 *  Description: XDR of the request-answer pairs is supposed to be used as an interface between 'STM-Client' and
-*		STM-Registry components of the Streamin-System infrastructure.
+*		STM-Registry components of the Streaming-System infrastructure.
 *
-*  Usage:  RPCGEN STM-Reqs.X
+*  Usage:	RPCGEN -M STM_Reqs.X
+*		or
+*		RPCGEN -aM STM_Reqs.X
 *
 *  Author: Ruslan R. Laishev
 *
-*  Environment: M$ Windoze and other *ix-ish ...
+*  Environment: OpenVMS, M$ Windoze and other *ix-ish ...
 *
 *  Creation date: 18-SEP-2015
 *
@@ -26,29 +28,29 @@ const	STMS_K_MAXCIDLEN = 64;
 const	STMS_K_MAXTILEN	= 0xffff;
 const	STMS_K_AUTH = 64;
 
-typedef	opaque CID<STMS_K_MAXCIDLEN>;
-typedef opaque TI<STMS_K_MAXTILEN>;
+typedef	opaque CID<STMS_K_MAXCIDLEN>;	/* Content Id	*/
+typedef opaque TI<STMS_K_MAXTILEN>;	/* Torrent Info	*/
 
 
 /*
-** Request : get_torrent_info <cid>  [/after=<time>]
+** Request : get_torrent_info <cid>  [/since=<time>]
 */
 struct	req_get_ti
 {
-	CID	cid;	/* CID			*/
-	unsigned int	after;	/* <after time>		*/
+	CID	cid;		/* CID			*/
+	unsigned int	since;	/* <since time>		*/
 };
 
 struct	ans_get_ti
 {
 	unsigned int	status;	/* A  request processing condition code		*/
-	TI	ti;	/* Torrent Info structure 'as is'		*/
+	TI	ti;		/* Torrent Info structure 'as is'		*/
 };
 
 
 
 /*
-** Request : authenticate
+** Request : authenticate <user> <password>
 */
 struct	req_auth
 {
@@ -61,28 +63,6 @@ struct	ans_auth
 	unsigned int	status;	/* A  request processing condition code		*/
 	opaque	token<STMS_K_AUTH>;
 };
-
-
-
-
-
-/*
-** Request : upload statistic
-*/
-struct	req_uplstats
-{
-
-	string	user<STMS_K_AUTH>;
-	string	pwd<STMS_K_AUTH>;
-};
-
-struct	ans_upl
-{
-	unsigned int	status;	/* A  request processing condition code		*/
-	opaque	token<STMS_K_AUTH>;
-};
-
-
 
 /*
 ** Services definition
