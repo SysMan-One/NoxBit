@@ -1,23 +1,23 @@
 /*
-** ++
-**
-**	ENVIRONMENT: Linux
-**
-**	ABSTRACT: Main hypervisor module, which accept TCP-connections on specific port and
-**			launch components:
-**				STM-Downloader  - download TV stream using bittorrent protocol
-**				STM-Agent       - send TV stream to any terminals in LAN
-**
-**	AUTHOR: Artem R. Laishev
-**
-**	CREATION DATE: 31-AUG-2015
-**
-**	MODIFICATION HISTORY:
-**
-**		NONE
-**
-** --
-**/
+ * ++
+ *
+ * ENVIRONMENT: Linux
+ *
+ * ABSTRACT: Main hypervisor module, which accept TCP-connections on specific port and
+ *		launch components:
+ *			STM-Downloader  - download TV stream using bittorrent protocol
+ *			STM-Agent       - send TV stream to any terminals in LAN
+ *
+ * AUTHOR: Artem R. Laishev
+ *
+ * CREATION DATE: 31-AUG-2015
+ *
+ * MODIFICATION HISTORY:
+ *
+ *	NONE
+ *
+ * --
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -30,25 +30,25 @@
 #include <list>
 
 /*
-** Defines and icnludes for enable extend trace and logging
-*/
-#define		__TRACE__			/* Enable $TRACE facility macro				*/
-#define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Hypervisor"	/* Enable empty FAC prefix				*/
-#include	"../../StarLet.h"		/* Trace and logging utils				*/
-#include "../../STM-defines.h"
+ * Defines and icnludes for enable extend trace and logging
+ */
+#define		__TRACE__						/* Enable $TRACE facility macro				*/
+#define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"STM-Hypervisor"				/* Enable empty FAC prefix				*/
+#include	"/media/sf_Works/Demos/Streaming-System/StarLet.h"	/* Trace and logging utils				*/
+#include	"/media/sf_Works/Demos/Streaming-System/STM-defines.h"
 
 
 /*
-** Global declarations
-*/
+ * Global declarations
+ */
 PROC_INFO downloader;		/* Contains information about STM-Downloader process                    */
 std::list<PROC_INFO*> agents;   /* Contains list of child STM-Agent processes and its content_id	*/
 
 
 /*
-** Signal handler for catching finish signal from childs
-*/
+ * Signal handler for catching finish signal from childs
+ */
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 int status = 0;
@@ -69,7 +69,6 @@ int status = 0;
 		/*
 		** Kill all Agents if Downloader process was broken
 		*/
-		//if ( siginfo->si_status != STS$K_SUCCESS )
 		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 		{
 			kill((*it)->pid, SIGKILL);
@@ -128,19 +127,19 @@ int status = 0;
 	/*
 	** If All agents stopped - kill Downloader
 	*/
-	/*if ( agents.empty() )
+	if ( agents.empty() && downloader.pid )
 	{
 		kill(downloader.pid, SIGUSR1);
 		waitpid(siginfo->si_pid, &status, WNOHANG);
-	}*/
+	}
 
 	$TRACE("STM-Hypervisor-%s", "Signal processing finished");
 }
 
 
 /*
-** Prints usage syntaxis (more setting will be added)
-*/
+ * Prints usage syntaxis (more setting will be added)
+ */
 void print_usage()
 {
 	fprintf(stdout, "Usage: <STM-hypervisor> <port>\n\n");
@@ -152,57 +151,57 @@ void print_usage()
 
 
 /*
-**++
-**
-**  FUNCTIONAL DESCRIPTION:
-**
-**	Create a TCP server socket, bind it to specific port number
-**      and start listen
-**
-**  FORMAL PARAMETERS:
-**
-**      sock[out]	-	pointer to variable, which store socket descriptor
-**      port[in]	-	number of local port to which bind socket
-**
-**  RETURN VALUE:
-**
-**	Status code (See StarLet.h -> Logging facility (STS$K codes)
-**
-**--
-*/
+ *++
+ *
+ *  DESCRIPTION:
+ *	Create a TCP server socket, bind it to specific port number
+ *      and start listen
+ *
+ *  INPUT:
+ *      sock[out]	-	pointer to variable, which store socket descriptor
+ *      port[in]	-	number of local port to which bind socket
+ *
+ *  OUTPUT:
+ *	descriptor of socket
+ *
+ *  RETURN VALUE:
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *
+ *--
+ */
 int create_and_listen(int *sock, unsigned int port)
 {
 struct sockaddr_in local;       /* server socket address structure  */
 
 	/*
-	** Create an TCP socket and checking that creation is success,
-	**	otherwise return bad status and save error code
-	*/
+	 * Create an TCP socket and checking that creation is success,
+	 *	otherwise return bad status and save error code
+	 */
 	if ( ( *sock = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
 		return $LOG(STS$K_ERROR, "Socket creation failure : %s", strerror(errno));
 
 	$TRACE("STM-Hypervisor-%s", "TCP Socket was created");
 
 	/*
-	** Filling local address structure
-	*/
+	 * Filling local address structure
+	 */
 	memset(&local, 0, sizeof(local));
 	local.sin_family = AF_INET;
 	local.sin_addr.s_addr = INADDR_ANY;
 	local.sin_port = htons(port);
 
 	/*
-	** Trying to bind created TCP socket to specific port
-	**	if bind fails - save error code and return bad status
-	*/
+	 * Trying to bind created TCP socket to specific port
+	 *	if bind fails - save error code and return bad status
+	 */
 	if ( bind(*sock, (sockaddr*)&local, sizeof(local)) == -1 )
 		return $LOG(STS$K_ERROR,"Binding socket to port %d failure : %s", port , strerror(errno));
 
 	$TRACE("STM-Hypervisor-Socket has binded to port %d", port);
 
 	/*
-	** Switching socket to listening mode
-	*/
+	 * Switching socket to listening mode
+	 */
 	if( listen(*sock, 1) == -1 )
 		return $LOG(STS$K_ERROR, "Start listening is failed : %s", strerror(errno));
 
@@ -215,9 +214,9 @@ struct sockaddr_in local;       /* server socket address structure  */
  */
 int send_sock_descriptor(int ipc_sock, char *content_id, int client_sock)
 {
-struct iovec vector;        /* store content_id		*/
-struct msghdr msg;          /* the complete message	*/
-struct cmsghdr * cmsg;      /* the control message, which will include the socket descriptor */
+struct iovec vector;    /* store content_id		*/
+struct msghdr msg;      /* the complete message		*/
+struct cmsghdr cmsg;	/* the control message, which will include the socket descriptor */
 
 	/*
 	 * Save the content_id for sending to STM-Agent
@@ -236,17 +235,16 @@ struct cmsghdr * cmsg;      /* the control message, which will include the socke
 	/*
 	 * Now form the control message
 	 */
-	cmsg = (cmsghdr*)alloca(sizeof(struct cmsghdr) + sizeof(client_sock));
-	cmsg->cmsg_len = sizeof(struct cmsghdr) + sizeof(client_sock);
-	cmsg->cmsg_level = SOL_SOCKET;
-	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg.cmsg_len = sizeof(struct cmsghdr) + sizeof(client_sock);
+	cmsg.cmsg_level = SOL_SOCKET;
+	cmsg.cmsg_type = SCM_RIGHTS;
 
 	/*
 	 * Copy the socket descriptor into the end of the control message
 	 */
-	memcpy(CMSG_DATA(cmsg), &client_sock, sizeof(client_sock));
-	msg.msg_control = cmsg;
-	msg.msg_controllen = cmsg->cmsg_len;
+	memcpy(CMSG_DATA(&cmsg), &client_sock, sizeof(client_sock));
+	msg.msg_control = &cmsg;
+	msg.msg_controllen = cmsg.cmsg_len;
 
 	/*
 	 * Send control message via Unix Domain sockets
@@ -260,50 +258,50 @@ struct cmsghdr * cmsg;      /* the control message, which will include the socke
 
 
 /*
-**++
-**
-**  FUNCTIONAL DESCRIPTION:
-**
-**      Check if STM-Downloader process is stared and add new content_id to queue (using Named Pipe)
-**      otherwise lauch child process STM-Downloader (using fork())
-**
-**  FORMAL PARAMETERS:
-**
-**      content_id[in]  -	pointer to string contains requested content_id (channel id)
-**
-**  RETURN VALUE:
-**
-**	Status code (See StarLet.h -> Logging facility (STS$K codes)
-**
-**--
-*/
+ *++
+ *
+ *  DESCRIPTION:
+ *	Check if STM-Downloader process is stared and add new content_id to queue (using Named Pipe)
+ *      otherwise lauch child process STM-Downloader (using fork())
+ *
+ *  INPUT:
+ *      content_id[in]  -	pointer to string contains requested content_id (channel id)
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *
+ *--
+ */
 int start_downloader_process(char* content_id)
 {
 int sent_bytes = 0;
 
 	/*
-	** Start STM-Downloader process if not exist and send content_id to it
-	*/
+	 * Start STM-Downloader process if not exist and send content_id to it
+	 */
 	if ( !downloader.pid )
 	{
 		/*
-		** Save initial startingcontent_id (Maybe will useful in the future, now it is not nessessary)
-		*/
+		 * Save initial startingcontent_id (Maybe will useful in the future, now it is not nessessary)
+		 */
 		strcpy(&downloader.content_id[0], content_id);
 
 		/*
-		** Create named pipe for sending content_id`s to STM-Downloader
-		*/
+		 * Create named pipe for sending content_id`s to STM-Downloader
+		 */
 		remove(DWN_NP_NAME);
 		if ( mkfifo(DWN_NP_NAME, 0777) )
 			return $LOG(STS$K_ERROR, "Named pipe \"%s\" creation failed : %s", DWN_NP_NAME,
-												  strerror(errno));
+											   strerror(errno));
 
 		$TRACE("STM-Hypervisor-Named pipe \"%s\" is created", DWN_NP_NAME);
 
 		/*
-		** Create child STM-Downloader process
-		*/
+		 * Create child STM-Downloader process
+		 */
 		switch ( downloader.pid = fork() )
 		{
 			/* On any error */
@@ -313,8 +311,8 @@ int sent_bytes = 0;
 			/* Child process branch (entry point) */
 			case 0:
 				/*
-				** Change name of process
-				*/
+				 * Change name of process
+				 */
 				prctl(PR_SET_NAME, "STM-Downloader");
 
 				char* arg[2];
@@ -328,9 +326,9 @@ int sent_bytes = 0;
 			default:
 
 				/*
-				** Open Named Pipe for sending content_ids
-				*/
-				$TRACE("STM-Hypervisor-STM-Downloader forked with PID -- %d", downloader.pid);
+				 * Open Named Pipe for sending content_ids
+				 */
+				$TRACE("STM-Hypervisor-STM-Downloader forked with PID -- %d (%08x)", downloader.pid, downloader.pid);
 				downloader.ppid = getpid();
 				if ( (downloader.fd = open(DWN_NP_NAME, O_WRONLY)) == -1 )
 					return $LOG(STS$K_ERROR, "Cannot open Named pipe  \"%s\" : %s",	DWN_NP_NAME,
@@ -365,37 +363,37 @@ int sent_bytes = 0;
 
 
 /*
-**++
-**
-**  FUNCTIONAL DESCRIPTION:
-**
-**      Check if STM-Agent process with specific content_id is stared and add new content_id to queue (using Named Pipe)
-**      otherwise lauch child process STM-Agent with specific content_id (channel id) (using fork())
-**
-**  FORMAL PARAMETERS:
-**
-**      content_id[in]  -	pointer to string contains content_id (channel id)
-**      client_sock[in]	-	socket descriptor of new connected client
-**
-**  RETURN VALUE:
-**
-**	Status code (See StarLet.h -> Logging facility (STS$K codes)
-**
-**--
-*/
+ *++
+ *
+ *  DESCRIPTION:
+ *      Check if STM-Agent process with specific content_id is stared and add new content_id to queue (using Named Pipe)
+ *      otherwise lauch child process STM-Agent with specific content_id (channel id) (using fork())
+ *
+ *  INPUT:
+ *      content_id[in]  -	pointer to string contains content_id (channel id)
+ *      client_sock[in]	-	socket descriptor of new connected client
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *
+ *--
+ */
 int start_streamer_process(char* content_id, int client_sock)
 {
 int socks[2];
 PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 	/*
-	** Erase agent structure for prevent any trash in fields
-	*/
+	 * Erase agent structure for prevent any trash in fields
+	 */
 	memset(agent, 0, sizeof(PROC_INFO));
 
 	/*
-	** Find already started process with 'content_id'
-	*/
+	 * Find already started process with 'content_id'
+	 */
 	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 	{
 		if ( !strcmp(&(*it)->content_id[0], content_id) )
@@ -406,19 +404,19 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	}	
 
 	/*
-	** If agent not found - start new child STM-agent process
-	*/
+	 * If agent not found - start new child STM-agent process
+	 */
 	if ( !agent->pid )
 	{
 		/*
-		** Save content_id of Agent
-		*/
+		 * Save content_id of Agent
+		 */
 		strcpy(&agent->content_id[0], content_id);
 
 		/*
-		** Create IPC socket
-		*/
-		if ( socketpair(PF_UNIX, SOCK_STREAM, 0, socks) )
+		 * Create IPC socket
+		 */
+		if ( socketpair(PF_UNIX, SOCK_STREAM, 0, socks) == -1 )
 			return $LOG(STS$K_ERROR, "IPC socket creation failed : %s", strerror(errno));
 		agent->fd = socks[0];
 
@@ -431,8 +429,8 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 		sprintf(&arg2[0], "%d", socks[1]);
 
 		/*
-		** Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
-		*/
+		 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
+		 */
 		switch ( agent->pid = fork() )
 		{
 			/* On any error */
@@ -445,12 +443,11 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 				close(socks[0]);
 				if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &arg1[0], &arg2[0], arg3) == -1 )
 					return $LOG(STS$K_ERROR, "Starting STM-Agent failure : %s", strerror(errno));
-
 				//if ( execve("../build-STM-Agent-Desktop-Debug/STM-Agent", &arg, NULL) == -1)
 
 			/* Main branch */
 			default:
-				$TRACE("STM-Hypervisor-STM-Agent forked with PID -- %d", agent->pid);
+				$TRACE("STM-Hypervisor-STM-Agent forked with PID -- %d (%08x)", agent->pid, agent->pid);
 				agents.push_back(agent);
 				close(socks[1]);
 		}
@@ -470,22 +467,22 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 
 /*
-**++
-**
-**  FUNCTIONAL DESCRIPTION:
-**
-**      Main funtion, start hypervisor and accept TCP connections
-**
-**  FORMAL PARAMETERS:
-**
-**      Command line arguments
-**
-**  RETURN VALUE:
-**
-**	Status code (not from StarLet.h)
-**
-**--
-*/
+ *++
+ *
+ *  DESCRIPTION:
+ *      Main funtion, start hypervisor and accept TCP connections
+ *
+ *  INPUT:
+ *      Command line arguments
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	Status code (not from StarLet.h)
+ *
+ *--
+ */
 int main(int argc, char* argv[])
 {
 int sock, client_sock = 0;
@@ -497,11 +494,11 @@ BUFFER buf;
 char *tmp, content_id[STMS_K_MAXCIDLEN];
 
 	/*
-	** Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
-	**  Use the sa_sigaction field because the handles has two additional parameters
-	**  The SA_SIGINFO flag tells sigaction() to use the sa_sigaction field, not sa_handler
-	**  The SA_RESTART flag tells sigaction() to recall interrupted system call after process signal
-	*/
+	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
+	 *  Use the sa_sigaction field because the handles has two additional parameters
+	 *  The SA_SIGINFO flag tells sigaction() to use the sa_sigaction field, not sa_handler
+	 *  The SA_RESTART flag tells sigaction() to recall interrupted system call after process signal
+	 */
 	memset (&act, 0, sizeof(act));
 	act.sa_sigaction = &signal_handler;
 	act.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -512,13 +509,13 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 	}
 
 	/*
-	** Initialize 'downloader' structure
-	*/
+	 * Initialize 'downloader' structure
+	 */
 	memset(&downloader, 0, sizeof(PROC_INFO));	
 
 	/*
-	** Parse arguments
-	*/
+	 * Parse arguments
+	 */
 	if ( argc < 2 )
 	{
 		print_usage();
@@ -528,19 +525,19 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 	port = atoi(argv[1]);
 
 	/*
-	** Create, open and start listening TCP socket
-	*/
+	 * Create, open and start listening TCP socket
+	 */
 	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
 		exit(1);
 
 	/*
-	** Main cycle of waiting incoming connection and send answer
-	*/
+	 * Main cycle of waiting incoming connection and send answer
+	 */
 	for ( ; ; )
 	{
 		/*
-		** Accept incomming connection
-		*/
+		 * Accept incomming connection
+		 */
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 		{
 			$LOG(STS$K_ERROR, "Accepting connection failure : %s", strerror(errno));
@@ -551,8 +548,8 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 											ntohs(remote.sin_port));
 
 		/*
-		** Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
-		*/
+		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+		 */
 		for (int i = 0; i < MAX_BUF_SZ; i++ )
 		{
 			if ( recv(client_sock, &buf.data[i], 1, 0) != 1 )
@@ -575,28 +572,26 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 		$TRACE("STM-Hypervisor-Client request:\n%.*s\n", buf.len, &buf.data[0]);
 
 		/*
-		** Parse HTTP-request for get content_id of channel
-		*/
+		 * Parse HTTP-request for get content_id of channel
+		 */
 		tmp = strchr(&buf.data[0], '/');
 		tmp = strtok(tmp, " ");		
 		sprintf(&content_id[0], "%s\0", tmp+1);
+		$TRACE("STM-hypervisor-requested content_id : \"%s\"", &content_id[0]);
 
 		/*
-		** Start torrent downloader or add received cointent_id to exist process
-		*/
+		 * Start torrent downloader or add received cointent_id to exist process
+		 */
 		if ( start_downloader_process(&content_id[0]) != STS$K_SUCCESS )
 			exit(1);
 
 		/*
-		** Start streaming process or add received cointent_id to exist process
-		*/
+		 * Start streaming process or add received cointent_id to exist process
+		 */
 		if ( start_streamer_process(&content_id[0], client_sock) != STS$K_SUCCESS )
 			exit(1);
 	}
 
-	/*
-	** Close socket
-	*/
 	close(sock);
 	exit(0);
 }

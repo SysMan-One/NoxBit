@@ -35,16 +35,6 @@ extern "C" {
 
 
 /*
-** Header of answer which will be sent to client
-*/
-static const char ans[] = {
-				"HTTP/1.1 200 OK\r\n"
-				"Version: HTTP/1.1\r\n"
-				"Content-Type: application/octet-stream\r\n"
-				"\r\n"
-			  };
-
-/*
 ** Store chunk of any data with prefix field 'len' in bytes
 */
 typedef struct buffer

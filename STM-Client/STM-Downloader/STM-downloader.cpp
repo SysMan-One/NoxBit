@@ -24,7 +24,7 @@
  *
  *	-host=192.168.2.166  -spool=torrent/ -keep=59 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
  *
- *  MODIFICATION HISTORY:
+ * MODIFICATION HISTORY:
  *
  *	15-SEP-2015	ARL	Added libTorrent engine for downloading
  *	24-SEP-2015	ARL	Added run params and its parsing
@@ -50,12 +50,11 @@
 /*
 ** Defines and icnludes for enable extend trace and logging
 */
-#define		__TRACE__			/* Enable $TRACE facility macro				*/
-#define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Downloader"	/* Enable empty FAC prefix				*/
-#include	"../../StarLet.h"		/* Trace and logging utils				*/
-
-#include "../../STM-defines.h"
+#define		__TRACE__						/* Enable $TRACE facility macro				*/
+#define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"STM-Downloader"				/* Enable empty FAC prefix				*/
+#include	"/media/sf_Works/Demos/Streaming-System/StarLet.h"	/* Trace and logging utils				*/
+#include	"/media/sf_Works/Demos/Streaming-System/STM-defines.h"
 
 /*
  * Declarations for use command line arguments
@@ -591,8 +590,8 @@ session_status s_status;	/* statisctic of session	*/
 
 
 /*
-** Main function - parse command line arguments and start STM-Downloader
-*/
+ * Main function - parse command line arguments and start STM-Downloader
+ */
 int main(int argc, char* argv[])
 {
 struct sigaction act;               /* struct for redefine signal handler   */
