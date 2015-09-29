@@ -4,13 +4,10 @@ CONFIG -= app_bundle
 CONFIG -= qt
 
 SOURCES += \
-    STM-downloader.cpp \
     STM-hypervisor.cpp \
-    ../StarLet.c \
-    STM-agent.cpp
+    ../../StarLet.c
 
 HEADERS += \
-    STM-defines.h \
-    ../StarLet.h
+    ../../StarLet.h \
+    ../../STM-defines.h
 
-LIBS += -lpthread
