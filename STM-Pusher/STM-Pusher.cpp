@@ -32,6 +32,7 @@
 *	16-SEP-2015	RRL	Added processing of command line options;
 *				added checking of torrent data file status and purging torrents with missing files.
 *	24-SEP-2015	RRL	Replaced select() with poll(), some code cleanuping from unused stuff.
+*	29-SEP-2015	RRL	Changed scanner () to get new file information from inotify's event.
 *
 *--
 */
@@ -150,47 +151,91 @@ struct pollfd pfd = {0, POLLIN, 0};
 		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
 	else	status = STS$K_SUCCESS;
 
+	if ( !(1 & status) )
+		{
+		exit_flag = status;
+		pthread_exit(&status);
+		}
+
 	/*
-	 * Scan directory for torrent files and load-up it
+	 * Prepare to scan directory
+	 */
+	if ( !(dir = opendir ($ASCPTR(&runparams.spool))) )
+		{
+		$LOG(STS$K_ERROR, "opendir(%s) -> %d", $ASCPTR(&runparams.spool), errno);
+
+		exit_flag = status;
+		pthread_exit(&status);
+		}
+
+	/*
+	 * Run over files in the directory, select .torrent, open, read, load-up into the torrent engine
+	 */
+	while ( dent = readdir (dir) )
+		{
+		if ( !strstr(dent->d_name, ".torrent") )
+			continue;
+
+		/*
+		 * Initalize a new torrent object
+		 */
+		add_torrent_params tp;
+		tp.save_path = $ASCPTR(&runparams.spool);
+		tp.name = $ASCPTR(&runparams.spool);
+		tp.name += dent->d_name;
+		tp.flags |= add_torrent_params::flag_seed_mode;
+		tp.flags |= add_torrent_params::flag_super_seeding;
+		tp.flags |= add_torrent_params::flag_upload_mode;
+		tp.flags |= add_torrent_params::flag_duplicate_is_error;
+		tp.flags |= add_torrent_params::flag_super_seeding;
+
+		/*
+		* Load torrent's intormation from a given file
+		*/
+		tp.ti = new torrent_info(tp.name, ec);
+		if (ec)
+			{
+			$LOG(STS$K_FATAL, "'%s' - %s", tp.name.c_str (), ec.message().c_str());
+			continue;
+			}
+		/*
+		 * Load Up new torrent to session, to be served
+		 */
+		s.add_torrent(tp, ec);
+		if ( ec && (errors::duplicate_torrent != ec.value ()) )
+			$LOG(STS$K_FATAL, "%s", ec.message().c_str());
+		else if ( !ec )
+			$LOG(STS$K_SUCCESS, "Loaded '%s'", tp.name.c_str ());
+		}
+
+	closedir(dir);
+
+	/*
+	 * Now we wait for file creation events and process only new files
 	 */
 	while ( (1 & status) && !exit_flag )
 		{
-		if ( iflag )
+		/*
+		 * If it is not first loop, then we start monitoring for file events;
+		 * at the time we catch a fact of event, and we ignoring a file name in the event
+		 */
+		if( 0 >  (status = poll(&pfd, 1, runparams.rescan * 1000)) )
 			{
-			/*
-			 * If it is not first loop, then we start monitoring for file events;
-			 * at the time we catch a fact of event, and we ignoring a file name in the event
-			 */
-			if( 0 >  (status = poll(&pfd, 1, runparams.rescan * 1000)) )
-				$LOG(STS$K_ERROR, "poll() -> %d", errno);
-			else if( pfd.revents & POLLIN )
-				{
-				while (status >= 0)
-					{
-					if ( 0 > (status = read(pfd.fd, buf, sizeof(buf))) )
-						{
-						if ( errno != EAGAIN )
-							$LOG(STS$K_ERROR, "read() -> %d", errno);
-						break;
-						}
-					else	$TRACE("Created/Deleted file in '%s' : '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
-					}
-				}
+			$LOG(STS$K_ERROR, "poll() -> %d", errno);
+			continue;
 			}
 
-		/*
-		 * Try to open a spool's directory structure to reading
-		 */
-		if ( (dir = opendir ($ASCPTR(&runparams.spool))) )
+		if( pfd.revents & POLLIN )
 			{
-			iflag = 1;
-
-			while ( dent = readdir (dir) )
+			/*
+			 * Load-up new created files
+			 */
+			while ( 0 < (status = read(pfd.fd, buf, sizeof(buf))) )
 				{
-				if ( !strstr(dent->d_name, ".torrent") )
+				if ( !strstr(event->name, ".torrent") )
 					continue;
 
-				//$TRACE("Processing file: '%s'", dent->d_name);
+				$TRACE("Created/Deleted file in '%s' : '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
@@ -198,7 +243,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				add_torrent_params tp;
 				tp.save_path = $ASCPTR(&runparams.spool);
 				tp.name = $ASCPTR(&runparams.spool);
-				tp.name += dent->d_name;
+				tp.name += event->name;
 				tp.flags |= add_torrent_params::flag_seed_mode;
 				tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
@@ -211,7 +256,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				tp.ti = new torrent_info(tp.name, ec);
 				if (ec)
 					{
-					$LOG(STS$K_FATAL, "'%s' - %s", tp.name.c_str (), ec.message().c_str());
+					$LOG(STS$K_FATAL, " torrent_info('%s') - %s", tp.name.c_str (), ec.message().c_str());
 					continue;
 					}
 				/*
@@ -219,13 +264,13 @@ struct pollfd pfd = {0, POLLIN, 0};
 				 */
 				s.add_torrent(tp, ec);
 				if ( ec && (errors::duplicate_torrent != ec.value ()) )
-					$LOG(STS$K_FATAL, "%s", ec.message().c_str());
+					$LOG(STS$K_FATAL, "add_torrent('%s') -> %s", tp.name.c_str (), ec.message().c_str());
 				else if ( !ec )
 					$LOG(STS$K_SUCCESS, "Loaded '%s'", tp.name.c_str ());
 				}
-
-			closedir(dir);
 			}
+
+
 		/*
 		 * Check for expired and non-existent torrents
 		 */
