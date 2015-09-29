@@ -17,6 +17,7 @@
 ** --
 **/
 #include <sys/socket.h>
+#include <sys/inotify.h>
 #include <stdio.h>
 #include <errno.h>
 #include <string.h>
@@ -210,7 +211,7 @@ char *content_id[STMS_K_MAXCIDLEN];
 
 	FD_ZERO(&read_s);
 	FD_SET(agent.fd, &read_s);
-	time_out.tv_sec = 1;		// one second for select
+	time_out.tv_sec = 5;		// one second for select
 	time_out.tv_usec = 0;		//
 
 	/*
@@ -311,92 +312,123 @@ struct cmsghdr *cmsg;	/* control message with the fd */
 */
 void* scan_dir (void *arg)
 {
-char    filename[ARR_MAX_SIZE], dir_name[ARR_MAX_SIZE];
 DIR     *dir;
 struct  dirent *dent;
+char    *dirname = (char*)arg,
+	filename[NAME_MAX];
 FILE    *file;
+
 BUFFER   buf;
 
-	$LOG(STS$K_SUCCESS, "STM-agent (PID %d): %s", agent.pid, "Scanning thread was started");
+int	length, fd, wd;
+char	n_buf [sizeof(struct inotify_event) + NAME_MAX + 1];
+struct	inotify_event *event = (struct inotify_event *) &n_buf;
+
+	$LOG(STS$K_SUCCESS, "%d : %s", agent.pid, "Scanning thread was started");
+
+	/*
+	 * Init inotify and add watching
+	 */
+	if ( (fd = inotify_init()) == -1 )
+	{
+		$LOG(STS$K_ERROR, "%d : initialization inotify %s failure : %s", agent.pid, dirname, strerror(errno));
+		exit_flag = 1;
+		return NULL;
+
+	}
+	wd = inotify_add_watch(fd, dirname, IN_CLOSE_WRITE);
+
+	$LOG(STS$K_SUCCESS, "%d : %s", agent.pid, "Inotify registered");
 
 	/*
 	** Save path to the directory with torrent files with specified content_id and open it
 	*/
-	strcpy(&dir_name[0], (char*)arg);
-	if ( (dir = opendir(&dir_name[0])) == NULL )
+	if ( (dir = opendir(dirname)) == NULL )
 	{
-		$LOG(STS$K_ERROR, "STM-agent (PID %d) : Opening directory %s failure : %s", agent.pid, &dir_name[0], strerror(errno));
+		$LOG(STS$K_ERROR, "%d : Opening directory %s failure : %s", agent.pid, dirname, strerror(errno));
 		exit_flag = 1;
 		return NULL;
 	}
 
+	$LOG(STS$K_SUCCESS, "%d : Dir %s is opened", agent.pid, dirname);
+
 	/*
-	** Main loop of reading files from dir and sending video stream
-	*/
-	while ( !exit_flag )
+	 * Skip files "." and ".." if existing
+	 */
+	//while ( ( (dent = readdir(dir)) != NULL ) && ( !strcmp(dent->d_name[0], ".") ) && ( !strcmp(dent->d_name[0], ".") ) && !exit_flag );
+	//TEMP
+	dent = readdir(dir);
+	dent = readdir(dir);
+	dent = readdir(dir);
+
+	/*
+	 * Read files in directory and copy to stream buffer
+	 */
+	for ( dent; (dent != NULL) & !exit_flag ; dent = readdir(dir) )
 	{
 		/*
-		** We skip files '.' and '..'
+		** Open next file in directory
 		*/
-		dent = readdir(dir);
-		dent = readdir(dir);
-
-		/*
-		** Now we are waiting until directory wont`be empty
-		*/
-		for ( dent = readdir(dir) ; (dent == NULL) & !exit_flag ; dent = readdir(dir) )
+		sprintf(&filename[0], "%s/%s", dirname, &dent->d_name[0]);
+		if ( (file = fopen(&filename[0], "rb")) == NULL )
 		{
-			sleep(1);
-
-			/*
-			** Reopen dir for updating directory info
-			*/
-			closedir(dir);
-			dir  = opendir(&dir_name[0]);
-
-			/*
-			** Skip '.' and '..' again
-			*/
-			dent = readdir(dir);
-			dent = readdir(dir);
+			$LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", agent.pid, filename, strerror(errno));
+			exit_flag = 1;
+			break;
 		}
 
+		$LOG(STS$K_SUCCESS, "%d : File %s is opened", agent.pid, &filename[0]);
+
 		/*
-		** Directory contains any files: read it and copy to stream buffer
+		** Read chunks from file and put it to stream buffer
 		*/
-		while ( (dent != NULL)  & !exit_flag )
+		while ( ((buf.len = fread(&buf.data[0], 1, MAX_BUF_SZ, file)) > 0) & !exit_flag )
+			put_chunk(buf);
+
+		fclose(file);
+		$LOG(STS$K_SUCCESS, "%d : File %s is closed", agent.pid, &filename[0]);
+	}
+	closedir(dir);
+	$LOG(STS$K_SUCCESS, "%d : Dir %s is closed", agent.pid, dirname);
+
+	/*
+	 * Now we start reading files by using inotify
+	 */
+	while ( !exit_flag )
+	{		
+		/*
+		 * Get one file
+		 */
+		$LOG(STS$K_SUCCESS, "%d : Waiting notify", agent.pid);
+		length = read(fd, &n_buf[0], sizeof(n_buf));
+		$LOG(STS$K_SUCCESS, "%d : Notify gotten", agent.pid);
+
+		/*
+		** Open next file in directory
+		*/
+		sprintf(&filename[0], "%s/%s", dirname, &event->name[0]);
+		if ( (file = fopen(&filename[0], "rb")) == NULL )
 		{
-			/*
-			** Open next file in directory
-			*/
-			sprintf(filename, "%s/%s", &dir_name[0], &dent->d_name[0]);
-			if ( (file = fopen(&filename[0], "rb")) == NULL )
-			{
-				$LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", agent.pid, filename, strerror(errno));
-				break;
-			}
-
-			/*
-			** Read chunks from file and put it to stream buffer
-			*/
-			while ( ((buf.len = fread(&buf.data[0], 1, MAX_BUF_SZ, file)) > 0) & !exit_flag )
-				put_chunk(buf);
-
-			fclose(file);
-			dent = readdir(dir);
+			$LOG(STS$K_ERROR, "PID %d : Opening file %s failure : %s", agent.pid, filename, strerror(errno));
+			exit_flag = 1;
+			break;
 		}
+		$LOG(STS$K_SUCCESS, "%d : File %s is opened", agent.pid, &filename[0]);
 
 		/*
-		** Reopen dir for next iteration of reading files loop
+		** Read chunks from file and put it to stream buffer
 		*/
-		closedir(dir);
-		dir = opendir(&dir_name[0]);
+		while ( ((buf.len = fread(&buf.data[0], 1, MAX_BUF_SZ, file)) > 0) & !exit_flag )
+			put_chunk(buf);
+
+		fclose(file);
+		$LOG(STS$K_SUCCESS, "%d : File %s is closed", agent.pid, &filename[0]);
 	}
 
-	closedir(dir);
-	exit_flag = 1;
+	inotify_rm_watch(fd, wd);
+	close(fd);
 
-	$LOG(STS$K_SUCCESS, "PID %d : %s", agent.pid, "Scanning thread was stopped");
+	$LOG(STS$K_SUCCESS, "%d : %s", agent.pid, "Scanning thread was stopped");
 	return NULL;
 }
 
@@ -498,7 +530,7 @@ SOCK_LIST *curr, *tmp;
 int start_stream_agent(char* content_id, int client_sock)
 {
 pthread_t scan_thrd, stm_thrd;
-char dir_name[ARR_MAX_SIZE];
+char dir_name[PATH_MAX];
 BUFFER buf;
 int status = 0;
 
@@ -589,8 +621,6 @@ int status = 0;
 			return -1;
 		}
 		add_item(client_sock);
-
-		sleep(1);
 	}
 
 	pthread_join(scan_thrd, NULL);
@@ -601,6 +631,7 @@ int status = 0;
 	return 0;
 }
 
+
 int main (int argc, char *argv[])
 {
 int client_sock = 0;
@@ -610,6 +641,14 @@ char content_id[STMS_K_MAXCIDLEN];
 
 	if ( recv_sock_descriptor(agent.fd, &content_id[0], &client_sock) != STS$K_SUCCESS )
 		exit(1);
+
+/*	pthread_t thrd;
+	char dir_name[] = "../torrent/channel01";
+
+	pthread_create(&thrd, NULL, scan_dir, (void*)&dir_name[0]);
+
+	pthread_join(thrd, NULL);
+*/
 
 	start_stream_agent(&content_id[0], client_sock);
 

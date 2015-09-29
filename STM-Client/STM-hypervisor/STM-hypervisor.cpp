@@ -68,7 +68,6 @@ int status = 0;
 		*/
 		close(downloader.fd);
 		downloader.pid = 0;
-		downloader.ppid = 0;		
 
 		/*
 		** Kill all Agents if Downloader process was broken
@@ -97,9 +96,15 @@ int status = 0;
 				agents.remove(*it);
 
 				/*
+				 * Before sending content_id to DOwnloader check if in was not broken
+				 */
+				if ( !downloader.pid )
+					break;
+
+				/*
 				** Send content id to Downloader for stop downloading
 				*/
-			/*	if ( (status = write(downloader.fd, &(*it)->content_id[0], strlen(&(*it)->content_id[0]))) == -1 )
+				if ( (status = write(downloader.fd, &(*it)->content_id[0], strlen(&(*it)->content_id[0]))) == -1 )
 				{
 					close(downloader.fd);
 					remove(DWN_NP_NAME);
@@ -113,7 +118,7 @@ int status = 0;
 				$LOG(STS$K_INFO, "Written %d bytes to Named pipe \"%s\"",	status,
 												DWN_NP_NAME);
 
-			*/	break;
+				break;
 			}
 		}
 	}
@@ -221,7 +226,7 @@ struct cmsghdr * cmsg;      /* the control message, which will include the socke
 	 * Save the content_id for sending to STM-Agent
 	 */
 	vector.iov_base = content_id;
-	vector.iov_len = strlen(content_id);
+	vector.iov_len = strlen(content_id) + 1;
 
 	/*
 	 * Put together the first part of the message. Include the content_id to iovec
@@ -575,8 +580,9 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 		** Parse HTTP-request for get content_id of channel
 		*/
 		tmp = strchr(&buf.data[0], '/');
-		tmp = strtok(tmp, " ");
-		strcpy(&content_id[0], tmp+1);
+		tmp = strtok(tmp, " ");		
+		//strcpy(&content_id[0], tmp+1);
+		sprintf(&content_id[0], "%s\0", tmp+1);
 
 		/*
 		** Start torrent downloader or add received cointent_id to exist process

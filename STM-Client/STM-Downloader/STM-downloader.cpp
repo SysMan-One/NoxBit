@@ -60,7 +60,7 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runparams		/* Configuration vector */
+struct	_runparams			/* Configuration vector */
 {
 	ASC		host,		/* An host address for RPC communication		*/
 			spool;		/* A directory root to keep accumulated files		*/
@@ -131,11 +131,11 @@ int exit_flag;				/* Downloader working flag			*/
 /*
  * Output usage sintaxis
  */
-int usage ()
+void usage ()
 {
 	puts(_usage);
-	return	-1;
 }
+
 
 /*
 ** Signal handler for catching finish signal from STM-hypervisor
@@ -173,7 +173,7 @@ char	*argp, *valp;
 	 */
 	for (i = 1; i < argc; i++)
 	{
-		$LOG(STS$K_INFO, "Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+		$TRACE("STM-Downloader-Processing argument #%u/%u = '%s'", i, argc, argv[i]);
 
 		if ( *(argp = argv[i]) != '-')
 		{
@@ -211,18 +211,18 @@ char	*argp, *valp;
 		{
 			case OPTS$K_INT:
 				*((int *)optstbl[j].ptr) = atoi(valp);
-				$LOG(STS$K_INFO, "%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
+				$TRACE("STM-Downloader-%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
 				break;
 
 			case OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$LOG(STS$K_INFO, "%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+				$TRACE("STM-Downloader-%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
 				break;
 
 			case OPTS$K_OPT:
 				* ((int *)optstbl[j].ptr) = 1;
-				$LOG(STS$K_INFO, "%s=%s", optstbl[j].name, "ON");
+				$TRACE("STM-Downloader-%s=%s", optstbl[j].name, "ON");
 				break;
 
 			default:
@@ -313,7 +313,7 @@ int bytes, status;
  *	NONE
  *
  */
-/*void rem_old_torrents ()
+void rem_old_torrents ()
 {
 DIR	*dir;
 struct dirent *dent;
@@ -321,24 +321,26 @@ struct ::stat	sb;
 time_t	now, past;
 char	buf[256];
 
+	return;
+
 	/*
 	 * Try to open a spool's directory structure to reading
-	 *
+	 */
 	if ( (dir = opendir ($ASCPTR(&runparams.spool))) )
 	{
 		time(&now);
 		past	= now - runparams.keep;
 		while ( dent = readdir (dir) )
 		{
-			if ( strncasecmp (dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
-				continue;
+			//if ( strncasecmp (dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
+			//	continue;
 
 			/*
 			 * Construct a full file specification
-			 *
+			 */
 			sprintf(buf, "%.*s%s", $ASC(&runparams.spool), dent->d_name);
 
-			if ( stat(buf, &sb) )
+			if ( ::stat(buf, &sb) )
 				$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
 			else
 			{
@@ -355,7 +357,6 @@ char	buf[256];
 	}
 	else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
 }
-*/
 
 
 /*
@@ -404,7 +405,7 @@ session_status s_status;	/* statisctic of session	*/
 		return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s",	DWN_NP_NAME,
 										strerror(errno));
 
-	$LOG(STS$K_SUCCESS, "Named pipe \"%s\" is opened", DWN_NP_NAME);
+	$TRACE("STM-Downloader-Named pipe \"%s\" is opened", DWN_NP_NAME);
 
 	/*
 	** Create ONC RPC context
@@ -415,7 +416,7 @@ session_status s_status;	/* statisctic of session	*/
 		return $LOG(STS$K_FATAL, "%s", clnt_spcreateerror(""));
 	}
 
-	$LOG(STS$K_SUCCESS, "%s", "RPC client context was created");
+	$TRACE("STM-Downloader-%s", "RPC client context was created");
 
 	/*
 	** Create libTorent session and start listen
@@ -428,7 +429,7 @@ session_status s_status;	/* statisctic of session	*/
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 	}
 
-	$LOG(STS$K_SUCCESS, "libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
+	$TRACE("STM-Downloader-libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
 
 	/*
 	** Main cycle of waiting new contnet_ids and requesting new/updating exist torrents
@@ -446,14 +447,14 @@ session_status s_status;	/* statisctic of session	*/
 			** If recieved content_id already exist - remove it or add to list
 			*/
 			status = 0;
-			for (std::list<char*>::iterator it = ids.begin(); it != ids.end(); ++it)
+			for (std::list<char*>::iterator it = ids.begin(); (it != ids.end()) && !exit_flag; ++it)
 			{
 				if ( !strcmp((*it), &CID[0]) )
 				{
 					status = 1;
 					free(*it);
 					ids.remove(*it);
-					$LOG(STS$K_SUCCESS, "Content_id \"%s\" was removed from list", &CID[0]);
+					$TRACE("STM-Downloader-Content_id \"%s\" was removed from list", &CID[0]);
 					break;
 				}
 			}
@@ -466,20 +467,20 @@ session_status s_status;	/* statisctic of session	*/
 				tmp = (char*)malloc(sizeof(strlen(&CID[0])));
 				strcpy(tmp, &CID[0]);
 				ids.push_back(tmp);
-				$LOG(STS$K_SUCCESS, "Content_id \"%s\" was added to list", &CID[0]);
+				$TRACE("STM-Downloader-Content_id \"%s\" was added to list", &CID[0]);
 			}
 		}
 
 		if ( ids.empty() )
 		{
-			$LOG(STS$K_SUCCESS, "%s", "Waiting first content_id...");
+			$TRACE("STM-Downloader-%s", "Waiting first content_id...");
 			continue;
 		}
 
 		/*
 		** Updating torrent files
 		*/
-		for (std::list<char*>::iterator it = ids.begin(); it != ids.end(); ++it )
+		for (std::list<char*>::iterator it = ids.begin(); (it != ids.end()) && !exit_flag; ++it )
 		{
 			/*
 			** Request torrent info, corresponding 'content_id'
@@ -491,7 +492,7 @@ session_status s_status;	/* statisctic of session	*/
 			/*
 			 * Trying to get update torrent
 			 */
-			for (int i = 0; i < 13; i++)
+			for (int i = 0; (i < 13) && !exit_flag; i++)
 			{
 				/*
 				 * Torrent received SUCCESS
@@ -532,11 +533,11 @@ session_status s_status;	/* statisctic of session	*/
 			*/
 			if ( ans.status == STS$K_WARN )
 			{
-				$LOG(STS$K_SUCCESS, "%s", "RPC : No torrent/updated torrent of server");
+				$TRACE("STM-Downloader-%s", "RPC : No torrent/updated torrent of server");
 				continue;
 			}
 
-			$LOG(STS$K_SUCCESS, "RPC : torrent updated, received %d bytes\n%.255s...", ans.ti.TI_len, ans.ti.TI_val);
+			$TRACE("STM-Downloader-RPC : torrent updated, received %d bytes\n%.255s...", ans.ti.TI_len, ans.ti.TI_val);
 
 			/*
 			** Construct torrent params and add it to session
@@ -564,7 +565,7 @@ session_status s_status;	/* statisctic of session	*/
 
 		s_status = s.status();
 
-		$LOG(STS$K_INFO, "Session status:\n"
+		$TRACE("STM-Downloader-Session status:\n"
 			"Download rate: %d byte/s,   Upload rate: %d byte/s\n"
 			"Total download: %d bytes,   Total upload: %d bytes\n"
 			"Peers: %d\n",
@@ -634,6 +635,7 @@ if ( mkfifo("/tmp/stm-dwnldr-pipe", 0777) )
 		exit(1);
 	}
 */
+
 	/*
 	* Process command line arguments
 	*/
@@ -648,7 +650,7 @@ if ( mkfifo("/tmp/stm-dwnldr-pipe", 0777) )
 
 	/*
 	 * TODO create two threads - STM-Downloader
-	 * and romove old torrents
+	 * and remove old torrents
 	 */
 
 	exit(0);
