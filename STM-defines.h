@@ -1,20 +1,20 @@
 /*
-** ++
-**
-**	ENVIRONMENT: Linux
-**
-**	ABSTRACT:   Some useful defines for STM-CLient process
-**
-**	AUTHOR: Artem R. Laishev
-**
-**	CREATION DATE: 31-AUG-2015
-**
-**	MODIFICATION HISTORY:
-**
-**		NONE
-**
-** --
-**/
+ * ++
+ *
+ *  ENVIRONMENT: Linux
+ *
+ *  ABSTRACT:   Some useful defines for STM-CLient process
+ *
+ *  AUTHOR: Artem R. Laishev
+ *
+ *  CREATION DATE: 31-AUG-2015
+ *
+ *  MODIFICATION HISTORY:
+ *
+ *	NONE
+ *
+ * --
+ */
 #ifndef STMDEFINES_H
 #define STMDEFINES_H
 
@@ -26,17 +26,15 @@ extern "C" {
 
 
 /*
-** User defines: maximum size of one chunk, name of named pipe etc
-*/
+ * User defines: maximum size of one chunk, name of named pipe etc
+ */
 #define     MAX_BUF_SZ		4096
 #define     MAX_BUF_COUNT	50
 #define     DWN_NP_NAME		"/tmp/stm-dwnldr-pipe"
-#define     ARR_MAX_SIZE        64
-
 
 /*
-** Store chunk of any data with prefix field 'len' in bytes
-*/
+ * Store chunk of any data with prefix field 'len' in bytes
+ */
 typedef struct buffer
 {
     unsigned int len;
@@ -46,8 +44,8 @@ BUFFER;
 
 
 /*
-** Contains process information
-*/
+ * Contains process information
+ */
 typedef struct proc_info
 {
     pid_t pid, ppid;			/* pid of process and parent pid                        */
@@ -59,8 +57,8 @@ PROC_INFO;
 
 
 /*
-** Structure for send/receive data between threads of STM-agent process
-*/
+ * Structure for send/receive data between threads of STM-agent process
+ */
 typedef struct stream_buffer
 {
     int count;
@@ -71,8 +69,8 @@ STM_BUFFER;
 
 
 /*
-** Implementation of list which contains socket descriptors
-*/
+ * Implementation of list which contains socket descriptors
+ */
 typedef struct sock_list
 {
     int client_sock;

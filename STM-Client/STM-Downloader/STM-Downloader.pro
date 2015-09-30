@@ -22,3 +22,4 @@ INCLUDEPATH += $$PWD/../../../../../usr/local/include
 DEPENDPATH += $$PWD/../../../../../usr/local/include
 
 LIBS += -lboost_system
+LIBS += -lpthread
