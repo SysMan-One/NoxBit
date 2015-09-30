@@ -32,6 +32,7 @@
 extern "C" {
 #endif
 
+#include	<time.h>
 #include	"ssdef.h"
 #include	"libdef.h"
 
@@ -76,10 +77,14 @@ typedef	struct	__entry	{
 } ENTRY;
 
 typedef	struct	__queue	{
-	ENTRY  *head, *tail;
+	ENTRY		*head, *tail;
 	int		lock;
 	unsigned	count;
 } QUEUE;
+
+/* Conditional variable handling.  */
+#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
+
 
 #pragma	pack	(pop)
 
@@ -376,7 +381,7 @@ ENTRY *	_entleft = NULL, * _entright;
  */
 inline static int __starlet$movqhead (void * que, void **ent)
 {
-int	i;
+unsigned	i;
 QUEUE * _que = (QUEUE *) que;
 ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 
@@ -467,7 +472,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
  */
 inline static int __starlet$movqtail (void * que, void **ent)
 {
-int	i;
+unsigned	i;
 QUEUE * _que = (QUEUE *) que;
 ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 
@@ -542,14 +547,14 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 }
 
 
-#define	$INSQHEAD(que, ent, count)	__starlet$insqhead (que, ent, count)
-#define	$INSQTAIL(que, ent, count)	__starlet$insqtail (que, ent, count)
+#define	$INSQHEAD(que, ent, count)	__starlet$insqhead ((QUEUE *) que, ent, (unsigned *) count)
+#define	$INSQTAIL(que, ent, count)	__starlet$insqtail ((QUEUE *) que, ent, (unsigned *) count)
 
-#define	$REMQHEAD(que, ent, count)	__starlet$remqhead (que, ent, count)
-#define	$REMQTAIL(que, ent, count)	__starlet$remqtail (que, ent, count)
+#define	$REMQHEAD(que, ent, count)	__starlet$remqhead ((QUEUE *) que, ent, (unsigned *) count)
+#define	$REMQTAIL(que, ent, count)	__starlet$remqtail ((QUEUE *) que, ent, (unsigned *) count)
 
-#define	$MOVQHEAD(que, ent)		__starlet$movqhead (que, ent)
-#define	$MOVQTAIL(que, ent)		__starlet$movqtail (que, ent)
+#define	$MOVQHEAD(que, ent)		__starlet$movqhead ((QUEUE *) que, ent)
+#define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, ent)
 
 
 /* Return minimal value from two given integers		*/
@@ -615,13 +620,20 @@ typedef	struct _asc
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
 void	__starlet$dumphex	(const void *__fi, unsigned __li, void *src, unsigned short srclen);
 
+/*
+** @RRL: Perform an addittion of two times with overflow control and handling.
+*/
+inline static void __starlet$add_time(struct timespec* time1, struct timespec* time2, struct timespec* result_time)
+{
+time_t sec = time1->tv_sec + time2->tv_sec;
+long nsec = time2->tv_nsec + time2->tv_nsec;
 
+	sec += nsec / 1000000000L;
+	nsec = nsec % 1000000000L;
 
-
-
-
-
-
+	result_time->tv_sec = sec;
+	result_time->tv_nsec = nsec;
+}
 
 #pragma GCC diagnostic pop
 #pragma	pack (pop)

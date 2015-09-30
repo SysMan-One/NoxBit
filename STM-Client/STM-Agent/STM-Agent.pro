@@ -10,7 +10,6 @@ SOURCES += \
     ../../StarLet.c
 
 HEADERS += \
-    ../../StarLet.h \
-    ../../STM-defines.h
+    ../../StarLet.h
 
 LIBS += -lpthread
