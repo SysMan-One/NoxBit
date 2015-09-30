@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
+#include <pthread.h>
 #include <list>
 
 /*
@@ -48,8 +49,8 @@
 #include "libtorrent/alert_types.hpp"
 
 /*
-** Defines and icnludes for enable extend trace and logging
-*/
+ * Defines and icnludes for enable extend trace and logging
+ */
 #define		__TRACE__						/* Enable $TRACE facility macro				*/
 #define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"STM-Downloader"				/* Enable empty FAC prefix				*/
@@ -107,7 +108,7 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
-	"options	-host\n"
+	"  options:	-host\n"
 	"		-spool\n"
 	"		-keep\n"
 	"		-trace\n"
@@ -137,8 +138,8 @@ void usage ()
 
 
 /*
-** Signal handler for catching finish signal from STM-hypervisor
-*/
+ * Signal handler for catching finish signal from STM-hypervisor
+ */
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 	exit_flag = 1;
@@ -241,7 +242,7 @@ char	*argp, *valp;
  *	content_id[out]	- array, where will be saved received content_id
  *
  *  OUTPUT:
- *	Fills the array by new new content_id
+ *	Fills the array by new content_id
  *
  *  RETURN VALUE:
  *	Status code (See StarLet.h -> Logging facility (STS$K codes)
@@ -301,6 +302,7 @@ int bytes, status;
  *  DESCRIPTION:
  *      Removes old torrents from libTorrent session
  *	(old torrent means that *.dat file, corresponding this torrent does not exist)
+ *	Processed in separate thread
  *
  *  INPUT:
  *	NONE
@@ -312,7 +314,7 @@ int bytes, status;
  *	NONE
  *
  */
-void rem_old_torrents ()
+void* rem_old_torrents (void *arg)
 {
 DIR	*dir;
 struct dirent *dent;
@@ -320,7 +322,15 @@ struct ::stat	sb;
 time_t	now, past;
 char	buf[256];
 
-	return;
+
+	// NOT REALIZED YET
+
+	while( !exit_flag )
+	{
+		sleep(5);
+	}
+
+	return NULL;
 
 	/*
 	 * Try to open a spool's directory structure to reading
@@ -389,7 +399,7 @@ ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
 add_torrent_params tp;		/* add torrent to session	*/
 session_status s_status;	/* statisctic of session	*/
 
-	$LOG(STS$K_SUCCESS, "%s", "Downloader was started");
+	$LOG(STS$K_SUCCESS, "%s", "was started");
 
 	/*
 	 * Save process information
@@ -398,28 +408,32 @@ session_status s_status;	/* statisctic of session	*/
 	downloader.ppid = getppid();	
 
 	/*
-	** Open named pipe for get new content_ids
-	*/
+	 * Open named pipe for get new content_ids
+	 */
 	if ( (downloader.fd = open(DWN_NP_NAME, O_RDONLY | O_NONBLOCK)) == -1 )
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s",	DWN_NP_NAME,
-										strerror(errno));
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s", DWN_NP_NAME, strerror(errno));
 
 	$TRACE("STM-Downloader-Named pipe \"%s\" is opened", DWN_NP_NAME);
 
 	/*
-	** Create ONC RPC context
-	*/	
+	 * Create ONC RPC context
+	 */
 	if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "udp")) == NULL )
 	{
-		close(downloader.fd);
-		return $LOG(STS$K_FATAL, "%s", clnt_spcreateerror(""));
+		$LOG(STS$K_ERROR, "%s. Trying to use TCP", clnt_spcreateerror("UDP"));
+
+		if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
+		{
+			close(downloader.fd);
+			return $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
+		}
 	}
 
 	$TRACE("STM-Downloader-%s", "RPC client context was created");
 
 	/*
-	** Create libTorent session and start listen
-	*/
+	 * Create libTorent session and start listen
+	 */
 	s.listen_on(std::make_pair(runparams.port_min, runparams.port_max), ec);
 	if ( ec.value() != 0 )
 	{
@@ -431,20 +445,20 @@ session_status s_status;	/* statisctic of session	*/
 	$TRACE("STM-Downloader-libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
 
 	/*
-	** Main cycle of waiting new contnet_ids and requesting new/updating exist torrents
-	*/
+	 * Main cycle of waiting new contnet_ids and requesting new/updating exist torrents
+	 */
 	while ( !exit_flag )
 	{
 		/*
-		** Check new content_id on pipe
-		*/
+		 * Check new content_id on pipe
+		 */
 		if ( (status = read_from_pipe(&CID[0])) == STS$K_FATAL )
 			break;
 		else if ( status == STS$K_SUCCESS )
 		{
 			/*
-			** If recieved content_id already exist - remove it or add to list
-			*/
+			 * If recieved content_id already exist - remove it or add to list
+			 */
 			status = 0;
 			for (std::list<char*>::iterator it = ids.begin(); (it != ids.end()) && !exit_flag; ++it)
 			{
@@ -459,8 +473,8 @@ session_status s_status;	/* statisctic of session	*/
 			}
 
 			/*
-			** Add new content_id
-			*/
+			 * Add new content_id
+			 */
 			if ( !status )
 			{
 				tmp = (char*)malloc(sizeof(strlen(&CID[0])));
@@ -477,13 +491,13 @@ session_status s_status;	/* statisctic of session	*/
 		}
 
 		/*
-		** Updating torrent files
-		*/
+		 * Updating torrent files
+		 */
 		for (std::list<char*>::iterator it = ids.begin(); (it != ids.end()) && !exit_flag; ++it )
 		{
 			/*
-			** Request torrent info, corresponding 'content_id'
-			*/
+			 * Request torrent info, corresponding 'content_id'
+			 */
 			req.cid.CID_len = strlen(*it);
 			req.cid.CID_val = *it;
 			memset(&ans, 0, sizeof(ans));
@@ -514,11 +528,17 @@ session_status s_status;	/* statisctic of session	*/
 				 * Something wrong with connection, recreate context
 				 */
 				if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "udp")) == NULL )
-				{
-					close(downloader.fd);
-					status = $LOG(STS$K_FATAL, "%s", clnt_spcreateerror(""));
-					break;
+				{					
+					$LOG(STS$K_ERROR, "%s. Trying to use TCP", clnt_spcreateerror("UDP"));
+
+					if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
+					{
+						close(downloader.fd);
+						status = $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
+						break;
+					}
 				}
+				$TRACE("STM-Downloader-%s", "RPC client context was re created");
 			}
 
 			/*
@@ -528,8 +548,8 @@ session_status s_status;	/* statisctic of session	*/
 				break;
 
 			/*
-			** If no torrent/updated torrent on server side
-			*/
+			 * If no torrent/updated torrent on server side
+			 */
 			if ( ans.status == STS$K_WARN )
 			{
 				$TRACE("STM-Downloader-%s", "RPC : No torrent/updated torrent of server");
@@ -539,8 +559,8 @@ session_status s_status;	/* statisctic of session	*/
 			$TRACE("STM-Downloader-RPC : torrent updated, received %d bytes\n%.255s...", ans.ti.TI_len, ans.ti.TI_val);
 
 			/*
-			** Construct torrent params and add it to session
-			*/
+			 * Construct torrent params and add it to session
+			 */
 			sprintf(&path[0], "%s%s", $ASCPTR(&runparams.spool), &CID[0]);
 
 			tp.save_path = &path[0];
@@ -557,8 +577,8 @@ session_status s_status;	/* statisctic of session	*/
 		}
 
 		/*
-		** Update statistic about libTorrent session
-		*/
+		 * Update statistic about libTorrent session
+		 */
 		if ( !s.wait_for_alert(time_duration(1000)) )
 			continue;
 
@@ -573,19 +593,13 @@ session_status s_status;	/* statisctic of session	*/
 				s_status.total_download,
 				s_status.total_upload,
 				s_status.num_peers);
-
-		/*
-		** Delete old (mean - unused corresponding *.dat files by agents) torrents
-		*/
-		//rem_old_torrents();
 	}
 
 	close(downloader.fd);
 	clnt_destroy (clnt);
 	s.abort();
 
-	$LOG(status, "%s", "Downloader was stopped");
-	return status;
+	return $LOG(status, "%s", "was stopped");
 }
 
 
@@ -594,65 +608,75 @@ session_status s_status;	/* statisctic of session	*/
  */
 int main(int argc, char* argv[])
 {
-struct sigaction act;               /* struct for redefine signal handler   */
+struct sigaction act;		/* struct for redefine signal handler   */
+int status = 0;
+pthread_t	purge_thd;	/* thread, which will delete old torrents
+				from libTorrnet Engine			*/
 
 	/*
-	** Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor
-	**  Use the sa_sigaction field because the handles has two additional parameters
-	**  The SA_SIGINFO flag tells sigaction() to use the sa_sigaction field, not sa_handler
-	**  The SA_RESTART flag tells sigaction() to recall interrupted system call after process signal
-	*/
+	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor
+	 *  Use the sa_sigaction field because the handles has two additional parameters
+	 *  The SA_SIGINFO flag tells sigaction() to use the sa_sigaction field, not sa_handler
+	 *  The SA_RESTART flag tells sigaction() to recall interrupted system call after process signal
+	 */
 	memset (&act, 0, sizeof(act));
 	act.sa_sigaction = &signal_handler;
 	act.sa_flags = SA_SIGINFO | SA_RESTART;
 	if ( sigaction(SIGUSR1, &act, NULL) == -1 )
 	{
-		$LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));
-		exit(1);
+		$LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));		
+		$LOG(STS$K_FATAL, "%s", "was not started");
+		exit(EXIT_FAILURE);
 	}
 
-/*
+/* ONLY FOR DEBUG
  *-----------------------------------------------------------------------------------------------------
- *						ONLY FOR DEBUG
  *
  * Create named pipe for sending content_id`s to STM-Downloader
  *
-remove("/tmp/stm-dwnldr-pipe");
-if ( mkfifo("/tmp/stm-dwnldr-pipe", 0777) )
-	return $LOG(STS$K_ERROR, "Named pipe \"%s\" creation failed : %s",	"/tmp/stm-dwnldr-pipe",
-										strerror(errno));
- *						END DEBUG
+	remove("/tmp/stm-dwnldr-pipe");
+	if ( mkfifo("/tmp/stm-dwnldr-pipe", 0777) )
+		return $LOG(STS$K_ERROR, "Named pipe \"%s\" creation failed : %s",	DWN_NP_NAME,
+											strerror(errno));
+ *
  *-----------------------------------------------------------------------------------------------------
+ * END OF DEBUG
  */
 
 	/*
-	* Is there a minimum arguments?
-	*/
+	 * Is there a minimum arguments?
+	 */
 /*	if ( argc < 2 )
 	{
 		usage();
-		exit(1);
+		exit(EXIT_FAILURE);
 	}
 */
 
 	/*
-	* Process command line arguments
-	*/
-	getparams(argc, argv);
-
-	/*
-	** Start downloader main function
-	*/
-	exit_flag = 0;
-	if ( start_downloader() != STS$K_SUCCESS )
-		exit(1);
-
-	/*
-	 * TODO create two threads - STM-Downloader
-	 * and remove old torrents
+	 * Process command line arguments
 	 */
+	getparams(argc, argv);
+	exit_flag = 0;
 
-	exit(0);
+	/*
+	 * Create thread which will remove old torrent files
+	 * from libTorrent Engine
+	 */
+	if ( pthread_create(&purge_thd, NULL, rem_old_torrents, NULL) )
+	{
+		$LOG(STS$K_FATAL, "Starting purge thread failure : %s", strerror(errno));
+		$LOG(STS$K_FATAL, "%s", "was not started");
+		exit(EXIT_FAILURE);
+	}
+
+	/*
+	 * Launch downloader main function
+	 */
+	status = start_downloader();
+	pthread_join(purge_thd, NULL);
+
+	exit((status == STS$K_SUCCESS) ? EXIT_SUCCESS : EXIT_FAILURE);
 }
 
 

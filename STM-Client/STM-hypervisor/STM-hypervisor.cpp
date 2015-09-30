@@ -394,7 +394,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	/*
 	 * Find already started process with 'content_id'
 	 */
-	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+/*	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 	{
 		if ( !strcmp(&(*it)->content_id[0], content_id) )
 		{
@@ -402,7 +402,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			break;
 		}
 	}	
-
+*/
 	/*
 	 * If agent not found - start new child STM-agent process
 	 */
