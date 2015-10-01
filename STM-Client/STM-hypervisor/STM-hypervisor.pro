@@ -11,3 +11,5 @@ HEADERS += \
     ../../StarLet.h \
     ../../STM-defines.h
 
+
+INCLUDEPATH += /media/sf_Works/Demos/Streaming-System

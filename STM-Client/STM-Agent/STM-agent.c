@@ -461,7 +461,7 @@ int status = 0, i, count;
 	/*
 	 * Free buffer pool preinitialization
 	 */
-	for (int i = 0; i < IOBUFCNT; i++)
+	for (i = 0; i < IOBUFCNT; i++)
 		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &count);
 
 
@@ -491,7 +491,114 @@ int status = 0, i, count;
 	return $LOG(status, "%d (%08x) : Streaming agent was stopped", pid, pid);
 }
 
+// TEMP, ONLY FOR DEBUG!!!!!
+int create_and_listen(int *sock, unsigned int port)
+{
+struct sockaddr_in local;       /* server socket address structure  */
+
+	/*
+	 * Create an TCP socket and checking that creation is success,
+	 *	otherwise return bad status and save error code
+	 */
+	if ( ( *sock = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
+		return $LOG(STS$K_FATAL, "Socket creation failure : %s", strerror(errno));
+
+	$TRACE("STM-Hypervisor-%s", "TCP Socket was created");
+
+	/*
+	 * Filling local address structure
+	 */
+	memset(&local, 0, sizeof(local));
+	local.sin_family = AF_INET;
+	local.sin_addr.s_addr = INADDR_ANY;
+	local.sin_port = htons(port);
+
+	/*
+	 * Trying to bind created TCP socket to specific port
+	 *	if bind fails - save error code and return bad status
+	 */
+	if ( bind(*sock, (struct sockaddr*)&local, sizeof(local)) == -1 )
+		return $LOG(STS$K_FATAL,"Binding socket to port %d failure : %s", port , strerror(errno));
+
+	$TRACE("STM-Hypervisor-Socket has binded to port %d", port);
+
+	/*
+	 * Switching socket to listening mode
+	 */
+	if( listen(*sock, 1) == -1 )
+		return $LOG(STS$K_FATAL, "Start listening is failed : %s", strerror(errno));
+
+	return $LOG(STS$K_SUCCESS, "Socket is listening port %d now", port);
+}
 
 void	main	()
 {
+int sock, client_sock = 0;
+unsigned int port = 6689, i = 0;
+struct sockaddr_in remote;          /* client socket address structure      */
+socklen_t len = sizeof(remote);     /* length of adress structure           */
+struct buffer
+{
+    unsigned int len;
+    char data[4096];
+}
+buf;
+
+char *tmp, content_id[STMS_K_MAXCIDLEN];
+
+
+	/*
+	 * Create, open and start listening TCP socket
+	 */
+	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
+		exit(EXIT_FAILURE);
+
+	/*
+	 * Accept incomming connection
+	 */
+	if ( ( client_sock = accept(sock, (struct sockaddr*)&remote, &len) ) == -1 )
+	{
+		$LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
+		exit(EXIT_FAILURE);
+	}
+	$TRACE("Accepted new connection on port %d from %s:%d",	port,
+								inet_ntoa(remote.sin_addr),
+								ntohs(remote.sin_port));
+
+	/*
+	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+	 */
+	for (i = 0; i < 4096; i++ )
+	{
+		if ( recv(client_sock, &buf.data[i], 1, 0) != 1 )
+		{
+			close(client_sock);
+			$LOG(STS$K_FATAL, "Receiving header from client %s:%d failure : %s",	inet_ntoa(remote.sin_addr),
+												ntohs(remote.sin_port),
+												strerror(errno));
+			exit(EXIT_FAILURE);
+		}
+
+		if ( ( i >= 4 ) && ( buf.data[i-3] == '\r' ) && ( buf.data[i-2] == '\n' ) &&
+			   ( buf.data[i-1] == '\r' ) && ( buf.data[i] == '\n' ) )
+		{
+			buf.len = i-3;
+			break;
+		}
+	}
+
+	$TRACE("Client request:\n%.*s\n", buf.len, &buf.data[0]);
+
+	/*
+	 * Parse HTTP-request for get content_id of channel
+	 */
+	tmp = strchr(&buf.data[0], '/');
+	tmp = strtok(tmp, " ");
+	sprintf(&content_id[0], "%s\0", tmp+1);
+	$TRACE("Requested content_id : \"%s\"", &content_id[0]);
+
+	start_stream_agent(&content_id[0], client_sock);
+
+
+
 }

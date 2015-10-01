@@ -23,3 +23,5 @@ DEPENDPATH += $$PWD/../../../../../usr/local/include
 
 LIBS += -lboost_system
 LIBS += -lpthread
+
+INCLUDEPATH += /media/sf_Works/Demos/Streaming-System

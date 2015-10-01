@@ -13,3 +13,5 @@ HEADERS += \
     ../../StarLet.h
 
 LIBS += -lpthread
+
+INCLUDEPATH += /media/sf_Works/Demos/Streaming-System

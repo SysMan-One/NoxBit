@@ -22,7 +22,9 @@
  *			-port_max
  *			-time_update
  *
- *	-host=192.168.2.166  -spool=torrent/ -keep=59 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
+ *	-host=192.168.2.166  -spool=/tmp/torrent/ -keep=300 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
+ *
+ *	185.74.220.78
  *
  * MODIFICATION HISTORY:
  *
@@ -41,12 +43,10 @@
 #include <list>
 
 /*
- * libTorrent stuff
+ * libTorrent
  */
-#include "libtorrent/entry.hpp"
-#include "libtorrent/bencode.hpp"
 #include "libtorrent/session.hpp"
-#include "libtorrent/alert_types.hpp"
+
 
 /*
  * Defines and icnludes for enable extend trace and logging
@@ -54,21 +54,24 @@
 #define		__TRACE__						/* Enable $TRACE facility macro				*/
 #define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"STM-Downloader"				/* Enable empty FAC prefix				*/
-#include	"/media/sf_Works/Demos/Streaming-System/StarLet.h"	/* Trace and logging utils				*/
-#include	"/media/sf_Works/Demos/Streaming-System/STM-defines.h"
+#include	"StarLet.h"						/* Trace and logging utils				*/
+#include	"STM-RPC/STM_Reqs.h"					/* For using RPC					*/
+
+// Name of Named Pipe
+#define     DWN_NP_NAME		"/tmp/stm-dwnldr-pipe"
 
 /*
  * Declarations for use command line arguments
  */
 struct	_runparams			/* Configuration vector */
 {
-	ASC		host,		/* An host address for RPC communication		*/
+	ASC		host,		/* A host address for RPC communication		*/
 			spool;		/* A directory root to keep accumulated files		*/
 	time_t		keep;		/* A time to keep torrent files in seconds		*/
 	unsigned int	trace,		/* Produce extensible diagnostic output			*/
 			port_min,	/* Bottom border of rang listen ports for libTorrent	*/
 			port_max,	/* Top border of rang listen ports for libTorrent	*/
-			time_update;	/* Interval for update torrent files			*/
+			time_update;	/* Interval for update torrent files on RPC		*/
 
 }
 runparams =
@@ -79,7 +82,7 @@ runparams =
 		1,
 		7881,
 		7889,
-		5
+		5,
 };
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
@@ -115,13 +118,15 @@ const char _usage [] =
 	"		-port_min\n"
 	"		-port_max\n"
 	"		-time_update\n"
+	"		-keep\n"
+
 };
 
 /*
  * Globals
  */
 using namespace libtorrent;		/* For except libTorrent::<some_class/method>	*/
-PROC_INFO downloader;			/* Information about Downloader process		*/
+int pipe_fd;				/* descriptor of named pipe			*/
 std::list<char*> ids;			/* List of content_ids				*/
 session s;				/* libTorrent Engine				*/
 error_code ec;				/* Store errors of working Engine		*/
@@ -257,24 +262,24 @@ struct timeval time_out;
 int bytes, status;
 
 	FD_ZERO(&read_s);
-	FD_SET(downloader.fd, &read_s);
+	FD_SET(pipe_fd, &read_s);
 	time_out.tv_sec = runparams.time_update; // one second for select
 	time_out.tv_usec = 0;			 //
 
 	/*
 	** Check if new content_id exist in pipe
 	*/
-	if ( (status = select(downloader.fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
+	if ( (status = select(pipe_fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
 	{
 		/*
 		** Read it
 		*/
-		if ( (bytes = read(downloader.fd, content_id, STMS_K_MAXCIDLEN)) == -1 )
+		if ( (bytes = read(pipe_fd, content_id, STMS_K_MAXCIDLEN)) == -1 )
 		{
 			/*
 			** Close named pipe and remove it
 			*/
-			close(downloader.fd);
+			close(pipe_fd);
 			remove(DWN_NP_NAME);
 			return $LOG(STS$K_FATAL, "Error while reading from Named pipe  \"%s\" : %s",	DWN_NP_NAME,
 													strerror(errno));
@@ -284,7 +289,7 @@ int bytes, status;
 	}
 	else if ( status == -1 )
 	{
-		close(downloader.fd);
+		close(pipe_fd);
 		remove(DWN_NP_NAME);
 		return $LOG(STS$K_FATAL, "Error while using 'select()' to Named pipe : %s",	DWN_NP_NAME,
 												strerror(errno));
@@ -316,55 +321,44 @@ int bytes, status;
  */
 void* rem_old_torrents (void *arg)
 {
-DIR	*dir;
-struct dirent *dent;
-struct ::stat	sb;
+std::vector<torrent_handle> ths;
+torrent_status st;
 time_t	now, past;
-char	buf[256];
 
-
-	// NOT REALIZED YET
-
-	while( !exit_flag )
-	{
-		sleep(5);
-	}
-
-	return NULL;
+	$TRACE("STM-Downloader-%s", "Purger thread was started");
 
 	/*
-	 * Try to open a spool's directory structure to reading
+	 * Check for expired and non-existent torrents
 	 */
-	if ( (dir = opendir ($ASCPTR(&runparams.spool))) )
+	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
 	{
-		time(&now);
-		past	= now - runparams.keep;
-		while ( dent = readdir (dir) )
+		for (std::vector<torrent_handle>::iterator it = ths.begin(); it != ths.end(); ++it)
 		{
-			//if ( strncasecmp (dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
-			//	continue;
+			st = it->status();
+			time(&now);
+			past = now - runparams.keep;
 
-			/*
-			 * Construct a full file specification
-			 */
-			sprintf(buf, "%.*s%s", $ASC(&runparams.spool), dent->d_name);
-
-			if ( ::stat(buf, &sb) )
-				$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
-			else
+			if ( (st.completed_time - past >= 0) && st.is_finished /* && torrent does_not_seeding */)
 			{
-				if ( (sb.st_mtime < past) )
-				{
-					if ( unlink(buf) )
-						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-					else	$TRACE ("Deleted : '%s'", buf);
-				}
+
+				$TRACE("STM-Downloader-Stats for %s:\n"
+					"total_upload = %u, all_time_upload = %u, num_connections = %u\n"
+					"num_seeds = %u, num_peers = %u, num_uploads = %u", st.name.c_str (),
+					st.total_upload, st.all_time_upload, st.num_connections,
+					st.num_seeds, st.num_peers, st.num_uploads);
+
+				s.remove_torrent(*it);
+
+				$TRACE("STM-Downloader-Torrent \"%s\" was removed", st.name.c_str());
 			}
 		}
 
-		closedir (dir);
+		/*
+		 * Sleep for save CPU ticks
+		 */
+		::sleep(10);
 	}
-	else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
+	return NULL;
 }
 
 
@@ -402,15 +396,9 @@ session_status s_status;	/* statisctic of session	*/
 	$LOG(STS$K_SUCCESS, "%s", "was started");
 
 	/*
-	 * Save process information
-	 */
-	downloader.pid = getpid();
-	downloader.ppid = getppid();	
-
-	/*
 	 * Open named pipe for get new content_ids
 	 */
-	if ( (downloader.fd = open(DWN_NP_NAME, O_RDONLY | O_NONBLOCK)) == -1 )
+	if ( (pipe_fd = open(DWN_NP_NAME, O_RDONLY | O_NONBLOCK)) == -1 )
 		return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s", DWN_NP_NAME, strerror(errno));
 
 	$TRACE("STM-Downloader-Named pipe \"%s\" is opened", DWN_NP_NAME);
@@ -424,7 +412,7 @@ session_status s_status;	/* statisctic of session	*/
 
 		if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
 		{
-			close(downloader.fd);
+			close(pipe_fd);
 			return $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
 		}
 	}
@@ -437,7 +425,7 @@ session_status s_status;	/* statisctic of session	*/
 	s.listen_on(std::make_pair(runparams.port_min, runparams.port_max), ec);
 	if ( ec.value() != 0 )
 	{
-		close(downloader.fd);
+		close(pipe_fd);
 		clnt_destroy (clnt);
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 	}
@@ -498,6 +486,7 @@ session_status s_status;	/* statisctic of session	*/
 			/*
 			 * Request torrent info, corresponding 'content_id'
 			 */
+			memset(&req, 0, sizeof(req));
 			req.cid.CID_len = strlen(*it);
 			req.cid.CID_val = *it;
 			memset(&ans, 0, sizeof(ans));
@@ -533,7 +522,7 @@ session_status s_status;	/* statisctic of session	*/
 
 					if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
 					{
-						close(downloader.fd);
+						close(pipe_fd);
 						status = $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
 						break;
 					}
@@ -595,7 +584,7 @@ session_status s_status;	/* statisctic of session	*/
 				s_status.num_peers);
 	}
 
-	close(downloader.fd);
+	close(pipe_fd);
 	clnt_destroy (clnt);
 	s.abort();
 

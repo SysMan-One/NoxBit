@@ -35,8 +35,8 @@
 #define		__TRACE__						/* Enable $TRACE facility macro				*/
 #define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"STM-Hypervisor"				/* Enable empty FAC prefix				*/
-#include	"/media/sf_Works/Demos/Streaming-System/StarLet.h"	/* Trace and logging utils				*/
-#include	"/media/sf_Works/Demos/Streaming-System/STM-defines.h"
+#include	"StarLet.h"						/* Trace and logging utils				*/
+#include	"STM-defines.h"
 
 
 /*
@@ -178,7 +178,7 @@ struct sockaddr_in local;       /* server socket address structure  */
 	 *	otherwise return bad status and save error code
 	 */
 	if ( ( *sock = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
-		return $LOG(STS$K_ERROR, "Socket creation failure : %s", strerror(errno));
+		return $LOG(STS$K_FATAL, "Socket creation failure : %s", strerror(errno));
 
 	$TRACE("STM-Hypervisor-%s", "TCP Socket was created");
 
@@ -195,7 +195,7 @@ struct sockaddr_in local;       /* server socket address structure  */
 	 *	if bind fails - save error code and return bad status
 	 */
 	if ( bind(*sock, (sockaddr*)&local, sizeof(local)) == -1 )
-		return $LOG(STS$K_ERROR,"Binding socket to port %d failure : %s", port , strerror(errno));
+		return $LOG(STS$K_FATAL,"Binding socket to port %d failure : %s", port , strerror(errno));
 
 	$TRACE("STM-Hypervisor-Socket has binded to port %d", port);
 
@@ -203,14 +203,30 @@ struct sockaddr_in local;       /* server socket address structure  */
 	 * Switching socket to listening mode
 	 */
 	if( listen(*sock, 1) == -1 )
-		return $LOG(STS$K_ERROR, "Start listening is failed : %s", strerror(errno));
+		return $LOG(STS$K_FATAL, "Start listening is failed : %s", strerror(errno));
 
 	return $LOG(STS$K_SUCCESS, "Socket is listening port %d now", port);
 }
 
 
 /*
- * Send new client socket descriptor to STM-agent
+ *++
+ *
+ *  DESCRIPTION:
+ *	Send new client socket descriptor to STM-agent by use Unix Domain Sockets
+ *
+ *  INPUT:
+ *      ipc_sock[in]	-	descriptor of Unix socket
+ *      *content_id[in]	-	string with content_id on channel
+ *	client_sock[in]	-	new connected client socket descriptor
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *
+ *--
  */
 int send_sock_descriptor(int ipc_sock, char *content_id, int client_sock)
 {
@@ -250,7 +266,7 @@ struct cmsghdr cmsg;	/* the control message, which will include the socket descr
 	 * Send control message via Unix Domain sockets
 	 */
 	if ( sendmsg(ipc_sock, &msg, 0) != vector.iov_len )
-		return $LOG(STS$K_ERROR, "Cannot send socket descriptor to STM-agent via IPC socket : %s", strerror(errno));
+		return $LOG(STS$K_FATAL, "Cannot send socket descriptor to STM-agent via IPC socket : %s", strerror(errno));
 
 	$TRACE("STM-Hypervisor-New socket descriptor was sent to agent with content_id \"%s\"", content_id);
 	return STS$K_SUCCESS;
@@ -294,7 +310,7 @@ int sent_bytes = 0;
 		 */
 		remove(DWN_NP_NAME);
 		if ( mkfifo(DWN_NP_NAME, 0777) )
-			return $LOG(STS$K_ERROR, "Named pipe \"%s\" creation failed : %s", DWN_NP_NAME,
+			return $LOG(STS$K_FATAL, "Named pipe \"%s\" creation failed : %s", DWN_NP_NAME,
 											   strerror(errno));
 
 		$TRACE("STM-Hypervisor-Named pipe \"%s\" is created", DWN_NP_NAME);
@@ -306,7 +322,7 @@ int sent_bytes = 0;
 		{
 			/* On any error */
 			case -1:
-				return $LOG(STS$K_ERROR, "Forking STM-Downloader failure : %s", strerror(errno));
+				return $LOG(STS$K_FATAL, "Forking STM-Downloader failure : %s", strerror(errno));
 
 			/* Child process branch (entry point) */
 			case 0:
@@ -314,13 +330,11 @@ int sent_bytes = 0;
 				 * Change name of process
 				 */
 				prctl(PR_SET_NAME, "STM-Downloader");
-
-				char* arg[2];
+				char *arg[2];
 				arg[0] = "STM-Downloader";
 				arg[1] = NULL;
-
 				if ( execve("../build-STM-Downloader-Desktop-Debug/STM-Downloader", arg, NULL) == -1)
-					return $LOG(STS$K_ERROR, "Starting STM-Downloader failure : %s", strerror(errno));
+					return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
 
 			/* Parent (continue after switch) branch */
 			default:
@@ -331,7 +345,7 @@ int sent_bytes = 0;
 				$TRACE("STM-Hypervisor-STM-Downloader forked with PID -- %d (%08x)", downloader.pid, downloader.pid);
 				downloader.ppid = getpid();
 				if ( (downloader.fd = open(DWN_NP_NAME, O_WRONLY)) == -1 )
-					return $LOG(STS$K_ERROR, "Cannot open Named pipe  \"%s\" : %s",	DWN_NP_NAME,
+					return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s",	DWN_NP_NAME,
 													strerror(errno));
 		}
 	}
@@ -350,7 +364,7 @@ int sent_bytes = 0;
 	{
 		close(downloader.fd);
 		remove(DWN_NP_NAME);
-		return $LOG(STS$K_ERROR, "Error while writing to Named pipe  \"%s\" : %s",	DWN_NP_NAME,
+		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  \"%s\" : %s",	DWN_NP_NAME,
 												strerror(errno));
 	}
 	$TRACE("STM-Hypervisor-Message to Named pipe  \"%s\" : %.*s",	DWN_NP_NAME,
@@ -401,8 +415,8 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			agent = *it;
 			break;
 		}
-	}	
-*/
+	}*/
+
 	/*
 	 * If agent not found - start new child STM-agent process
 	 */
@@ -417,14 +431,14 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 		 * Create IPC socket
 		 */
 		if ( socketpair(PF_UNIX, SOCK_STREAM, 0, socks) == -1 )
-			return $LOG(STS$K_ERROR, "IPC socket creation failed : %s", strerror(errno));
+			return $LOG(STS$K_FATAL, "IPC socket creation failed : %s", strerror(errno));
 		agent->fd = socks[0];
 
 		/*
 		 * Temp arguments for STM-agent
 		 */
 		char arg1[] = {"STM-Agent"};
-		char arg2[4];		
+		char arg2[4];
 		char *arg3 = NULL;
 		sprintf(&arg2[0], "%d", socks[1]);
 
@@ -435,14 +449,14 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 		{
 			/* On any error */
 			case -1:
-				return $LOG(STS$K_ERROR, "Forking Streaming agent failure : %s", strerror(errno));
+				return $LOG(STS$K_FATAL, "Forking Streaming agent failure : %s", strerror(errno));
 
 			/* STM-agent branch (entry point) */
 			case 0:
 				prctl(PR_SET_NAME, "STM-Agent");				
 				close(socks[0]);
 				if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &arg1[0], &arg2[0], arg3) == -1 )
-					return $LOG(STS$K_ERROR, "Starting STM-Agent failure : %s", strerror(errno));
+					return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 				//if ( execve("../build-STM-Agent-Desktop-Debug/STM-Agent", &arg, NULL) == -1)
 
 			/* Main branch */
@@ -459,7 +473,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	if ( send_sock_descriptor(agent->fd, content_id, client_sock) != STS$K_SUCCESS )
 	{
 		close(agent->fd);
-		return $LOG(STS$K_ERROR, "Error while writing to IPC socket : %s", strerror(errno));
+		return $LOG(STS$K_FATAL, "Error while writing to IPC socket : %s", strerror(errno));
 	}
 
 	return STS$K_SUCCESS;
@@ -504,8 +518,8 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 	act.sa_flags = SA_SIGINFO | SA_RESTART;
 	if ( sigaction(SIGCHLD, &act, NULL) == -1 )
 	{
-		$LOG(STS$K_ERROR, "Registering signal handler failure : %s", strerror(errno));
-		exit(1);
+		$LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));
+		exit(EXIT_FAILURE);
 	}
 
 	/*
@@ -519,7 +533,7 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 	if ( argc < 2 )
 	{
 		print_usage();
-		exit(0);
+		exit(EXIT_SUCCESS);
 	}
 
 	port = atoi(argv[1]);
@@ -528,7 +542,7 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 	 * Create, open and start listening TCP socket
 	 */
 	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
-		exit(1);
+		exit(EXIT_FAILURE);
 
 	/*
 	 * Main cycle of waiting incoming connection and send answer
@@ -540,8 +554,8 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 		 */
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 		{
-			$LOG(STS$K_ERROR, "Accepting connection failure : %s", strerror(errno));
-			exit(1);
+			$LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
+			exit(EXIT_FAILURE);
 		}
 		$TRACE("STM-Hypervisor-Accepted new connection on port %d from %s:%d",	port,
 											inet_ntoa(remote.sin_addr),
@@ -555,10 +569,10 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 			if ( recv(client_sock, &buf.data[i], 1, 0) != 1 )
 			{
 				close(client_sock);
-				$LOG(STS$K_ERROR, "Receiving header from client %s:%d failure : %s",	inet_ntoa(remote.sin_addr),
+				$LOG(STS$K_FATAL, "Receiving header from client %s:%d failure : %s",	inet_ntoa(remote.sin_addr),
 													ntohs(remote.sin_port),
 													strerror(errno));
-				exit(1);
+				exit(EXIT_FAILURE);
 			}
 
 			if ( ( i >= 4 ) && ( buf.data[i-3] == '\r' ) && ( buf.data[i-2] == '\n' ) &&
@@ -583,16 +597,16 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 		 * Start torrent downloader or add received cointent_id to exist process
 		 */
 		if ( start_downloader_process(&content_id[0]) != STS$K_SUCCESS )
-			exit(1);
+			exit(EXIT_FAILURE);
 
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
 		if ( start_streamer_process(&content_id[0], client_sock) != STS$K_SUCCESS )
-			exit(1);
+			exit(EXIT_FAILURE);
 	}
 
 	close(sock);
-	exit(0);
+	exit(EXIT_SUCCESS);
 }
 
