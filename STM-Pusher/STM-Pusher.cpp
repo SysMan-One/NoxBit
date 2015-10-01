@@ -155,7 +155,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	if ( !(1 & status) )
 		{
 		exit_flag = status;
-		pthread_exit(&status);
+		return	NULL;
 		}
 
 	/*
@@ -166,7 +166,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		$LOG(STS$K_ERROR, "opendir(%s) -> %d", $ASCPTR(&runparams.spool), errno);
 
 		exit_flag = status;
-		pthread_exit(&status);
+		return	NULL;
 		}
 
 	/*
@@ -278,8 +278,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Something went wrong ... set global exit_flag !!!
 	 */
 	exit_flag = status;
-	pthread_exit(&status);
-
+	return	NULL;
 }
 
 
@@ -347,9 +346,7 @@ char	fspec[NAME_MAX];
 	 * Something went wrong ... set global exit_flag !!!
 	 */
 	exit_flag = status;
-
-	pthread_exit(&status);
-
+	return	NULL;
 }
 
 

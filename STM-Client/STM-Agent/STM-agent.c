@@ -440,7 +440,7 @@ int start_stream_agent(char* content_id, int _vtsd)
 {
 pthread_t stream2vt_tid, stream4dat_tid, scanner_tid;
 char dir_name[PATH_MAX];
-int status = 0;
+int status = 0, i, count;
 
 	$LOG(STS$K_SUCCESS, "%d (%08x) : Streaming agent was started", getpid(), getpid());
 
@@ -457,6 +457,13 @@ int status = 0;
 
 	strcpy(content_id, content_id);
 	vtsd = _vtsd;
+
+	/*
+	 * Free buffer pool preinitialization
+	 */
+	for (int i = 0; i < IOBUFCNT; i++)
+		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &count);
+
 
 	/*
 	 * Create and launch scanning directory thread
