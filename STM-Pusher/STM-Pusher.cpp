@@ -312,25 +312,21 @@ char	fspec[NAME_MAX];
 			torrent_status st = i->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
 			sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
-/*
-			$TRACE("Stats for %s:%s", st.name.c_str (), st.is_seeding ? "Seeding" : "NOSeeding");
-
-			$TRACE("\ttotal_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
-				"num_peers = %u, num_uploads = %u, num_connections = %u",
-				st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
-				st.num_peers, st.num_uploads, st.num_connections);
-*/
 			/*
 			 * Query 'stat block' for the data file othe torrent
 			 */
 			if ( stat(fspec, &sb) )
 				{
-//				$TRACE("stat('%s') -> %d", fspec, errno);
-
 				/*
 				 * In case of any error - remove this torrent, assume that it has been deleted,
 				 * we request to delete torrent's files also
 				 */
+				$TRACE("\tstat('%s') -> %d,\ntotal_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
+						"num_peers = %u, num_uploads = %u, num_connections = %u",
+						fspec, errno,
+						st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
+						st.num_peers, st.num_uploads, st.num_connections);
+
 				s.remove_torrent(*i);
 				$LOG(STS$K_INFO, "Removed '%s'", fspec);
 				}
@@ -447,11 +443,14 @@ pthread_t	stid, ptid;
 //		return	$LOG(STS$K_INFO, "Usage: %s <options-list>\n" \
 //			"t\t\to stop the client, press return ...\n", argv[0]);
 
+	$LOG(STS$K_INFO, "Starting ... (build  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+
 	/*
 	 * Process command line arguments
 	 */
 	if ( ! (1 & (status = getparams(argc, argv))) )
 		return	status;
+
 
 	/*
 	 * Initalize session

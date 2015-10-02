@@ -21,6 +21,7 @@
 **	10-SEP-2015	RRL	Added facility prefix into the message is produce by %LOG() stuff.
 **	11-SEP-2015	RRL	Turn off annoyng diagnostic by using GCC's pragma.
 **	28-SEP-2015	RRL	Added $MOVQTAIL, $MOVQHEAD macros and corresponding routines.
+**	 2-OCT-2015	RRL	Accorind the GNUC C docs changed "__VA_ARGS__" to "## __VA_ARGS__"
 **
 **
 */
@@ -109,9 +110,9 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
 
 
 #ifdef	_DEBUG
-	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , __VA_ARGS__)
+	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
 #else
-	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, __VA_ARGS__)
+	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
 #endif
 
 
@@ -595,7 +596,7 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
 
 #ifdef	__TRACE__
-	#define $TRACE(fmt, ...)	starlet$trace(fmt, __FUNCTION__, __LINE__ , __VA_ARGS__)
+	#define $TRACE(fmt, ...)	starlet$trace(fmt, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
 #else
 	#define $TRACE(fmt, ...)	;
 #endif
