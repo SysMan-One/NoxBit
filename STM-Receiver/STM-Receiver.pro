@@ -3,8 +3,10 @@ CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
 
-QMAKE_LFLAGS += -static -static-libgcc
-LIBS	+= -static-libgcc
+CONFIG(release, debug|release)	{
+		LIBS	+= -static -static-libgcc
+}
+
 
 LIBS	+= -lpthread -lcrypto
 

@@ -55,6 +55,8 @@
 *	23-SEP-2015	RRL	Correct file duration computation from size bazed to time interval based.
 *	24-SEP-2015	RRL	Changed stream file name generation to using a current time clock.
 *	25-SEP-2015	RRL	Replaced select() with poll() to simplify code logic.
+*	 5-OCT-2015	RRL	Correct thread's termination, some cosmetic changes, added count of un-successfull I/O operations;
+*				recalculate the piece/chunk size during stream receiving.
 *
 *
 *--
@@ -143,7 +145,8 @@ RUNPARAMS runparams = {
 		"",
 		80,
 		{$ASCINI("/")},
-		{$ASCINI("http://217.12.199.132/announce")}
+		{$ASCINI("http://217.12.199.132/announce")},
+		13
 
 };
 
@@ -168,6 +171,7 @@ struct opts	{
 		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
 		{"filedt",	&runparams.filedt, sizeof(runparams.filedt),		OPTS$K_INT},
 		{"ltt",		&runparams.ltt, sizeof(runparams.ltt.sts),		OPTS$K_STR},
+		{"rtt",		&runparams.rtt, sizeof(runparams.rtt),			OPTS$K_INT},
 
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
@@ -461,28 +465,30 @@ char	*argp, *valp;
 
 void	outparams	(void)
 {
-	$LOG(STS$K_INFO, "\tspool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
-	$LOG(STS$K_INFO, "\tchname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
-	$LOG(STS$K_INFO, "\tcid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
-	$LOG(STS$K_INFO, "\tsource[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
+	$LOG(STS$K_INFO, "PARAM, spool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
+	$LOG(STS$K_INFO, "PARAM, chname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
+	$LOG(STS$K_INFO, "PARAM, cid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
+	$LOG(STS$K_INFO, "PARAM, source[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
 
-	$LOG(STS$K_INFO, "\tchunkdt\t= %u sec", runparams.chunkdt);
-	$LOG(STS$K_INFO, "\tfiledt\t= %u sec", runparams.filedt);
-	$LOG(STS$K_INFO, "\tkeep\t= %u sec", runparams.keep);
-
-
-	$LOG(STS$K_INFO, "\tbitrate\t= %u bytes per sec", runparams.bitrate);
-	$LOG(STS$K_INFO, "\tchunksz\t= %u octets", runparams.chunksz);
-	$LOG(STS$K_INFO, "\tfilesz\t= %u octets", runparams.filesz);
-
-	$LOG(STS$K_INFO, "\t%u piece per file", runparams.filesz / runparams.chunksz );
-
-	$LOG(STS$K_INFO, "\ttrace\t= %u", 1 == runparams.trace);
+	$LOG(STS$K_INFO, "PARAM, chunkdt\t= %u sec", runparams.chunkdt);
+	$LOG(STS$K_INFO, "PARAM, filedt\t= %u sec", runparams.filedt);
+	$LOG(STS$K_INFO, "PARAM, keep\t= %u sec", runparams.keep);
 
 
-	$LOG(STS$K_INFO, "\thostname\t= %s:%u", runparams.hostname, runparams.port);
-	$LOG(STS$K_INFO, "\tURI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
-	$LOG(STS$K_INFO, "\tLTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
+	$LOG(STS$K_INFO, "PARAM, bitrate\t= %u bytes per sec", runparams.bitrate);
+	$LOG(STS$K_INFO, "PARAM, chunksz\t= %u octets", runparams.chunksz);
+	$LOG(STS$K_INFO, "PARAM, filesz\t= %u octets", runparams.filesz);
+
+	$LOG(STS$K_INFO, "PARAM, %u piece per file", runparams.filesz / runparams.chunksz );
+
+	$LOG(STS$K_INFO, "PARAM, trace\t= %u", 1 == runparams.trace);
+
+
+	$LOG(STS$K_INFO, "PARAM, hostname\t= %s:%u", runparams.hostname, runparams.port);
+	$LOG(STS$K_INFO, "PARAM, URI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
+	$LOG(STS$K_INFO, "PARAM, LTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
+	$LOG(STS$K_INFO, "PARAM, RTT = %u secs", runparams.rtt);
+
 }
 
 /*
@@ -535,7 +541,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Try to connect a remote host
 	 */
-	for (i = 1; ; i++)
+	for (i = 1; i < 1024; i++)
 		{
 		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
 
@@ -583,21 +589,21 @@ struct pollfd pfd = {0, POLLIN, 0};
 	$LOG(STS$K_INFO, "Sent: '%.*s'", i, buf);
 
 	/*
-	 * Set socket mote to non-BLOCKED mode to performs a timeout handling
+	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 	 */
 	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
-		return	$LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
+		return	$LOG(STS$K_FATAL, "fcntl(O_NONBLOCK) -> %d", errno);
 
 	/*
 	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 	 */
-	for (i = 0; !exit_flag; )
+	for (i = 0; (!exit_flag) && (i < sizeof(buf)); )
 		{
 		/*
 		 * Wait for incoming data ...
 		 */
 		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
-			return	$LOG(STS$K_ERROR, "pollt() -> %d", errno);
+			return	$LOG(STS$K_ERROR, "poll() -> %d", errno);
 		else if ( !pfd.revents )
 			continue;
 		else if( !(pfd.revents & POLLIN) )
@@ -617,17 +623,19 @@ struct pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * <CR><LF><CR><LF> ?
 		 */
-		if ( (i >= 4 )
+		if ( status = ((i >= 4)
 			&& (buf[i-3] == '\r') && (buf[i-2] == '\n')
-			&& (buf[i-1] == '\r') && (buf[i] == '\n') )
+			&& (buf[i-1] == '\r') && (buf[i] == '\n')) )
 			break;
+		else	status = STS$K_FATAL;
 
 		i++;
 		}
 
-	$LOG(STS$K_INFO, "Recvd: '%.*s'", i, buf);
+	if ( !(status & 1) )
+		return	status;
 
-	return	STS$K_SUCCESS;
+	return	$LOG(STS$K_INFO, "Recvd: '%.*s'", i, buf);
 }
 
 /*
@@ -690,7 +698,9 @@ char	buf[256];
 		for (status = runparams.filedt + 3; status = sleep(status); );
 		}
 
-	pthread_exit(&status);
+	exit_flag = exit_flag ? exit_flag : status;
+
+	pthread_exit(&exit_flag);
 }
 
 /*
@@ -716,7 +726,7 @@ int	stream2file	(
 static	int fout = 0;
 static unsigned filelen = 0, chunklen = 0;
 static	struct timeval stime = {0,0}, etime = {0,0};
-unsigned restbytes = 0;
+unsigned restbytes = 0, status;
 static	SHA_CTX sha1;
 char	sfspec[256];
 
@@ -836,7 +846,12 @@ char	sfspec[256];
 
 	$LOG(STS$K_INFO, "Closed '%s', length = %u, pieces = %u", sfname, filelen, hashidx);
 
-	return	make_torrinfo	(filelen);
+	status = make_torrinfo	(filelen);
+
+	runparams.chunksz = filelen / runparams.chunkdt;
+	$TRACE("Set chunksz = %u octets", runparams.chunksz);
+
+	return	status;
 }
 
 /*
@@ -850,7 +865,7 @@ char	sfspec[256];
  */
 void *	receiver	(void)
 {
-int	status;
+int	status, idleloops;
 char	buf[4096];
 struct pollfd pfd = {0, POLLIN, 0};
 
@@ -858,19 +873,18 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Initate an HTTP session with source of the multimedia stream
 	 */
 	if ( !(1 & (status = open_http_stream(&pfd.fd))) )
-		{
-		$LOG(status, "open_http_stream() -> %d", status);
-		pthread_exit(&status);
-		}
+		return	$LOG(exit_flag = status, "open_http_stream() -> %d", status);
 
 	/*
 	 * So, at the point we must be ready to reading a multimedia data stream from the socket ...
 	 */
-	while ( !exit_flag )
+	for (idleloops = 0; (!exit_flag) && idleloops < 13; )
 		{
 		/*
 		 * Wait for incoming data ...
 		 */
+		idleloops++;
+
 		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
 			return	$LOG(STS$K_ERROR, "poll() -> %d", errno);
 		else if ( !pfd.revents )
@@ -893,22 +907,26 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 //		else	$TRACE("Got %u bytes", status);
 
+
 		if ( !(1 & stream2file(buf, status)))
 			{
 			$LOG(STS$K_ERROR, "stream2file(%u bytes)", status);
 			break;
 			}
+
+		/*
+		 * This loop was a useful ....
+		 */
+		idleloops = 0;
 		}
 
+	if ( idleloops )
+		exit_flag = $LOG(STS$K_ERROR, "Did not get any data after %u reading loops", idleloops);
+
 	if ( close(pfd.fd) )
-		$LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
+		exit_flag = $LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
 
-	/*
-	 * Something went wrong ... set global exit_flag !!!
-	 */
-	exit_flag = status;
-
-	pthread_exit(&status);
+	pthread_exit(&exit_flag);
 }
 
 
@@ -937,7 +955,7 @@ char	buf[16384];
 
 int	main	(int argc, char *argv[])
 {
-int	status, *pstatus;
+int	status;
 pthread_t rtid, ptid;
 
 	/*
@@ -986,10 +1004,10 @@ pthread_t rtid, ptid;
 	/*
 	 * Wait for exiting threads ...
 	 */
-	if ( status = pthread_join (rtid, &pstatus ))
+	if ( status = pthread_join (rtid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	if ( status = pthread_join (ptid, &pstatus ))
+	if ( status = pthread_join (ptid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
 	return	STS$K_SUCCESS;
