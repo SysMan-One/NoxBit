@@ -402,7 +402,7 @@ char	*argp, *valp;
 	*/
 	for ( i = 1; i < argc; i++ )
 		{
-		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+//		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
 
 		if ( *(argp = argv[i]) != '-')
 			{
@@ -440,20 +440,20 @@ char	*argp, *valp;
 			{
 			* ((int *)optstbl[j].ptr) = 1;
 
-			$TRACE("%s=%s", optstbl[j].name, "ON");
+//			$TRACE("%s=%s", optstbl[j].name, "ON");
 			}
 		else if ( optstbl[j].type == OPTS$K_INT )
 			{
 			* ((int *) optstbl[j].ptr) = atoi(valp);
 
-			$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
+//			$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
 			}
 		else if ( optstbl[j].type == OPTS$K_STR )
 			{
 			((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 			strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
 
-			$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+//			$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
 			}
 		else	{
 			$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
@@ -699,8 +699,6 @@ char	buf[256];
 		}
 
 	exit_flag = exit_flag ? exit_flag : status;
-
-	pthread_exit(&exit_flag);
 }
 
 /*
@@ -925,8 +923,6 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 	if ( close(pfd.fd) )
 		exit_flag = $LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
-
-	pthread_exit(&exit_flag);
 }
 
 
@@ -957,6 +953,8 @@ int	main	(int argc, char *argv[])
 {
 int	status;
 pthread_t rtid, ptid;
+
+	$LOG(STS$K_INFO, "Starting ... (build  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Is there a minimum arguments?

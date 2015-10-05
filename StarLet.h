@@ -21,7 +21,8 @@
 **	10-SEP-2015	RRL	Added facility prefix into the message is produce by %LOG() stuff.
 **	11-SEP-2015	RRL	Turn off annoyng diagnostic by using GCC's pragma.
 **	28-SEP-2015	RRL	Added $MOVQTAIL, $MOVQHEAD macros and corresponding routines.
-**	 2-OCT-2015	RRL	Accorind the GNUC C docs changed "__VA_ARGS__" to "## __VA_ARGS__"
+**	 2-OCT-2015	RRL	According the GNUC C docs changed "__VA_ARGS__" to "## __VA_ARGS__"
+**	 5-OCT-2015	RRL	Fixed bug with non-zero .head and .tail pointers in the queue in the $REM*() macros.
 **
 **
 */
@@ -183,8 +184,6 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
 		return	SS$_CANCEL;
 
-	*count = _que->count;
-
 	if ( _entold = _que->tail )
 		_entold->right	= _entnew;
 	else	_que->head	= _entnew;
@@ -299,6 +298,11 @@ ENTRY *	_entleft, * _entright = NULL;
 	if ( _que->count )
 		_que->count--;
 
+	/*
+	 * Reset head & tail if queue is empty
+	 */
+	if ( !_que->count )
+		_que->head = _que->tail = NULL;
 
 	/*
 	 * Release the spinlock
@@ -355,6 +359,12 @@ ENTRY *	_entleft = NULL, * _entright;
 
 	if ( _que->count )
 		_que->count--;
+
+	/*
+	 * Reset head & tail if queue is empty
+	 */
+	if ( !_que->count )
+		_que->head = _que->tail = NULL;
 
 	/*
 	 * Release the spinlock
