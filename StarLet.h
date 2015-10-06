@@ -23,6 +23,7 @@
 **	28-SEP-2015	RRL	Added $MOVQTAIL, $MOVQHEAD macros and corresponding routines.
 **	 2-OCT-2015	RRL	According the GNUC C docs changed "__VA_ARGS__" to "## __VA_ARGS__"
 **	 5-OCT-2015	RRL	Fixed bug with non-zero .head and .tail pointers in the queue in the $REM*() macros.
+**	 6-OCT-2015	RRL	Added $ATOMIC_INC(val), $ATOMIC_DEC(val)
 **
 **
 */
@@ -645,6 +646,15 @@ long nsec = time2->tv_nsec + time2->tv_nsec;
 	result_time->tv_sec = sec;
 	result_time->tv_nsec = nsec;
 }
+
+
+
+/*
+ * INCrement , DECrement ...
+ */
+#define	$ATOMIC_INC(val)	__sync_fetch_and_add (&val, 1)
+#define	$ATOMIC_DEC(val)	__sync_fetch_and_sub (&val, 1)
+
 
 #pragma GCC diagnostic pop
 #pragma	pack (pop)

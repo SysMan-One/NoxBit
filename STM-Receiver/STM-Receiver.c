@@ -139,7 +139,7 @@ RUNPARAMS runparams = {
 		0,
 		1,
 
-		7*13, 7, 7*5,
+		STMS$K_MINDELTA*13, STMS$K_MINDELTA, STMS$K_MINDELTA*5,
 
 		0,
 		"",
