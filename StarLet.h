@@ -24,6 +24,7 @@
 **	 2-OCT-2015	RRL	According the GNUC C docs changed "__VA_ARGS__" to "## __VA_ARGS__"
 **	 5-OCT-2015	RRL	Fixed bug with non-zero .head and .tail pointers in the queue in the $REM*() macros.
 **	 6-OCT-2015	RRL	Added $ATOMIC_INC(val), $ATOMIC_DEC(val)
+**	 7-OCT-2015	RRL	Fixed bug wit nsec addition in the __starlet$add_time();
 **
 **
 */
@@ -638,7 +639,7 @@ void	__starlet$dumphex	(const void *__fi, unsigned __li, void *src, unsigned sho
 inline static void __starlet$add_time(struct timespec* time1, struct timespec* time2, struct timespec* result_time)
 {
 time_t sec = time1->tv_sec + time2->tv_sec;
-long nsec = time2->tv_nsec + time2->tv_nsec;
+long nsec = time1->tv_nsec + time2->tv_nsec;
 
 	sec += nsec / 1000000000L;
 	nsec = nsec % 1000000000L;

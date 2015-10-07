@@ -11,6 +11,7 @@
 **	 1-SEP-2015	RRL	Added startlet$dumphex().
 **	11-SEP-2015	RRL	Some cosmetic changes, added some piece of routine's description.
 **	16-SEP-2015	RRL	Fixed incorrect severity status validation in the starlet$log[d]() routines.
+**	 7-OCT-2015	RRL	Added miliseconds in the timestamp, replace time() with clock_gettime ().
 **
 **
 */
@@ -52,17 +53,17 @@ char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
 unsigned char *srcp = src, low, high;
 unsigned olen, i, j;
 struct tm *tm_ptr;
-time_t now;
+struct timespec now;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
-	time(&now);
+	clock_gettime(CLOCK_REALTIME, &now);
 	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		__fi, __li);
 
 	puts(out);
@@ -140,20 +141,20 @@ void	starlet$trace	(
 			)
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u] "}, out[1024];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] "}, out[1024];
 unsigned olen;
 struct tm *tm_ptr;
-time_t now;
+struct timespec now;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
-	time(&now);
+	clock_gettime(CLOCK_REALTIME, &now);
 	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		__fi, __li);
 
 	/*
@@ -181,10 +182,10 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u %s%3s", out[1024];
+char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %s%3s", out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
-time_t now;
+struct timespec now;
 
 	/*
 	** Some sanity check
@@ -195,12 +196,12 @@ time_t now;
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
-	time(&now);
+	clock_gettime(CLOCK_REALTIME, &now);
 	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		fac, severity[sev]);
 
 	va_start (arglist, fmt);
@@ -225,10 +226,10 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u] %s%3s"}, out[1024];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] %s%3s"}, out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
-time_t now;
+struct timespec now;
 
 	/*
 	** Some sanity check
@@ -239,12 +240,12 @@ time_t now;
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
-	time(&now);
+	clock_gettime(CLOCK_REALTIME, &now);
 	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		__fi, __li, fac, severity[sev]);
 
 	va_start (arglist, __li);
