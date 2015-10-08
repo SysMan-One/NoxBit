@@ -3,8 +3,6 @@ CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
 
-INCLUDEPATH	+= ../../
-
 SOURCES += \
     STM-agent.c \
     ../../StarLet.c
@@ -14,4 +12,4 @@ HEADERS += \
 
 LIBS += -lpthread -lrt
 
-INCLUDEPATH += /media/sf_Works/Demos/Streaming-System
+INCLUDEPATH += ../../

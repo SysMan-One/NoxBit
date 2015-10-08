@@ -34,7 +34,7 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-agent"		/* Enable empty FAC prefix				*/
+#define		__FAC__	"STMA"			/* Enable empty FAC prefix				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -54,7 +54,7 @@ runparams =
 		{$ASCINI("test_id")},
 		{$ASCINI("/tmp/torrent")},
 		40,
-		1,
+		1
 };
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
@@ -102,6 +102,7 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	256		/* A total number of buffers			*/
+#define NBUFCNT		128		/* Count of network output buffers		*/
 
 struct _stm_buf				/* One item of Stream buffer			*/
 {
@@ -145,7 +146,7 @@ char	*argp, *valp;
 	 */
 	for (i = 1; i < argc; i++)
 	{
-		$TRACE("STM-Agent-%d (%08x) : Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+		$TRACE("STMA-%d (%08x) : Processing argument #%u/%u = '%s'", pid, pid, i, argc, argv[i]);
 
 		if ( *(argp = argv[i]) != '-')
 		{
@@ -183,18 +184,18 @@ char	*argp, *valp;
 		{
 			case OPTS$K_INT:
 				*((int *)optstbl[j].ptr) = atoi(valp);
-				$TRACE("STM-Agent-%d (%08x) : %s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
+				$TRACE("STMA-%d (%08x) : %s=%d", pid, pid, optstbl[j].name, * ((int *) optstbl[j].ptr));
 				break;
 
 			case OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("STM-Agent-%d (%08x) : %s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+				$TRACE("STMA-%d (%08x) : %s='%s'", pid, pid, optstbl[j].name, $ASCPTR(optstbl[j].ptr));
 				break;
 
 			case OPTS$K_OPT:
 				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE("STM-Agent-%d (%08x) : %s=%s", optstbl[j].name, "ON");
+				$TRACE("STMA-%d (%08x) : %s=%s", pid, pid, optstbl[j].name, "ON");
 				break;
 
 			default:
@@ -275,7 +276,7 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 		/*
 		 * Sleep for chunk delta time
 		 */
-		sleep(runparams.keep);
+		sleep(5);
 	}
 
 	$TRACE("STM-Agent-%d (%08x) : Purge thread for \"%s\" was stopped", pid, pid, dir_name);
@@ -498,8 +499,6 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 				}
 				//else	$TRACE("STM-Agent-%d (%08x) : Send 'start sending' signal, busy buffers pool count %d", pid, pid, count);
 			}
-
-
 		}
 	}	
 	return status;
@@ -697,8 +696,9 @@ struct _stm_buf	*sbuf;
 	/*
 	 * Set netwotk buffer size
 	 */
-	i = IOBUFSZ * 16;
-	status = setsockopt(client_sock, SOL_SOCKET, SO_SNDBUF, &i, sizeof(i));
+	i = IOBUFSZ * NBUFCNT;
+	if ( setsockopt(client_sock, SOL_SOCKET, SO_SNDBUF, &i, sizeof(i)) == -1 )
+		$LOG(STS$K_ERROR, "%d (%08x) : Set option SO_SNDBUF failed : %s", pid, pid, strerror(errno));
 
 	/*
 	 * Send header of answer to client
@@ -853,7 +853,7 @@ char dir_name[PATH_MAX];
 	if ( argc < 2 )
 	{
 		//usage();
-		printf("Used default parameters");
+		printf("Used default parameters\n");
 	}
 	else
 	{

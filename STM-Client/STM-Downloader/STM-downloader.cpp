@@ -36,12 +36,13 @@
  *
  *--
  */
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <string.h>
-#include <pthread.h>
-#include <list>
+#include	<sys/types.h>
+#include	<sys/stat.h>
+#include	<unistd.h>
+#include	<string.h>
+#include	<poll.h>
+#include	<pthread.h>
+#include	<list>
 
 /*
  * libTorrent
@@ -54,7 +55,7 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Downloader"	/* Enable empty FAC prefix				*/
+#define		__FAC__	"STMD"			/* Enable empty FAC prefix				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
@@ -177,7 +178,7 @@ char	*argp, *valp;
 	 */
 	for (i = 1; i < argc; i++)
 	{
-		$TRACE("STM-Downloader-Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+		$TRACE("STMD-Processing argument #%u/%u = '%s'", i, argc, argv[i]);
 
 		if ( *(argp = argv[i]) != '-')
 		{
@@ -215,18 +216,18 @@ char	*argp, *valp;
 		{
 			case OPTS$K_INT:
 				*((int *)optstbl[j].ptr) = atoi(valp);
-				$TRACE("STM-Downloader-%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
+				$TRACE("STMD-%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
 				break;
 
 			case OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("STM-Downloader-%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+				$TRACE("STMD-%s='%s'", optstbl[j].name, $ASCPTR(optstbl[j].ptr));
 				break;
 
 			case OPTS$K_OPT:
 				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE("STM-Downloader-%s=%s", optstbl[j].name, "ON");
+				$TRACE("STMD-%s=%s", optstbl[j].name, "ON");
 				break;
 
 			default:
@@ -235,7 +236,6 @@ char	*argp, *valp;
 	}
 	return	STS$K_SUCCESS;
 }
-
 
 /*
  *
@@ -256,19 +256,15 @@ char	*argp, *valp;
  */
 int read_from_pipe(char *content_id)
 {
-fd_set read_s;
-struct timeval time_out;
 int bytes, status;
+struct pollfd pfd = {pipe_fd, POLLIN, 0};
 
-	FD_ZERO(&read_s);
-	FD_SET(pipe_fd, &read_s);
-	time_out.tv_sec = runparams.time_update;
-	time_out.tv_usec = 0;
+	memset(content_id, '\0', STMS_K_MAXCIDLEN);
 
 	/*
 	** Check if new content_id exist in pipe
 	*/
-	if ( (status = select(pipe_fd + 1, &read_s, NULL, NULL, &time_out)) > 0 )
+	if ( (status = poll(&pfd, 1, 5000)) > 0 )
 	{
 		/*
 		** Read it
@@ -280,24 +276,25 @@ int bytes, status;
 			*/
 			close(pipe_fd);
 			remove($ASCPTR(&runparams.pipe_name));
-			return $LOG(STS$K_FATAL, "Error while reading from Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
-													strerror(errno));
+			return $LOG(STS$K_FATAL, "read (\"%s\") : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
 		}
 		else if ( bytes )		
-			return $LOG(STS$K_SUCCESS, "Received new content_id : \"%s\"", content_id);
+		{
+			$TRACE("STMD-Received new content_id : \"%s\"", content_id);
+			return STS$K_SUCCESS;
+		}
 	}
 	else if ( status == -1 )
 	{
 		close(pipe_fd);
 		remove($ASCPTR(&runparams.pipe_name));
-		return $LOG(STS$K_FATAL, "Error while using 'select()' to Named pipe : %s",	$ASCPTR(&runparams.pipe_name),
-												strerror(errno));
+		return $LOG(STS$K_FATAL, "poll (\"%s\") : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
 	}
 
 	/*
 	** No data available but all good, return status - Warning
 	*/
-	return STS$K_WARN; //$LOG(STS$K_WARN, "%s", "No new data available from Named pipe");
+	return STS$K_WARN;
 }
 
 
@@ -324,23 +321,23 @@ std::vector<torrent_handle> ths;
 torrent_status st;
 time_t	now, past;
 
-	$TRACE("STM-Downloader-%s", "Purger thread was started");
+	$LOG(STS$K_SUCCESS, "%s", "Purger was started");
 
 	/*
 	 * Check for expired and non-existent torrents
 	 */
 	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
 	{
-		for (std::vector<torrent_handle>::iterator it = ths.begin(); it != ths.end(); ++it)
+		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it)
 		{
 			st = it->status();
 			time(&now);
 			past = now - runparams.keep;
 
-			if ( (st.completed_time - past >= 0) && st.is_finished /*&& torrent does_not_seeding */)
+			if ( (st.completed_time - past >= 0) && st.is_finished /* && torrent does_not_seeding */)
 			{
 
-				$TRACE("STM-Downloader-Stats for %s:\n"
+				$TRACE("STMD-Stats for %s:\n"
 					"total_download = %u, all_time_download = %u\n"
 					"total_upload = %u, all_time_upload = %u, num_connections = %u\n"
 					"num_seeds = %u, num_peers = %u, num_uploads = %u",
@@ -351,15 +348,17 @@ time_t	now, past;
 
 				s.remove_torrent(*it);
 
-				$TRACE("STM-Downloader-Torrent \"%s\" was removed", st.name.c_str());
+				$TRACE("STMD-Torrent \"%s\" removed", st.name.c_str());
 			}
 		}
 
 		/*
 		 * Sleep for save CPU ticks
 		 */
-		::sleep(runparams.keep);
+		::sleep(5);
 	}
+
+	$LOG(STS$K_SUCCESS, "%s", "Purger was stopped");
 	return NULL;
 }
 
@@ -406,7 +405,7 @@ session_status s_status;	/* statisctic of session	*/
 		return NULL;
 	}
 
-	$TRACE("STM-Downloader-Named pipe \"%s\" is opened", $ASCPTR(&runparams.pipe_name));
+	$TRACE("STMD-Named pipe \"%s\" is opened", $ASCPTR(&runparams.pipe_name));
 
 	/*
 	 * Create ONC RPC context
@@ -423,7 +422,7 @@ session_status s_status;	/* statisctic of session	*/
 		}
 	}
 
-	$TRACE("STM-Downloader-%s", "RPC client context was created");
+	$TRACE("STMD-%s", "RPC client context was created");
 
 	/*
 	 * Create libTorent session and start listen
@@ -437,7 +436,7 @@ session_status s_status;	/* statisctic of session	*/
 		return NULL;
 	}
 
-	$TRACE("STM-Downloader-libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
+	$TRACE("STMD-libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
 
 	/*
 	 * Main cycle of waiting new contnet_ids and requesting new/updating exist torrents
@@ -462,7 +461,7 @@ session_status s_status;	/* statisctic of session	*/
 					status = 1;
 					free(*it);
 					ids.remove(*it);
-					$TRACE("STM-Downloader-Content_id \"%s\" was removed from list", &CID[0]);
+					$TRACE("STMD-Content_id \"%s\" removed", &CID[0]);
 					break;
 				}
 			}
@@ -475,13 +474,13 @@ session_status s_status;	/* statisctic of session	*/
 				tmp = (char*)malloc(sizeof(strlen(&CID[0])));
 				strcpy(tmp, &CID[0]);
 				ids.push_back(tmp);
-				$TRACE("STM-Downloader-Content_id \"%s\" was added to list", &CID[0]);
+				$TRACE("STMD-Content_id \"%s\" added", &CID[0]);
 			}
 		}
 
 		if ( ids.empty() )
 		{
-			$TRACE("STM-Downloader-%s", "Waiting first content_id...");
+			$TRACE("STMD-%s", "Waiting content_id...");
 			continue;
 		}
 
@@ -534,7 +533,7 @@ session_status s_status;	/* statisctic of session	*/
 						break;
 					}
 				}
-				$TRACE("STM-Downloader-%s", "RPC client context was re created");
+				$TRACE("STMD-%s", "RPC client context was recreated");
 			}
 
 			/*
@@ -548,11 +547,11 @@ session_status s_status;	/* statisctic of session	*/
 			 */
 			if ( ans.status == STS$K_WARN )
 			{
-				$TRACE("STM-Downloader-%s", "RPC : No torrent/updated torrent of server");
+				$TRACE("STMD-%s", "RPC : No torrent/updated torrent of server");
 				continue;
 			}
 
-			$TRACE("STM-Downloader-RPC : torrent updated, received %d bytes...", ans.ti.TI_len);
+			$TRACE("STMD-RPC : Torrent updated, received %d bytes...", ans.ti.TI_len);
 
 			/*
 			 * Construct torrent params and add it to session
@@ -580,7 +579,7 @@ session_status s_status;	/* statisctic of session	*/
 
 		s_status = s.status();
 
-		$TRACE("STM-Downloader-Session status:\n"
+		$TRACE("STMD-Session status:\n"
 			"Download rate: %d byte/s,   Upload rate: %d byte/s\n"
 			"Total download: %d bytes,   Total upload: %d bytes\n"
 			"Peers: %d\n",
@@ -620,11 +619,7 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	act.sa_sigaction = &signal_handler;
 	act.sa_flags = SA_SIGINFO | SA_RESTART;
 	if ( sigaction(SIGUSR1, &act, NULL) == -1 )
-	{
-		$LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));		
-		$LOG(STS$K_FATAL, "%s", "was not started");
-		exit(EXIT_FAILURE);
-	}
+		return $LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));
 
 	/*
 	 * Is there a minimum arguments?
@@ -632,7 +627,7 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	if ( argc < 2 )
 	{
 		usage();
-		printf("Used default parameters");
+		printf("Used default parameters\n\n");
 	}
 	else
 	{
@@ -649,21 +644,13 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	 * from libTorrent Engine
 	 */
 	if ( pthread_create(&purger_tid, NULL, rem_old_torrents, NULL) )
-	{
-		$LOG(STS$K_FATAL, "Starting purge thread failure : %s", strerror(errno));
-		$LOG(STS$K_FATAL, "%s", "was not started");
-		exit(EXIT_FAILURE);
-	}
+		$LOG(STS$K_FATAL, "Starting purger failure : %s", strerror(errno));
 
 	/*
 	 * Launch downloader main function
 	 */
 	if ( pthread_create(&dwnldr_tid, NULL, start_downloader, NULL) )
-	{
-		$LOG(STS$K_FATAL, "Starting downloader thread failure : %s", strerror(errno));
-		$LOG(STS$K_FATAL, "%s", "was not started");
-		exit(EXIT_FAILURE);
-	}
+		return $LOG(STS$K_FATAL, "Starting downloader failure : %s", strerror(errno));
 
 	/*
 	 *  Wait threads...
@@ -671,7 +658,7 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	pthread_join(purger_tid, NULL);
 	pthread_join(dwnldr_tid, NULL);
 
-	exit(EXIT_SUCCESS);
+	return STS$K_SUCCESS;
 }
 
 
