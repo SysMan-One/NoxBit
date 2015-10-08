@@ -11,6 +11,7 @@
  *  CREATION DATE: 31-AUG-2015
  *
  *  MODIFICATION HISTORY:
+ *	 8-OCT-2015	RRL	Some cosmetic changes.
  *
  *	NONE
  *
@@ -27,6 +28,7 @@
 #include	<poll.h>
 #include	<fcntl.h>
 #include	<time.h>
+#include	<sys/stat.h>
 
 
 /*
@@ -34,7 +36,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STMA"			/* Enable empty FAC prefix				*/
+#define		__FAC__	"%STMAGNT"		/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STMAGNT: "		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -104,6 +107,8 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 #define	IOBUFCNT	256		/* A total number of buffers			*/
 #define NBUFCNT		128		/* A total number of network output buffers	*/
 
+#define	IOTMO		5000		/* I/O timeout in milliseconds			*/
+
 struct _stm_buf				/* One item of Stream buffer			*/
 {
 	ENTRY	links;			/* Left, right links, used by queue macros	*/
@@ -146,7 +151,7 @@ char	*argp, *valp;
 	 */
 	for (i = 1; i < argc; i++)
 	{
-		$TRACE("STMA-%d (%08x) : Processing argument #%u/%u = '%s'", pid, pid, i, argc, argv[i]);
+		$TRACE(__TFAC__ "%d (%08x) : Processing argument #%u/%u = '%s'", pid, pid, i, argc, argv[i]);
 
 		if ( *(argp = argv[i]) != '-')
 		{
@@ -184,18 +189,18 @@ char	*argp, *valp;
 		{
 			case OPTS$K_INT:
 				*((int *)optstbl[j].ptr) = atoi(valp);
-				$TRACE("STMA-%d (%08x) : %s=%d", pid, pid, optstbl[j].name, * ((int *) optstbl[j].ptr));
+				$TRACE(__TFAC__ "%d (%08x) : %s=%d", pid, pid, optstbl[j].name, * ((int *) optstbl[j].ptr));
 				break;
 
 			case OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("STMA-%d (%08x) : %s='%s'", pid, pid, optstbl[j].name, $ASCPTR(optstbl[j].ptr));
+				$TRACE(__TFAC__ "%d (%08x) : %s='%s'", pid, pid, optstbl[j].name, $ASCPTR(optstbl[j].ptr));
 				break;
 
 			case OPTS$K_OPT:
 				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE("STMA-%d (%08x) : %s=%s", pid, pid, optstbl[j].name, "ON");
+				$TRACE(__TFAC__ "%d (%08x) : %s=%s", pid, pid, optstbl[j].name, "ON");
 				break;
 
 			default:
@@ -229,7 +234,7 @@ struct stat	sb;
 time_t	now, past;
 char	buf[NAME_MAX], *dir_name = (char*)arg;
 
-	$TRACE("STM-Agent-%d (%08x) : Purge thread for \"%s\" was started", pid, pid, dir_name);
+	$TRACE(__TFAC__ "%d (%08x) : Purge thread for \"%s\" was started", pid, pid, dir_name);
 
 	while ( !exit_flag )
 	{
@@ -244,13 +249,13 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 
 			while ( (dent = readdir(dir)) && !exit_flag )
 			{
-				if ( !strstr(&dent->d_name[0], ".dat") )
+				if ( !strstr(dent->d_name, ".dat") )
 					continue;
 
 				/*
 				 * Construct a full file specification
 				 */
-				sprintf(&buf[0], "%s/%s", dir_name, &dent->d_name[0]);
+				sprintf(buf, "%s/%s", dir_name, dent->d_name);
 
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
@@ -260,7 +265,7 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 					{
 						if ( unlink(buf) )
 							$LOG (STS$K_ERROR, "%d (%08x) : unlink('%s') : %s", pid, pid, buf, strerror(errno));
-						else	$TRACE ("STM-Agent-%d (%08x) : Deleted : '%s'", pid, pid, buf);
+						else	$TRACE(__TFAC__ "%d (%08x) : Deleted : '%s'", pid, pid, buf);
 					}
 				}
 			}
@@ -279,7 +284,7 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 		sleep(5);
 	}
 
-	$TRACE("STM-Agent-%d (%08x) : Purge thread for \"%s\" was stopped", pid, pid, dir_name);
+	$TRACE(__TFAC__ "%d (%08x) : Purge thread for \"%s\" was stopped", pid, pid, dir_name);
 }
 
 
@@ -302,25 +307,19 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
  */
 int read_from_ipc_socket(int ipc_sock, int *client_sock)
 {
-fd_set read_s;
-struct timeval time_out;
 int bytes, status;
 char cid[STMS_K_MAXCIDLEN];
-
-	FD_ZERO(&read_s);
-	FD_SET(ipc_sock, &read_s);
-	time_out.tv_sec = 5;		// one second for select
-	time_out.tv_usec = 0;		//
+struct pollfd pfd = {ipc_sock, POLLIN, 0};
 
 	/*
-	 * Check if new socket descriptor in ipc socket
+	 * Wait for a new data in the IPC socket ...
 	 */
-	if ( (status = select(ipc_sock + 1, &read_s, NULL, NULL, &time_out)) > 0 )
+	if ( (status = poll(&pfd, 1, IOTMO)) > 0 )
 	{
 		/*
 		 * Read it
 		 */
-		if ( (bytes = recv_sock_descriptor(ipc_sock, &cid[0], client_sock)) == -1 )
+		if ( (bytes = recv_sock_descriptor(ipc_sock, cid, client_sock)) == -1 )
 		{
 			/*
 			 * Close named pipe and remove it
@@ -437,12 +436,12 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 		{
 		/*	if ( (status = pthread_cond_signal(&start_sending_sign)) )
 			{
-				$LOG(status = STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
+				status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 				break;
 			}
-			else	$TRACE("STM-Agent-%d (%08x) : Send 'start sending' signal, free buffers pool count %d", pid, pid, count);
+			else	$TRACE(__TFAC__ "%d (%08x) : Send 'start sending' signal, free buffers pool count %d", pid, pid, count);
 
-			$TRACE("STM-Agent-%d (%08x) : No ready buffer to read, start waiting", pid, pid);
+			$TRACE(__TFAC__ "%d (%08x) : No ready buffer to read, start waiting", pid, pid);
 		*/
 			/*
 			 * Start waiting for <buf_delay> time interval.
@@ -458,19 +457,19 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 			if ( status && (status != ETIMEDOUT) )
 			{
-				$LOG(status = STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+				status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
-			//else	$TRACE("STM-Agent-%d (%08x) : Wake-up on 'start reading' signal", pid, pid);
+			//else	$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start reading' signal", pid, pid);
 		}
 
 		/*
 		* Try to read a next portion into the buffer
 		*/
 		if ( (sbuf->len = fread(&sbuf->buf[0], 1, IOBUFSZ, file)) < 0 )
-		{			
+		{
 			$INSQHEAD(&free_bufs, sbuf, &count);
-			$LOG(status = STS$K_ERROR, "%d (%08x) : fread() error : %s", pid, pid, strerror(errno));
+			status = $LOG( STS$K_ERROR, "%d (%08x) : fread() error : %s", pid, pid, strerror(errno));
 			break;
 		}
 		else if ( !sbuf->len ) /* EOF ? Return buffer into the pool */
@@ -486,7 +485,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			*/
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
 			{
-				$LOG(status = STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
+				status = $LOG( STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
 				break;
 			}
 
@@ -494,13 +493,13 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
 				{
-					$LOG(status = STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
+					status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 					break;
 				}
-				//else	$TRACE("STM-Agent-%d (%08x) : Send 'start sending' signal, busy buffers pool count %d", pid, pid, count);
+				//else	$TRACE(__TFAC__ "%d (%08x) : Send 'start sending' signal, busy buffers pool count %d", pid, pid, count);
 			}
 		}
-	}	
+	}
 	return status;
 }
 
@@ -535,65 +534,62 @@ char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
 
-	$TRACE("STM-Agent-%d (%08x) : Scanning thread for dir \"%s\" was started", pid, pid, dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Scanning thread for dir \"%s\" was started", pid, pid, dirname);
 
 	/*
 	 * Init inotify and add watching
 	 */
 	if ( (fd = inotify_init()) == -1 )
 	{
-		$LOG(STS$K_ERROR, "%d (%08x) : inotify_init() failure : %s", pid, pid, dirname, strerror(errno));
-		exit_flag = 1;
+		$LOG(exit_flag = STS$K_ERROR, "%d (%08x) : inotify_init() failure : %s", pid, pid, dirname, strerror(errno));
 		return NULL;
 
 	}
 
 	if ( (wd = inotify_add_watch(fd, dirname, /*IN_CREATE | IN_MOVED_TO |*/ IN_CLOSE_WRITE)) == -1 )
 	{
-		$LOG(STS$K_FATAL, "%d (%08x) : inotify_add_watch() failure -> %s", pid, pid, strerror(errno));
-		exit_flag = 1;
+		$LOG(exit_flag = STS$K_FATAL, "%d (%08x) : inotify_add_watch() failure -> %s", pid, pid, strerror(errno));
 		return	NULL;
 	}
 	pfd.fd = fd;
-	$TRACE("STM-Agent-%d (%08x) : Inotify registered", pid, pid);
+	$TRACE(__TFAC__ "%d (%08x) : Inotify registered, pfd.fd = %d", pid, pid, pfd.fd);
 
 	/*
 	 * Save path to the directory with torrent files with specified content_id and open it
 	 */
 	if ( (dir = opendir(dirname)) == NULL )
 	{
-		$LOG(STS$K_ERROR, "%d (%08x) : Opening directory \"%s\" failure : %s", pid, pid, dirname, strerror(errno));
-		exit_flag = 1;
+		$LOG(exit_flag = STS$K_ERROR, "%d (%08x) : Opening directory \"%s\" failure : %s", pid, pid, dirname, strerror(errno));
 		return NULL;
 	}
 
-	$TRACE("STM-Agent-%d (%08x) : Dir \"%s\" is opened", pid, pid, dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is opened", pid, pid, dirname);
 
 	/*
 	 * Read files in directory and copy to stream buffer
-	 */	
+	 */
 	while ( (dent = readdir(dir)) && !exit_flag )
-	{		
+	{
 		if ( !strstr(&dent->d_name[0], ".dat") )
 			continue;
 
 		/*
 		 * Open next file in directory
 		 */
-		sprintf(&filename[0], "%s/%s", dirname, &dent->d_name[0]);
-		if ( (file = fopen(&filename[0], "rb")) == NULL )
+		sprintf(filename, "%s/%s", dirname, dent->d_name);
+		if ( (file = fopen(filename, "rb")) == NULL )
 		{
-			$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, pid, &filename[0], strerror(errno));
+			$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, pid, filename, strerror(errno));
 			continue;
 		}
-		$TRACE("STM-Agent-%d (%08x) : File \"%s\" is opened", pid, pid,  &filename[0]);
+		$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is opened", pid, pid,  filename);
 
 		/*
 		 *  Reading file to stream buffer
 		 */
 		if ( read_stream4dat(file) == STS$K_ERROR )
 		{
-			$LOG(STS$K_ERROR, "%d (%08x) : Error while reading from file \"%s\" : %s", pid, pid, &filename[0], strerror(errno));
+			$LOG(STS$K_ERROR, "%d (%08x) : Error while reading from file \"%s\" : %s", pid, pid, filename, strerror(errno));
 			continue;
 		}
 
@@ -601,7 +597,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		 * Close file
 		 */
 		fclose(file);
-		$TRACE("STM-Agent-%d (%08x) : File \"%s\" is closed", pid, pid, &filename[0]);
+		$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is closed", pid, pid, filename);
 	}
 	closedir(dir);
 
@@ -613,15 +609,15 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * Get new file
 		 */
-		$TRACE("STM-Agent-%d (%08x) : Waiting notify...", pid, pid);
-		if( (status = poll(&pfd, 1, 5000)) <= 0 )
+		$TRACE(__TFAC__ "%d (%08x) : Waiting notify...", pid, pid);
+		if( (status = poll(&pfd, 1, IOTMO)) <= 0 )
 		{
 			if ( status < 0 )
 				$LOG(STS$K_ERROR, "%d (%08x) : poll() error : %s", pid, pid, strerror(errno));
 			continue;
 		}
 		length = read(fd, &n_buf[0], sizeof(n_buf));
-		$TRACE("STM-Agent-%d (%08x) : Notify gotten, length %d", pid, pid, length);
+		$TRACE(__TFAC__ "%d (%08x) : Notify gotten, length %d", pid, pid, length);
 
 		/*
 		 * If cought few notifies
@@ -633,20 +629,20 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			/*
 			* Open next file in directory
 			*/
-			sprintf(&filename[0], "%s/%s", dirname, &event->name[0]);
-			if ( (file = fopen(&filename[0], "rb")) == NULL )
+			sprintf(filename, "%s/%s", dirname, event->name);
+			if ( !(file = fopen(filename, "rb")) )
 			{
-				$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, pid, &filename[0], strerror(errno));
+				$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, pid, filename, strerror(errno));
 				continue;
 			}
-			$TRACE("STM-Agent-%d (%08x) : File \"%s\" is opened", pid, pid, &filename[0]);
+			$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is opened", pid, pid, filename);
 
 			/*
 			 *  Reading file to stream buffer
 			 */
 			if ( read_stream4dat(file) == STS$K_ERROR )
 			{
-				$LOG(STS$K_ERROR, "%d (%08x) : Reading from file \"%s\" failure : %s", pid, pid, &filename[0], strerror(errno));
+				$LOG(STS$K_ERROR, "%d (%08x) : Reading from file \"%s\" failure : %s", pid, pid, filename, strerror(errno));
 				continue;
 			}
 
@@ -654,14 +650,14 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			 * Close file
 			 */
 			fclose(file);
-			$TRACE("STM-Agent-%d (%08x) : File \"%s\" is closed", pid, pid, &filename[0]);
+			$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is closed", pid, pid, filename);
 		}
 	}
 
 	inotify_rm_watch(fd, wd);
 	close(fd);
-	$TRACE("STM-Agent-%d (%08x) : Dir \"%s\" is closed", pid, pid, dirname);
-	$TRACE("STM-Agent-%d (%08x) : Scanning thread for \"%s\" was stopped", pid, pid, dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is closed", pid, pid, dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Scanning thread for \"%s\" was stopped", pid, pid, dirname);
 }
 
 
@@ -700,9 +696,9 @@ struct _stm_buf	*sbuf;
 		$LOG(STS$K_ERROR, "%d (%08x) : Set option SO_SNDBUF failed : %s", pid, pid, strerror(errno));
 
 	/*
-	 * Send header of answer to client
+	 * Send HTTP's header of answer to client
 	 */
-	if ( send(client_sock, &ans[0], sizeof(ans), 0) !=  sizeof(ans) )
+	if ( send(client_sock, ans, sizeof(ans), 0) !=  sizeof(ans) )
 	{
 		close(client_sock);
 		return $LOG(STS$K_ERROR, "%d (%08x) : Error while sending answer header to client : %s", pid, pid, strerror(errno));
@@ -720,12 +716,12 @@ struct _stm_buf	*sbuf;
 		{
 		/*	if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
-				$LOG(status = STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
+				status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 				break;
 			}
-			else	$TRACE("STM-Agent-%d (%08x) : Send 'start reading' signal, busy buffers pool count %d", pid, pid, count);
+			else	$TRACE(__TFAC__ "%d (%08x) : Send 'start reading' signal, busy buffers pool count %d", pid, pid, count);
 
-			$TRACE("STM-Agent-%d (%08x) : No ready buffer to send, start waiting", pid, pid);
+			$TRACE(__TFAC__ "%d (%08x) : No ready buffer to send, start waiting", pid, pid);
 		*/
 			/*
 			 * Start waiting for <buf_delay> time interval.
@@ -741,10 +737,10 @@ struct _stm_buf	*sbuf;
 
 			if ( status && (status != ETIMEDOUT) )
 			{
-				$LOG(status = STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+				status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
-			//else	$TRACE("STM-Agent-%d (%08x) : Wake-up on 'start sending' signal", pid, pid);
+			//else	$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start sending' signal", pid, pid);
 		}
 
 		/*
@@ -752,10 +748,9 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( sbuf->len != send(client_sock, &sbuf->buf[0], sbuf->len, 0) )
 		{
-			exit_flag = 1;
-			status = (errno = ECONNRESET) ?
-				$LOG(status = STS$K_WARN, "%d (%08x) : Stream sending aborted : %s", pid, pid, strerror(errno)) :
-				$LOG(status = STS$K_ERROR, "%d (%08x) : Stream sending failure : %s", pid, pid, strerror(errno));
+			exit_flag = status = (errno = ECONNRESET) ?
+				$LOG( STS$K_WARN, "%d (%08x) : Stream sending aborted : %s", pid, pid, strerror(errno)) :
+				$LOG( STS$K_ERROR, "%d (%08x) : Stream sending failure : %s", pid, pid, strerror(errno));
 		}
 
 		/*
@@ -763,7 +758,7 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( (status = $INSQTAIL(&free_bufs, sbuf, &count)) != SS$_NORMAL )
 		{
-			$LOG(status = STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
+			status = $LOG( STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
 			break;
 		}
 
@@ -771,10 +766,10 @@ struct _stm_buf	*sbuf;
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
-				$LOG(status = STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
+				status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 				break;
 			}
-			//else	$TRACE("STM-Agent-%d (%08x) : Send 'start reading' signal, free buffers pool count %d", pid, pid, count);
+			//else	$TRACE(__TFAC__ "%d (%08x) : Send 'start reading' signal, free buffers pool count %d", pid, pid, count);
 		}
 	}
 
@@ -800,11 +795,13 @@ unsigned status , one = 1;
 		return $LOG(STS$K_FATAL, "Socket creation failure : %s", strerror(errno));
 
 
-	status = setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	status = setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) )
+			 $LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
 
+	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) )
+		$LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
 
-	$TRACE("STM-Hypervisor-%s", "TCP Socket was created");
+	$TRACE(__TFAC__ "TCP Socket was created");
 
 	/*
 	 * Filling local address structure
@@ -821,7 +818,7 @@ unsigned status , one = 1;
 	if ( bind(*sock, (struct sockaddr*)&local, sizeof(local)) == -1 )
 		return $LOG(STS$K_FATAL,"Binding socket to port %d failure : %s", port , strerror(errno));
 
-	$TRACE("STM-Hypervisor-Socket has binded to port %d", port);
+	$TRACE(__TFAC__ "has binded to port %d", port);
 
 	/*
 	 * Switching socket to listening mode
@@ -867,7 +864,7 @@ char dir_name[PATH_MAX];
 	 * Get client socket descriptor, form directory
 	 */
 	client_sock = atoi(argv[0]);
-	sprintf(&dir_name[0], "%s/%s", $ASCPTR(&runparams.dir), $ASCPTR(&runparams.cid));
+	sprintf(dir_name, "%s/%s", $ASCPTR(&runparams.dir), $ASCPTR(&runparams.cid));
 
 	/*
 	 * Free buffer pool preinitialization
@@ -946,7 +943,7 @@ $TRACE("Client request:\n%.*s\n", buf_len, &buf[0]);
 	/*
 	 * Start dir scanning thread
 	 */
-	if ( pthread_create(&scan_tid, NULL, scan_dir, (void*)&dir_name[0]) )
+	if ( pthread_create(&scan_tid, NULL, scan_dir, (void*)dir_name) )
 	{
 		close(client_sock);
 		return $LOG(STS$K_ERROR, "%d (%08x) : Creation streaming thread was failed : %s", pid, pid, strerror(errno));
@@ -964,7 +961,7 @@ $TRACE("Client request:\n%.*s\n", buf_len, &buf[0]);
 	/*
 	 * Start purger thread
 	 */
-	if ( pthread_create(&purg_tid, NULL, purger, (void*)&dir_name[0]) )
+	if ( pthread_create(&purg_tid, NULL, purger, (void*)dir_name) )
 	{
 		close(client_sock);
 		return $LOG(STS$K_ERROR, "%d (%08x) : Creation streaming thread was failed : %s", pid, pid, strerror(errno));
