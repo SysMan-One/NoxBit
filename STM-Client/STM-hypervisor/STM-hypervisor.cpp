@@ -700,6 +700,12 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 		$TRACE("STMH-Requested content_id : \"%s\"", &content_id[0]);
 		$TRACE("STMH-Requested rpc_host : \"%s\"", &host_addr[0]);
 
+		runparams.host.len = strlen(&host_addr[0]);
+		strcpy($ASCPTR(&runparams.host), &host_addr[0]);
+
+		runparams.cid.len = strlen(&content_id[0]);
+		strcpy($ASCPTR(&runparams.cid), &content_id[0]);
+
 		/*
 		 * Start torrent downloader or add received cointent_id to exist process
 		 */
