@@ -59,7 +59,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
 	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime(&now.tv_sec);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -150,7 +150,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
 	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime(&now.tv_sec);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -197,7 +197,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
 	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime(&now.tv_sec);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -241,7 +241,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
 	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime(&now.tv_sec);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,

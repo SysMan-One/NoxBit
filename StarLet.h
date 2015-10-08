@@ -25,6 +25,8 @@
 **	 5-OCT-2015	RRL	Fixed bug with non-zero .head and .tail pointers in the queue in the $REM*() macros.
 **	 6-OCT-2015	RRL	Added $ATOMIC_INC(val), $ATOMIC_DEC(val)
 **	 7-OCT-2015	RRL	Fixed bug wit nsec addition in the __starlet$add_time();
+**	 8-OCT-2015	RRL	Fixed an incorrect min/max computation in case of using expression as input: $MAX(++i, 13);
+**				$MIN/$MAX is recoded by using inline routines.
 **
 **
 */
@@ -141,7 +143,7 @@ unsigned i = 0xffffffffU;
 }
 
 /*
- * Description: Release has been set lock flag, set the lock fvalue to 0.
+ * Description: Release has been set lock flag, set the lock value to 0.
  *
  * Input:
  *	lock:	a pointer to longword, to accept a lock flag
@@ -199,9 +201,7 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	/*
 	 * Release the spinlock
 	 */
-	__starlet$unlockspin(&_que->lock);
-
-	return	SS$_NORMAL;
+	return	__starlet$unlockspin(&_que->lock);
 }
 
 
@@ -250,10 +250,7 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	/*
 	 * Release the spinlock
 	 */
-	__starlet$unlockspin(&_que->lock);
-
-
-	return	SS$_NORMAL;
+	return	__starlet$unlockspin(&_que->lock);
 }
 
 /*
@@ -306,15 +303,12 @@ ENTRY *	_entleft, * _entright = NULL;
 	if ( !_que->count )
 		_que->head = _que->tail = NULL;
 
+	*ent	= _entright;
+
 	/*
 	 * Release the spinlock
 	 */
-	__starlet$unlockspin(&_que->lock);
-
-
-	*ent	= _entright;
-
-	return	SS$_NORMAL;
+	return	__starlet$unlockspin(&_que->lock);
 }
 
 
@@ -368,14 +362,13 @@ ENTRY *	_entleft = NULL, * _entright;
 	if ( !_que->count )
 		_que->head = _que->tail = NULL;
 
-	/*
-	 * Release the spinlock
-	 */
-	__starlet$unlockspin(&_que->lock);
 
 	*ent	= _entleft;
 
-	return	SS$_NORMAL;
+	/*
+	 * Release the spinlock
+	 */
+	return	__starlet$unlockspin(&_que->lock);
 }
 
 
@@ -426,19 +419,13 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	 * Is the entry already at top ?
 	 */
 	if ( !i )
-		{
-		/* Release the spinlock, return WARNING condition status */
-		__starlet$unlockspin(&_que->lock);
-
-		return	STS$K_SUCCESS;
-		}
+		return	__starlet$unlockspin(&_que->lock);
 
 	/*
 	 * Is the entry with a given address live in the queue?
 	 */
 	if ( !entp )
 		{
-		/* Release the spinlock, return WARNING condition status */
 		__starlet$unlockspin(&_que->lock);
 
 		return	STS$K_ERROR;
@@ -463,9 +450,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	/*
 	 * Release the spinlock
 	 */
-	__starlet$unlockspin(&_que->lock);
-
-	return	SS$_NORMAL;
+	return	__starlet$unlockspin(&_que->lock);
 }
 
 
@@ -517,12 +502,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	 * Is the entry already at top ?
 	 */
 	if ( i == _que->count )
-		{
-		/* Release the spinlock, return WARNING condition status */
-		__starlet$unlockspin(&_que->lock);
-
-		return	STS$K_SUCCESS;
-		}
+		return	__starlet$unlockspin(&_que->lock);
 
 	/*
 	 * Is the entry with a given address live in the queue?
@@ -554,28 +534,82 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	/*
 	 * Release the spinlock
 	 */
-	__starlet$unlockspin(&_que->lock);
-
-	return	SS$_NORMAL;
+	return	__starlet$unlockspin(&_que->lock);
 }
 
+/*
+ * A set of macros to implement good old hardcore school ... of VMS-ish double linked lists - queue,
+ * all queue modifications using interlocking by using GCC spinlocks.
+ *
+ * Typical scenario of using:
+ *
+ * QUEUE	myqueue = QUEUE_INITIALIZER;
+ * struct message {
+ *	ENTRY		entry;	// A space reservation for stuff has been used my the queue's macros
+ *	unsigned short	len;
+ *	unsigned char	buf[128];
+ * } messages [ 32 ];
+ *
+ * int	main	(void)
+ * {
+ * int status, count;
+ *
+ *	// The queue preinitialization, by inserting element from statical allocated array
+ *	for (int i ; i < sizeof(messages)/sizeof(messages[0)]); i++)
+ *		$INSQTAIL(&myqueue, &messages[i], &count);
+ * }
+ *
+ */
 
+/*	Insert a new entry into the queue at head, return condition status, count - a number of
+ *	entries in the queue before addition of the new element
+ */
 #define	$INSQHEAD(que, ent, count)	__starlet$insqhead ((QUEUE *) que, ent, (unsigned *) count)
+
+/*	Insert a new entry into the queue at tail, return condition status, count - a number of
+ *	entries in the queue before addition of the new element
+ */
 #define	$INSQTAIL(que, ent, count)	__starlet$insqtail ((QUEUE *) que, ent, (unsigned *) count)
 
+/*	Get/Remove an entry from head of the queue, return condition status, count - a number of
+ *	entries in the queue before removing of the element
+ */
 #define	$REMQHEAD(que, ent, count)	__starlet$remqhead ((QUEUE *) que, ent, (unsigned *) count)
+
+/*	Get/Remove an entry from tail of the queue, return condition status, count - a number of
+ *	entries in the queue before removing of the element
+ */
 #define	$REMQTAIL(que, ent, count)	__starlet$remqtail ((QUEUE *) que, ent, (unsigned *) count)
 
+
+/*	Move an entry with a given address from current position of the queue to head of the queue,
+ *	return condition status;
+ */
 #define	$MOVQHEAD(que, ent)		__starlet$movqhead ((QUEUE *) que, ent)
+
+/*	Move an entry with a given address from current position of the queue to tail of the queue,
+ *	return condition status;
+ */
 #define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, ent)
 
 
-/* Return minimal value from two given integers		*/
-#define	$MIN(x, y)       ( (x > y)?y:x )
+/* Macros to return minimal/maximum value from two given integers		*/
+inline static int __starlet$min (int x, int y)
+{
+	return	(x < y) ? x : y;
+}
+#define	$MIN(x, y)	__starlet$min((int) x, (int) y)
 
 
-/* Return maximal value from two given integers		*/
-#define	$MAX(x, y)       ( (x < y)?y:x )
+
+inline static int __starlet$max (int x, int y)
+{
+	return	(x > y) ? x : y;
+}
+#define	$MAX(x, y)	__starlet$max((int) x, (int) y)
+
+
+
 
 /* Return a result of checking value in the given range, 0 - out of range, 1 - is in range */
 inline static int __starlet$isinrange (int x, int __min__, int __max__ )
@@ -619,7 +653,6 @@ typedef	struct _asc
 {
 	unsigned char	len;
 	char	sts[255];
-
 } ASC;
 
 /* Initialize an ASCIC structure by given string	*/
@@ -628,7 +661,6 @@ typedef	struct _asc
 #define $ASCLEN(a)	(((ASC *) a)->len)
 #define $ASCPTR(a)	(((ASC *) a)->sts)
 #define	$ASC(a)		(((ASC *) a)->len),(((ASC *) a)->sts)
-#define	$ASCP(a)	(((ASC *) a)->len),(((ASC *) a)->sts)
 
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
 void	__starlet$dumphex	(const void *__fi, unsigned __li, void *src, unsigned short srclen);
@@ -648,14 +680,11 @@ long nsec = time1->tv_nsec + time2->tv_nsec;
 	result_time->tv_nsec = nsec;
 }
 
-
-
 /*
  * INCrement , DECrement ...
  */
 #define	$ATOMIC_INC(val)	__sync_fetch_and_add (&val, 1)
 #define	$ATOMIC_DEC(val)	__sync_fetch_and_sub (&val, 1)
-
 
 #pragma GCC diagnostic pop
 #pragma	pack (pop)

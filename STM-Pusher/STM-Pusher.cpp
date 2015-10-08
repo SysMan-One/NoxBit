@@ -423,7 +423,7 @@ char	*argp, *valp;
 			case	OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+				$TRACE("%s='%.*s'", optstbl[j].name, $ASC(optstbl[j].ptr));
 				break;
 
 			default:
@@ -471,12 +471,22 @@ pthread_t	stid, ptid;
 	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
 		 return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
-	/*
-	 * Wait for the user to end
-	 */
-	char a;
-	scanf("%c\n", &a);
+	 while ( !exit_flag )
+		 {
+		 /*
+		  * Do something ...
+		  */
+		 status = getchar();
+		 }
 
-	return 0;
+	 /*
+	  * Wait for exiting threads ...
+	  */
+	 if ( status = pthread_join (stid, NULL ))
+		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+
+	 if ( status = pthread_join (ptid, NULL ))
+		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+
+	 return	STS$K_SUCCESS;
 }
-

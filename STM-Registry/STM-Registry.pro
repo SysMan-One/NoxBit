@@ -3,6 +3,11 @@ CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
 
+CONFIG(release, debug|release)	{
+		LIBS	+= -static -static-libgcc
+}
+
+
 INCLUDEPATH	+= ../
 
 SOURCES += \

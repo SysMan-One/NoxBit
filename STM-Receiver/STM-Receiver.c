@@ -997,6 +997,7 @@ pthread_t rtid, ptid;
 		/*
 		 * Do something ...
 		 */
+		status = getchar();
 		}
 
 	/*

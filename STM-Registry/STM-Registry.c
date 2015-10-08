@@ -23,6 +23,8 @@
 *
 *  Modification history:
 *	23-SEP-2015	RRL	Some code clearing, improved error processing.
+*	 8-OCT-2015	RRL	Added -prog=<prog num> and -vers=<version> command line options to implement
+*				of the multitasking.
 *--
 */
 
@@ -55,12 +57,14 @@
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool;			/* A directory root to keep accumulated files	*/
 
-	unsigned	trace;			/* Produce extensible diagnostic output		*/
+	unsigned	trace,			/* Produce extensible diagnostic output		*/
+			prog, vers;		/* A program id and version code for RPC service*/
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
 		{$ASCINI("/tmp/")},
 		1,
+		STMREG_PROG, STMREG_VERS_1
 };
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
@@ -75,246 +79,11 @@ struct opts	{
 	} optstbl [] = {
 		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
 		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
+		{"prog",	&runparams.prog, sizeof(runparams.prog),		OPTS$K_INT},
+		{"vers",	&runparams.vers, sizeof(runparams.vers),		OPTS$K_INT}
+
 };
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
-
-/*
- * Torrent info entries cache stuff.
- * Cache entry: key - <content Id> , value = a pointer to <torrent>
- */
-#define	STMS$K_TICACHESZ	1024
-typedef struct _cent	{
-		ENTRY	links;
-		char	cidlen,
-			cid[STMS_K_MAXCIDLEN];
-		TI	ti;
-} CENT;
-CENT	ticache [STMS$K_TICACHESZ];	/* An area to keep TI cache's entries	*/
-QUEUE	ticacheque = {0, 0};			/* A list to help implement LRU		*/
-unsigned	ticachecnt = 0;
-
-
-/*
- *  Description: performs CID comparing , is supposed to be used in the qsort();
- *
- */
-int	qcidcmp	(
-	CENT	*	a,
-	CENT	*	b
-		)
-{
-int	status;
-
-	if ( status = a->cidlen - b->cidlen )
-		return	status;
-
-	return	strncasecmp (a->cid, b->cid, a->cidlen);
-}
-
-
-
-/*
- *  Description: performs CID comparing , is supposed to be used in the bsearch();
- *
- */
-int	bcidcmp	(
-	CID	*	a,
-	CENT	*	b
-		)
-{
-int	status;
-
-	if ( status = a->CID_len - b->cidlen )
-		return	status;
-
-	return	strncasecmp (a->CID_val, b->cid, a->CID_len);
-}
-
-
-/*
- * Description: add to cache a new entry, sort items in the 'ticache' to be ready using bsearch().
- *	if no enough space for a new entry - purge cache by deleting oldest entry;
- *
- * Input:
- *	cid:	<content ID> structure
- *	ti:	<torrent info> block itself
- *
- * Output:
- *	NONE
- *
- * Return:
- *	condition status
- */
-int	cache_add_ti	(
-		CID  *		cid,
-		TI *		ti
-			)
-{
-int	status, dummy;
-CENT *	centp;
-
-	/*
-	 * Some sanity checks ...
-	 */
-	if ( !cid || !cid->CID_len || !cid->CID_val || !ti || !ti->TI_len || !ti->TI_len)
-		return	STS$K_ERROR;
-
-	if ( (cid->CID_len > STMS_K_MAXCIDLEN) || (ti->TI_len > STMS_K_MAXTILEN) )
-		return	STS$K_ERROR;
-
-	/*
-	 * Is there is existen entry for the CID ?
-	 */
-	if ( centp = (CENT *) bsearch (&cid, ticache, ticachecnt, sizeof(CENT), bcidcmp) )
-		{
-		free(centp->ti.TI_val);
-
-		if ( !(centp->ti.TI_val = malloc (centp->ti.TI_len = ti->TI_len)))
-			return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
-
-		memcpy(centp->ti.TI_val, ti->TI_val, ti->TI_len);
-
-		$MOVQHEAD(&ticacheque, centp);
-
-		$TRACE("Update CID[0:%u] = '%.*s'", cid->CID_len, cid->CID_len, cid->CID_val);
-
-		return	STS$K_SUCCESS;
-		}
-
-	/*
-	 * Is there a free entry in the cache area?
-	 */
-	if ( ticachecnt < STMS$K_TICACHESZ )
-		{
-		centp = &ticache[ticachecnt];
-
-		/*
-		 * Add new cache entry at end of cache area
-		 */
-		if ( !(centp->ti.TI_val = malloc (centp->ti.TI_len = ti->TI_len)))
-			return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
-
-		memcpy(centp->ti.TI_val, ti->TI_val, ti->TI_len);
-		memcpy(centp->cid, cid->CID_val, centp->cidlen = (unsigned char) cid->CID_len);
-
-		/*
-		 * Add new entry into the LRU list at top!
-		 */
-		if ( !(1 & (status = $INSQHEAD(&ticacheque, centp, &dummy))) )
-			{
-			free(centp->ti.TI_val);
-			return	$LOG(STS$K_ERROR, "Insert entry in LRU, status = %08x", status);
-			}
-
-		$TRACE("Added CID[0:%u] = '%.*s' at %u/%u", centp->cidlen, centp->cidlen, centp->cid, ticachecnt, STMS$K_TICACHESZ);
-
-		/*
-		 * Sort entries in the cache for using bsearch(), The
-		 */
-		qsort(ticache, ticachecnt, sizeof(CENT), qcidcmp);
-
-		/*
-		 * Increment TI Cache's entries count
-		 */
-		ticachecnt++;
-		return	STS$K_SUCCESS;
-		}
-
-	/*
-	 * So there is not a free entry in the cache area,
-	 * we need to remove a least recently used CID entry
-	 */
-	if ( !(1 & (status = $REMQTAIL(&ticacheque, &centp, &dummy))) )
-		return	$LOG(STS$K_ERROR, "Remove entry from LRU, status = %08x", status);
-
-	$TRACE("Removed CID[0:%u] = '%.*s'", centp->cidlen, centp->cidlen, centp->cid);
-
-	/*
-	 *
-	 */
-	free(centp->ti.TI_val);
-
-	if ( !(centp->ti.TI_val = malloc (centp->ti.TI_len = ti->TI_len)))
-		return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
-
-	memcpy(centp->ti.TI_val, ti->TI_val, ti->TI_len);
-	memcpy(centp->cid, cid, centp->cidlen = (unsigned char ) cid->CID_len);
-
-	$TRACE("Added CID[0:%u] = '%.*s'", centp->cidlen, centp->cidlen, centp->cid);
-
-	/*
-	 * Put new entry into the LRU list as freshest entry!
-	 */
-	if ( !(1 & (status =  $INSQHEAD(&ticacheque, centp, &dummy))) )
-		{
-		free(centp->ti.TI_val);
-		return	$LOG(STS$K_ERROR, "Insert entry in LRU, status = %08x", status);
-		}
-
-	/*
-	 * Sort entries in the cache for using bsearch(), The
-	 */
-	qsort(ticache, ticachecnt, sizeof(CENT), qcidcmp);
-
-	return	STS$K_SUCCESS;
-}
-
-
-
-/*
- * Description: look up and retreive TI for given CID from cache.
- *
- * Input:
- *	cidlen:	a length of the <content Id> string
- *	cid:	<content Id> string itself
- *
- * Output:
- *
- *	tilen:	a length of the <torrent info> data block
- *	ti:	a returned block with <torrent info>
- *
- * Return:
- *	condition status
- */
-int	cache_get_ti	(
-		CID  *		cid,
-		TI *		ti
-			)
-{
-int	status, dummy;
-CENT *	centp;
-
-	/*
-	* Some sanity checks ...
-	*/
-	if ( !cid || !cid->CID_len || !cid->CID_val || !ti || !ti->TI_len || !ti->TI_len)
-		return	STS$K_ERROR;
-
-	if ( (cid->CID_len > STMS_K_MAXCIDLEN) || (ti->TI_len > STMS_K_MAXTILEN) )
-		return	STS$K_ERROR;
-
-	/*
-	 * Lookup up a TI's row in the cache with a given CID
-	 */
-	if ( !(centp = (CENT *) bsearch (&cid, ticache, ticachecnt, sizeof(CENT), bcidcmp)) )
-		return	STS$K_ERROR;
-
-	/*
-	 * Found this one, allocate a memory, duplicate TI content, move this cache row at top
-	 * of LRU list.
-	 */
-	if ( !(ti->TI_val = malloc (ti->TI_len = centp->ti.TI_len)))
-		return	$LOG(STS$K_ERROR, "malloc(%u) -> %d", ti->TI_len, errno);
-
-	memcpy(ti->TI_val, centp->ti.TI_val, ti->TI_len);
-
-	$MOVQHEAD(&ticacheque, centp);
-
-	$TRACE("Moved at top CID[0:%u] = '%.*s'", centp->cidlen, centp->cidlen, centp->cid);
-
-	return	STS$K_SUCCESS;
-}
-
 
 /*
  *
@@ -397,7 +166,7 @@ char	*argp, *valp;
 			case	OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
+				$TRACE("%s='%.*s'", optstbl[j].name, $ASC(optstbl[j].ptr));
 				break;
 
 			default:
@@ -501,11 +270,11 @@ struct stat sb, sb2 = {.st_mtime = 0};
 	 * to remote requester.
 	 */
 	if ( !(ans->ti.TI_val =  malloc(sb2.st_size)) )
-		ans->status = $LOG(STS$K_ERROR, "'%s', %malloc(%u) -> %d", tfspec2, errno);
+		ans->status = $LOG(STS$K_ERROR, "'%s', %malloc(%u) -> %d", tfspec2, sb2.st_size, errno);
 	else if ( 0 > (finp = open(tfspec2, O_RDONLY, 0)) )
 		ans->status = $LOG(STS$K_ERROR, "open('%s') -> %d", tfspec2, errno);
 	else if ( sb2.st_size != (status = read(finp, ans->ti.TI_val, sb2.st_size)) )
-		ans->status = $LOG(STS$K_ERROR, "read('%s', %u) -> %d", tfspec2, errno);
+		ans->status = $LOG(STS$K_ERROR, "read('%s', %u) -> %d", tfspec2, sb2.st_size, errno);
 	else	ans->status = STS$K_SUCCESS;
 
 	if ( (finp > 0) && close(finp) )
@@ -513,7 +282,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 
 	ans->ti.TI_len = sb2.st_size;
 
-	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(32, ans->ti.TI_len), ans->ti.TI_val, ans->status);
+	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(16, ans->ti.TI_len), ans->ti.TI_val, ans->status);
 
 	return	ans->status;
 }
@@ -636,26 +405,26 @@ SVCXPRT *transp;
 	/*
 	 * Process command line arguments
 	*/
-	if ( ! (1 & (status = getparams(argc, argv, optstbl, optslen))) )
+	if ( !(1 & (status = getparams(argc, argv, optstbl, optslen))) )
 		return	status;
 
 	/*
 	 * ONC RPC initialization
 	 */
-	pmap_unset (STMREG_PROG, STMREG_VERS_1);
+	pmap_unset (runparams.prog, runparams.vers);
 
 	if ( !(transp = svcudp_create(RPC_ANYSOCK)) )
-		return	$LOG( STS$K_FATAL, "cannot create UDP service.", 1);
+		return	$LOG( STS$K_FATAL, "Cannot create UDP service.");
 
-	if ( !svc_register(transp, STMREG_PROG, STMREG_VERS_1, stmreg_dpt, IPPROTO_UDP))
-		$LOG(STS$K_ERROR, "Unable to register PROG=%08x, VERS=%08x on UDP", STMREG_PROG, STMREG_VERS_1);
+	if ( !svc_register(transp, runparams.prog, runparams.vers, stmreg_dpt, IPPROTO_UDP) )
+		$LOG(STS$K_ERROR, "Unable to register PROG=%08x, VERS=%08x on UDP", runparams.prog, runparams.vers);
 
 
 	if ( !(transp = svctcp_create(RPC_ANYSOCK, 0, 0)) )
-		return	$LOG( STS$K_FATAL, "cannot create TCP service.", 1);
+		return	$LOG( STS$K_FATAL, "Cannot create TCP service.");
 
-	if (!svc_register(transp, STMREG_PROG, STMREG_VERS_1, stmreg_dpt, IPPROTO_TCP))
-		return	$LOG( STS$K_FATAL, "Unable to register PROG=%08x, VERS=%08x on TCP", STMREG_PROG, STMREG_VERS_1);
+	if ( !svc_register(transp, runparams.prog, runparams.vers, stmreg_dpt, IPPROTO_TCP) )
+		return	$LOG( STS$K_FATAL, "Unable to register PROG=%08x, VERS=%08x on TCP", runparams.prog, runparams.vers);
 
 	svc_run ();
 
