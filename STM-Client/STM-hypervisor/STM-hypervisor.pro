@@ -2,7 +2,6 @@ TEMPLATE = app
 CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
-CONFIG += -static
 
 SOURCES += \
     STM-hypervisor.cpp \
@@ -14,4 +13,3 @@ HEADERS += \
 
 INCLUDEPATH += ../../
 
-LIBS += -static -static-libgcc

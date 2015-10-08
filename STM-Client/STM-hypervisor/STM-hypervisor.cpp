@@ -610,7 +610,7 @@ struct sigaction act;               /* struct for redefine signal handler   */
 struct sockaddr_in remote;          /* client socket address structure      */
 socklen_t len = sizeof(remote);     /* length of adress structure           */
 char buf[1024];
-char *tmp, content_id[STMS_K_MAXCIDLEN];
+char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
@@ -682,12 +682,23 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 		$TRACE("STMH-Client request:\n%s", &buf[0]);
 
 		/*
-		 * Parse HTTP-request for get content_id of channel
+		 * Parse HTTP-request for get content_id of channel and RPC host
+		 *
+		 * Structure of request:
+		 *	GET /content_id?rpc_host=192.168.1.1 HTTP/1.1 ...
+		 *	1. At first get rpc server address
+		 *	2. After get content_id
 		 */
+		tmp = strchr(&buf[0], '=');
+		tmp = strtok(tmp, " ");
+		sprintf(&host_addr[0], "%s\0", tmp+1);
+
 		tmp = strchr(&buf[0], '/');
-		tmp = strtok(tmp, " ");		
+		tmp = strtok(tmp, "?");
 		sprintf(&content_id[0], "%s\0", tmp+1);
+
 		$TRACE("STMH-Requested content_id : \"%s\"", &content_id[0]);
+		$TRACE("STMH-Requested rpc_host : \"%s\"", &host_addr[0]);
 
 		/*
 		 * Start torrent downloader or add received cointent_id to exist process

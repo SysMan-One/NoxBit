@@ -102,7 +102,7 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	256		/* A total number of buffers			*/
-#define NBUFCNT		128		/* Count of network output buffers		*/
+#define NBUFCNT		128		/* A total number of network output buffers	*/
 
 struct _stm_buf				/* One item of Stream buffer			*/
 {
@@ -435,15 +435,15 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 		*/
 		while ( $REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL )
 		{
-			if ( (status = pthread_cond_signal(&start_sending_sign)) )
+		/*	if ( (status = pthread_cond_signal(&start_sending_sign)) )
 			{
 				$LOG(status = STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 				break;
 			}
-			//else	$TRACE("STM-Agent-%d (%08x) : Send 'start sending' signal, free buffers pool count %d", pid, pid, count);
+			else	$TRACE("STM-Agent-%d (%08x) : Send 'start sending' signal, free buffers pool count %d", pid, pid, count);
 
-			//$TRACE("STM-Agent-%d (%08x) : No ready buffer to read, start waiting", pid, pid);
-
+			$TRACE("STM-Agent-%d (%08x) : No ready buffer to read, start waiting", pid, pid);
+		*/
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -604,7 +604,6 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		$TRACE("STM-Agent-%d (%08x) : File \"%s\" is closed", pid, pid, &filename[0]);
 	}
 	closedir(dir);
-	$TRACE("STM-Agent-%d (%08x) : Dir \"%s\" is closed", pid, pid, dirname);
 
 	/*
 	 * Now we start reading files by using inotify
@@ -719,15 +718,15 @@ struct _stm_buf	*sbuf;
 		 */
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
-			if ( (status = pthread_cond_signal(&start_reading_sign)) )
+		/*	if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
 				$LOG(status = STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 				break;
 			}
-			//else	$TRACE("STM-Agent-%d (%08x) : Send 'start reading' signal, busy buffers pool count %d", pid, pid, count);
+			else	$TRACE("STM-Agent-%d (%08x) : Send 'start reading' signal, busy buffers pool count %d", pid, pid, count);
 
-			//$TRACE("STM-Agent-%d (%08x) : No ready buffer to send, start waiting", pid, pid);
-
+			$TRACE("STM-Agent-%d (%08x) : No ready buffer to send, start waiting", pid, pid);
+		*/
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -768,7 +767,7 @@ struct _stm_buf	*sbuf;
 			break;
 		}
 
-		if ( count == (IOBUFCNT - IOBUFCNT/10) )
+		if ( count <= (IOBUFCNT - IOBUFCNT/10) )
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{

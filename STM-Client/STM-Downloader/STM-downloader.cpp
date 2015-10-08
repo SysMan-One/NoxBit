@@ -259,8 +259,6 @@ int read_from_pipe(char *content_id)
 int bytes, status;
 struct pollfd pfd = {pipe_fd, POLLIN, 0};
 
-	memset(content_id, '\0', STMS_K_MAXCIDLEN);
-
 	/*
 	** Check if new content_id exist in pipe
 	*/
@@ -446,6 +444,7 @@ session_status s_status;	/* statisctic of session	*/
 		/*
 		 * Check new content_id on pipe
 		 */
+		memset(&CID[0], '\0', STMS_K_MAXCIDLEN);
 		if ( (status = read_from_pipe(&CID[0])) == STS$K_FATAL )
 			break;
 		else if ( status == STS$K_SUCCESS )
@@ -454,13 +453,13 @@ session_status s_status;	/* statisctic of session	*/
 			 * If recieved content_id already exist - remove it or add to list
 			 */
 			status = 0;
-			for (std::list<char*>::iterator it = ids.begin(); (it != ids.end()) && !exit_flag; ++it)
+			for (std::list<char*>::iterator itf = ids.begin(); (itf != ids.end()) && !exit_flag; ++itf)
 			{
-				if ( !strcmp((*it), &CID[0]) )
+				if ( !strcmp((*itf), &CID[0]) )
 				{
 					status = 1;
-					free(*it);
-					ids.remove(*it);
+					free(*itf);
+					ids.remove(*itf);
 					$TRACE("STMD-Content_id \"%s\" removed", &CID[0]);
 					break;
 				}
@@ -551,12 +550,15 @@ session_status s_status;	/* statisctic of session	*/
 				continue;
 			}
 
-			$TRACE("STMD-RPC : Torrent updated, received %d bytes...", ans.ti.TI_len);
+			$TRACE("STMD-RPC : Torrent \"%s\" updated, received %d bytes...", *it, ans.ti.TI_len);
 
 			/*
 			 * Construct torrent params and add it to session
 			 */
-			sprintf(&path[0], "%s/%s", $ASCPTR(&runparams.dir), &CID[0]);
+			sprintf(&path[0], "%s/%s\0", $ASCPTR(&runparams.dir), *it);
+
+			$TRACE("STMD-RPC : Path \"%s\"", &path[0]);
+
 
 			tp.save_path = &path[0];
 			tp.flags |= add_torrent_params::flag_duplicate_is_error;
