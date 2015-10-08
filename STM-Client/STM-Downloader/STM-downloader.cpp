@@ -15,16 +15,17 @@
  * USAGE:
  *	STM-Downloader	<options list>
  *	options:	-host
- *			-spool
+ *			-dir
+ *			-pipe_name
  *			-keep
  *			-trace
  *			-port_min
  *			-port_max
  *			-time_update
  *
- *	-host=192.168.2.166  -spool=/tmp/torrent/ -keep=300 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
+ *	-host=192.168.2.166  -dir=/tmp/torrent -pipe_name=/tmp/stm-dwnldr-pipe -keep=300 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
  *
- *	185.74.220.78
+ *	      185.74.220.78
  *
  * MODIFICATION HISTORY:
  *
@@ -51,22 +52,20 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__						/* Enable $TRACE facility macro				*/
-#define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Downloader"				/* Enable empty FAC prefix				*/
-#include	"StarLet.h"						/* Trace and logging utils				*/
-#include	"STM-RPC/STM_Reqs.h"					/* For using RPC					*/
-
-// Name of Named Pipe
-#define     DWN_NP_NAME		"/tmp/stm-dwnldr-pipe"
+#define		__TRACE__			/* Enable $TRACE facility macro				*/
+#define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"STM-Downloader"	/* Enable empty FAC prefix				*/
+#include	"StarLet.h"			/* Trace and logging utils				*/
+#include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
 /*
  * Declarations for use command line arguments
  */
 struct	_runparams			/* Configuration vector */
 {
-	ASC		host,		/* A host address for RPC communication		*/
-			spool;		/* A directory root to keep accumulated files		*/
+	ASC		host,		/* A host address for RPC communication			*/
+			dir,		/* A directory root to keep accumulated files		*/
+			pipe_name;	/* Name of Named Pipe					*/
 	time_t		keep;		/* A time to keep torrent files in seconds		*/
 	unsigned int	trace,		/* Produce extensible diagnostic output			*/
 			port_min,	/* Bottom border of rang listen ports for libTorrent	*/
@@ -76,9 +75,10 @@ struct	_runparams			/* Configuration vector */
 }
 runparams =
 {
-		{$ASCINI("192.168.2.166")},
-		{$ASCINI("../torrent/")},
-		59,
+		{$ASCINI("185.74.220.78")},
+		{$ASCINI("/tmp/torrent")},
+		{$ASCINI("/tmp/stm-dwnldr-pipe")},
+		40,
 		1,
 		7881,
 		7889,
@@ -98,7 +98,8 @@ struct opts
 } optstbl [] =
 {
 		{"host",	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
-		{"spool",	&runparams.spool,	sizeof(runparams.spool.sts),	OPTS$K_STR},
+		{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
+		{"pipe_name",	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
 		{"keep",	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
 		{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
 		{"port_min",	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
@@ -112,14 +113,13 @@ const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
 	"  options:	-host\n"
-	"		-spool\n"
+	"		-dir\n"
+	"		-pipe_name\n"
 	"		-keep\n"
 	"		-trace\n"
 	"		-port_min\n"
 	"		-port_max\n"
 	"		-time_update\n"
-	"		-keep\n"
-
 };
 
 /*
@@ -130,8 +130,7 @@ int pipe_fd;				/* descriptor of named pipe			*/
 std::list<char*> ids;			/* List of content_ids				*/
 session s;				/* libTorrent Engine				*/
 error_code ec;				/* Store errors of working Engine		*/
-int exit_flag;				/* Downloader working flag			*/
-
+int	exit_flag;			/* Downloader working flag			*/
 
 /*
  * Output usage sintaxis
@@ -263,8 +262,8 @@ int bytes, status;
 
 	FD_ZERO(&read_s);
 	FD_SET(pipe_fd, &read_s);
-	time_out.tv_sec = runparams.time_update; // one second for select
-	time_out.tv_usec = 0;			 //
+	time_out.tv_sec = runparams.time_update;
+	time_out.tv_usec = 0;
 
 	/*
 	** Check if new content_id exist in pipe
@@ -280,8 +279,8 @@ int bytes, status;
 			** Close named pipe and remove it
 			*/
 			close(pipe_fd);
-			remove(DWN_NP_NAME);
-			return $LOG(STS$K_FATAL, "Error while reading from Named pipe  \"%s\" : %s",	DWN_NP_NAME,
+			remove($ASCPTR(&runparams.pipe_name));
+			return $LOG(STS$K_FATAL, "Error while reading from Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
 													strerror(errno));
 		}
 		else if ( bytes )		
@@ -290,8 +289,8 @@ int bytes, status;
 	else if ( status == -1 )
 	{
 		close(pipe_fd);
-		remove(DWN_NP_NAME);
-		return $LOG(STS$K_FATAL, "Error while using 'select()' to Named pipe : %s",	DWN_NP_NAME,
+		remove($ASCPTR(&runparams.pipe_name));
+		return $LOG(STS$K_FATAL, "Error while using 'select()' to Named pipe : %s",	$ASCPTR(&runparams.pipe_name),
 												strerror(errno));
 	}
 
@@ -338,12 +337,15 @@ time_t	now, past;
 			time(&now);
 			past = now - runparams.keep;
 
-			if ( (st.completed_time - past >= 0) && st.is_finished /* && torrent does_not_seeding */)
+			if ( (st.completed_time - past >= 0) && st.is_finished /*&& torrent does_not_seeding */)
 			{
 
 				$TRACE("STM-Downloader-Stats for %s:\n"
+					"total_download = %u, all_time_download = %u\n"
 					"total_upload = %u, all_time_upload = %u, num_connections = %u\n"
-					"num_seeds = %u, num_peers = %u, num_uploads = %u", st.name.c_str (),
+					"num_seeds = %u, num_peers = %u, num_uploads = %u",
+					st.name.c_str (),
+					st.total_download, st.all_time_download,
 					st.total_upload, st.all_time_upload, st.num_connections,
 					st.num_seeds, st.num_peers, st.num_uploads);
 
@@ -356,7 +358,7 @@ time_t	now, past;
 		/*
 		 * Sleep for save CPU ticks
 		 */
-		::sleep(10);
+		::sleep(runparams.keep);
 	}
 	return NULL;
 }
@@ -377,7 +379,7 @@ time_t	now, past;
  *	Status code (See StarLet.h -> Logging facility (STS$K codes)
  *
  */
-int start_downloader()
+void* start_downloader(void *arg)
 {
 int status = 0;
 char *tmp, path[PATH_MAX];
@@ -393,15 +395,18 @@ ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
 add_torrent_params tp;		/* add torrent to session	*/
 session_status s_status;	/* statisctic of session	*/
 
-	$LOG(STS$K_SUCCESS, "%s", "was started");
+	$LOG(STS$K_SUCCESS, "%s", "Downloader was started");
 
 	/*
 	 * Open named pipe for get new content_ids
 	 */
-	if ( (pipe_fd = open(DWN_NP_NAME, O_RDONLY | O_NONBLOCK)) == -1 )
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s", DWN_NP_NAME, strerror(errno));
+	if ( (pipe_fd = open($ASCPTR(&runparams.pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
+	{
+		$LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
+		return NULL;
+	}
 
-	$TRACE("STM-Downloader-Named pipe \"%s\" is opened", DWN_NP_NAME);
+	$TRACE("STM-Downloader-Named pipe \"%s\" is opened", $ASCPTR(&runparams.pipe_name));
 
 	/*
 	 * Create ONC RPC context
@@ -413,7 +418,8 @@ session_status s_status;	/* statisctic of session	*/
 		if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
 		{
 			close(pipe_fd);
-			return $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
+			$LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
+			return NULL;
 		}
 	}
 
@@ -427,7 +433,8 @@ session_status s_status;	/* statisctic of session	*/
 	{
 		close(pipe_fd);
 		clnt_destroy (clnt);
-		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
+		$LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
+		return NULL;
 	}
 
 	$TRACE("STM-Downloader-libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
@@ -545,12 +552,12 @@ session_status s_status;	/* statisctic of session	*/
 				continue;
 			}
 
-			$TRACE("STM-Downloader-RPC : torrent updated, received %d bytes\n%.255s...", ans.ti.TI_len, ans.ti.TI_val);
+			$TRACE("STM-Downloader-RPC : torrent updated, received %d bytes...", ans.ti.TI_len);
 
 			/*
 			 * Construct torrent params and add it to session
 			 */
-			sprintf(&path[0], "%s%s", $ASCPTR(&runparams.spool), &CID[0]);
+			sprintf(&path[0], "%s/%s", $ASCPTR(&runparams.dir), &CID[0]);
 
 			tp.save_path = &path[0];
 			tp.flags |= add_torrent_params::flag_duplicate_is_error;
@@ -588,7 +595,8 @@ session_status s_status;	/* statisctic of session	*/
 	clnt_destroy (clnt);
 	s.abort();
 
-	return $LOG(status, "%s", "was stopped");
+	$LOG(status, "%s", "Downloader  was stopped");
+	return NULL;
 }
 
 
@@ -598,9 +606,9 @@ session_status s_status;	/* statisctic of session	*/
 int main(int argc, char* argv[])
 {
 struct sigaction act;		/* struct for redefine signal handler   */
-int status = 0;
-pthread_t	purge_thd;	/* thread, which will delete old torrents
+pthread_t	purger_tid,	/* thread, which will delete old torrents
 				from libTorrnet Engine			*/
+		dwnldr_tid;	/* downloader thread			*/
 
 	/*
 	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor
@@ -618,41 +626,29 @@ pthread_t	purge_thd;	/* thread, which will delete old torrents
 		exit(EXIT_FAILURE);
 	}
 
-/* ONLY FOR DEBUG
- *-----------------------------------------------------------------------------------------------------
- *
- * Create named pipe for sending content_id`s to STM-Downloader
- *
-	remove("/tmp/stm-dwnldr-pipe");
-	if ( mkfifo("/tmp/stm-dwnldr-pipe", 0777) )
-		return $LOG(STS$K_ERROR, "Named pipe \"%s\" creation failed : %s",	DWN_NP_NAME,
-											strerror(errno));
- *
- *-----------------------------------------------------------------------------------------------------
- * END OF DEBUG
- */
-
 	/*
 	 * Is there a minimum arguments?
 	 */
-/*	if ( argc < 2 )
+	if ( argc < 2 )
 	{
 		usage();
-		exit(EXIT_FAILURE);
+		printf("Used default parameters");
 	}
-*/
-
-	/*
-	 * Process command line arguments
-	 */
-	getparams(argc, argv);
+	else
+	{
+		/*
+		 * Process command line arguments
+		 */
+		memset(&runparams, '\0', sizeof(runparams));
+		getparams(argc, argv);
+	}
 	exit_flag = 0;
 
 	/*
 	 * Create thread which will remove old torrent files
 	 * from libTorrent Engine
 	 */
-	if ( pthread_create(&purge_thd, NULL, rem_old_torrents, NULL) )
+	if ( pthread_create(&purger_tid, NULL, rem_old_torrents, NULL) )
 	{
 		$LOG(STS$K_FATAL, "Starting purge thread failure : %s", strerror(errno));
 		$LOG(STS$K_FATAL, "%s", "was not started");
@@ -662,10 +658,20 @@ pthread_t	purge_thd;	/* thread, which will delete old torrents
 	/*
 	 * Launch downloader main function
 	 */
-	status = start_downloader();
-	pthread_join(purge_thd, NULL);
+	if ( pthread_create(&dwnldr_tid, NULL, start_downloader, NULL) )
+	{
+		$LOG(STS$K_FATAL, "Starting downloader thread failure : %s", strerror(errno));
+		$LOG(STS$K_FATAL, "%s", "was not started");
+		exit(EXIT_FAILURE);
+	}
 
-	exit((status == STS$K_SUCCESS) ? EXIT_SUCCESS : EXIT_FAILURE);
+	/*
+	 *  Wait threads...
+	 */
+	pthread_join(purger_tid, NULL);
+	pthread_join(dwnldr_tid, NULL);
+
+	exit(EXIT_SUCCESS);
 }
 
 

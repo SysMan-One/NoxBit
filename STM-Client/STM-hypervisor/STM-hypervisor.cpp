@@ -32,18 +32,102 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__						/* Enable $TRACE facility macro				*/
-#define		_DEBUG							/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Hypervisor"				/* Enable empty FAC prefix				*/
-#include	"StarLet.h"						/* Trace and logging utils				*/
-#include	"STM-defines.h"
-
+#define		__TRACE__				/* Enable $TRACE facility macro				*/
+#define		_DEBUG					/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"STM-Hypervisor"		/* Enable empty FAC prefix				*/
+#include	"StarLet.h"				/* Trace and logging utils				*/
+#include	"STM-RPC/STM_Reqs.h"
 
 /*
- * Global declarations
+ * Declarations for use command line arguments
  */
-PROC_INFO downloader;		/* Contains information about STM-Downloader process                    */
-std::list<PROC_INFO*> agents;   /* Contains list of child STM-Agent processes and its content_id	*/
+struct	_runparams			/* Configuration vector */
+{
+	ASC		host,		/* A host address for RPC communication			*/
+			dir,		/* A directory root to keep accumulated files		*/
+			cid,		/* A channel id string, used internaly			*/
+			pipe_name;	/* Name of the Named pipe				*/
+	time_t		keep_tor,	/* A time to keep torrent files in seconds		*/
+			keep_dat;	/* A time to keep dat files in seconds			*/
+	unsigned int	trace,		/* Produce extensible diagnostic output			*/
+			port_min,	/* Bottom border of rang listen ports for libTorrent	*/
+			port_max,	/* Top border of rang listen ports for libTorrent	*/
+			time_update;	/* Interval for update torrent files on RPC		*/
+
+}
+runparams =
+{
+		{$ASCINI("185.74.220.78")},
+		{$ASCINI("../torrent")},
+		{$ASCINI("mtv1hd")},
+		{$ASCINI("/tmp/stm-dwnldr-pipe")},
+		40,
+		41,
+		1,
+		7881,
+		7889,
+		10,
+};
+
+#define OPTS$K_INT	0		/* Integer parameter type		*/
+#define OPTS$K_STR	1		/* Parameter is string			*/
+#define OPTS$K_OPT	2		/* Presence - is ON, missing - OFF	*/
+
+struct opts
+{
+		char	name[16];	/* Options name							*/
+		void	*ptr;		/* A pointer to buffer which will accept an option's value	*/
+		size_t	sz;		/* A size of target buffer					*/
+		int	type;		/* Value type, see OPTS$K_* constants				*/
+} optstbl [] =
+{
+		{"host",	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
+		{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
+		{"cid",		&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
+		{"pipe_name",	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
+		{"keep_tor",	&runparams.keep_tor,	sizeof(runparams.keep_tor),	OPTS$K_INT},
+		{"keep_dat",	&runparams.keep_dat,	sizeof(runparams.keep_dat),	OPTS$K_INT},
+		{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+		{"port_min",	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
+		{"port_max",	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
+		{"time_update",	&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+};
+
+const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
+
+const char _usage [] =
+{
+	"STM-Client	<options list>\n"
+	"  options:	-host\n"
+	"		-dir\n"
+	"		-cid\n"
+	"		-pipe_name\n"
+	"		-keep_tor\n"
+	"		-keep_dat\n"
+	"		-trace\n"
+	"		-port_min\n"
+	"		-port_max\n"
+	"		-time_update\n"
+};
+
+/*
+ * Array for send params to shiled processes
+ */
+char args[optslen][255];
+
+/*
+ * Contains process information
+ */
+typedef struct proc_info
+{
+    pid_t pid, ppid;			/* pid of process and parent pid                        */
+    int fd;				/* store descriptor of named pipe for Downloader or
+					socket descriptor for Agents				*/
+    char content_id[STMS_K_MAXCIDLEN];	/* content_id                                           */
+} PROC_INFO;
+
+PROC_INFO downloader;			/* Contains information about STM-Downloader process                    */
+std::list<PROC_INFO*> agents;		/* Contains list of child STM-Agent processes and its content_id	*/
 
 
 /*
@@ -103,16 +187,16 @@ int status = 0;
 				if ( (status = write(downloader.fd, &(*it)->content_id[0], strlen(&(*it)->content_id[0]))) == -1 )
 				{
 					close(downloader.fd);
-					remove(DWN_NP_NAME);
-					$LOG(STS$K_ERROR, "Error while writing to Named pipe  \"%s\" : %s",	DWN_NP_NAME,
+					remove($ASCPTR(&runparams.pipe_name));
+					$LOG(STS$K_ERROR, "Error while writing to Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
 															strerror(errno));
 					break;
 				}
-				$TRACE("STM-Hypervisor-Message to Named pipe  \"%s\" : %.*s",	DWN_NP_NAME,
+				$TRACE("STM-Hypervisor-Message to Named pipe  \"%s\" : %.*s",	$ASCPTR(&runparams.pipe_name),
 												status,
 												&(*it)->content_id[0]);
 				$TRACE("STM-Hypervisor-Written %d bytes to Named pipe \"%s\"",	status,
-												DWN_NP_NAME);
+												$ASCPTR(&runparams.pipe_name));
 
 				break;
 			}
@@ -172,6 +256,7 @@ void print_usage()
 int create_and_listen(int *sock, unsigned int port)
 {
 struct sockaddr_in local;       /* server socket address structure  */
+int on = 1;
 
 	/*
 	 * Create an TCP socket and checking that creation is success,
@@ -181,6 +266,12 @@ struct sockaddr_in local;       /* server socket address structure  */
 		return $LOG(STS$K_FATAL, "Socket creation failure : %s", strerror(errno));
 
 	$TRACE("STM-Hypervisor-%s", "TCP Socket was created");
+
+	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
+		return $LOG(STS$K_FATAL, "Set Socket option 'REUSE ADDR' failure : %s", strerror(errno));
+
+	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == -1 )
+		return $LOG(STS$K_FATAL, "Set Socket option 'REUSE PORT' failure : %s", strerror(errno));
 
 	/*
 	 * Filling local address structure
@@ -308,12 +399,12 @@ int sent_bytes = 0;
 		/*
 		 * Create named pipe for sending content_id`s to STM-Downloader
 		 */
-		remove(DWN_NP_NAME);
-		if ( mkfifo(DWN_NP_NAME, 0777) )
-			return $LOG(STS$K_FATAL, "Named pipe \"%s\" creation failed : %s", DWN_NP_NAME,
+		remove($ASCPTR(&runparams.pipe_name));
+		if ( mkfifo($ASCPTR(&runparams.pipe_name), 0777) )
+			return $LOG(STS$K_FATAL, "Named pipe \"%s\" creation failed : %s", $ASCPTR(&runparams.pipe_name),
 											   strerror(errno));
 
-		$TRACE("STM-Hypervisor-Named pipe \"%s\" is created", DWN_NP_NAME);
+		$TRACE("STM-Hypervisor-Named pipe \"%s\" is created", $ASCPTR(&runparams.pipe_name));
 
 		/*
 		 * Create child STM-Downloader process
@@ -330,10 +421,23 @@ int sent_bytes = 0;
 				 * Change name of process
 				 */
 				prctl(PR_SET_NAME, "STM-Downloader");
-				char *arg[2];
-				arg[0] = "STM-Downloader";
-				arg[1] = NULL;
-				if ( execve("../build-STM-Downloader-Desktop-Debug/STM-Downloader", arg, NULL) == -1)
+
+				/*
+				 * Form params for STM-Downloader
+				 */
+				sprintf(&args[0][0], "%s", "STM-Downloader");
+				sprintf(&args[1][0], "-host=%s", $ASCPTR(&runparams.host));
+				sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
+				sprintf(&args[3][0], "-pipe_name=%s", $ASCPTR(&runparams.pipe_name));
+				sprintf(&args[4][0], "-keep=%d", runparams.keep_tor);
+				sprintf(&args[5][0], "-trace=%d", runparams.trace);
+				sprintf(&args[6][0], "-port_min=%d", runparams.port_min);
+				sprintf(&args[7][0], "-port_max=%d", runparams.port_max);
+				sprintf(&args[8][0], "-time_update=%d", runparams.time_update);
+
+				if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+					   &args[0][0], &args[1][0], &args[2][0], &args[3][0], &args[4][0],
+					   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1)
 					return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
 
 			/* Parent (continue after switch) branch */
@@ -344,8 +448,8 @@ int sent_bytes = 0;
 				 */
 				$TRACE("STM-Hypervisor-STM-Downloader forked with PID -- %d (%08x)", downloader.pid, downloader.pid);
 				downloader.ppid = getpid();
-				if ( (downloader.fd = open(DWN_NP_NAME, O_WRONLY)) == -1 )
-					return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s",	DWN_NP_NAME,
+				if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
+					return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
 													strerror(errno));
 		}
 	}
@@ -363,15 +467,15 @@ int sent_bytes = 0;
 	if ( (sent_bytes = write(downloader.fd, content_id, strlen(content_id))) == -1 )
 	{
 		close(downloader.fd);
-		remove(DWN_NP_NAME);
-		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  \"%s\" : %s",	DWN_NP_NAME,
+		remove($ASCPTR(&runparams.pipe_name));
+		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
 												strerror(errno));
 	}
-	$TRACE("STM-Hypervisor-Message to Named pipe  \"%s\" : %.*s",	DWN_NP_NAME,
+	$TRACE("STM-Hypervisor-Message to Named pipe  \"%s\" : %.*s",	$ASCPTR(&runparams.pipe_name),
 									sent_bytes,
 									content_id);
 	$TRACE("STM-Hypervisor-Written %d bytes to Named pipe \"%s\"",	sent_bytes,
-									DWN_NP_NAME);
+									$ASCPTR(&runparams.pipe_name));
 	return STS$K_SUCCESS;
 }
 
@@ -408,14 +512,14 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	/*
 	 * Find already started process with 'content_id'
 	 */
-/*	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 	{
 		if ( !strcmp(&(*it)->content_id[0], content_id) )
 		{
 			agent = *it;
 			break;
 		}
-	}*/
+	}
 
 	/*
 	 * If agent not found - start new child STM-agent process
@@ -435,14 +539,6 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 		agent->fd = socks[0];
 
 		/*
-		 * Temp arguments for STM-agent
-		 */
-		char arg1[] = {"STM-Agent"};
-		char arg2[4];
-		char *arg3 = NULL;
-		sprintf(&arg2[0], "%d", socks[1]);
-
-		/*
 		 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
 		 */
 		switch ( agent->pid = fork() )
@@ -455,17 +551,30 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			case 0:
 				prctl(PR_SET_NAME, "STM-Agent");				
 				close(socks[0]);
-				if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &arg1[0], &arg2[0], arg3) == -1 )
+
+				/*
+				 * Form params for STM-Agent
+				 */
+				sprintf(&args[0][0], "%d", client_sock);
+				sprintf(&args[1][0], "-cid=%s", $ASCPTR(&runparams.cid));
+				sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
+				sprintf(&args[3][0], "-keep=%d", runparams.keep_dat);
+				sprintf(&args[4][0], "-trace=%d", runparams.trace);
+
+				if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+					   &args[2][0], &args[3][0], &args[4][0], NULL) == -1 )
 					return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
-				//if ( execve("../build-STM-Agent-Desktop-Debug/STM-Agent", &arg, NULL) == -1)
 
 			/* Main branch */
 			default:
 				$TRACE("STM-Hypervisor-STM-Agent forked with PID -- %d (%08x)", agent->pid, agent->pid);
 				agents.push_back(agent);
 				close(socks[1]);
+
 		}
-	}
+	}	
+
+	return STS$K_SUCCESS;
 
 	/*
 	 * Send new client socket descriptor to STM-Agent
@@ -504,7 +613,7 @@ unsigned int port;
 struct sigaction act;               /* struct for redefine signal handler   */
 struct sockaddr_in remote;          /* client socket address structure      */
 socklen_t len = sizeof(remote);     /* length of adress structure           */
-BUFFER buf;
+char buf[1024];
 char *tmp, content_id[STMS_K_MAXCIDLEN];
 
 	/*
@@ -564,9 +673,9 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
-		for (int i = 0; i < MAX_BUF_SZ; i++ )
+		for (int i = 0; i < 1024; i++ )
 		{
-			if ( recv(client_sock, &buf.data[i], 1, 0) != 1 )
+			if ( recv(client_sock, &buf[i], 1, 0) != 1 )
 			{
 				close(client_sock);
 				$LOG(STS$K_FATAL, "Receiving header from client %s:%d failure : %s",	inet_ntoa(remote.sin_addr),
@@ -575,20 +684,17 @@ char *tmp, content_id[STMS_K_MAXCIDLEN];
 				exit(EXIT_FAILURE);
 			}
 
-			if ( ( i >= 4 ) && ( buf.data[i-3] == '\r' ) && ( buf.data[i-2] == '\n' ) &&
-				   ( buf.data[i-1] == '\r' ) && ( buf.data[i] == '\n' ) )
-			{
-				buf.len = i-3;
+			if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
+					&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
 				break;
-			}
 		}
 
-		$TRACE("STM-Hypervisor-Client request:\n%.*s\n", buf.len, &buf.data[0]);
+		$TRACE("STM-Hypervisor-Client request:\n%s", &buf[0]);
 
 		/*
 		 * Parse HTTP-request for get content_id of channel
 		 */
-		tmp = strchr(&buf.data[0], '/');
+		tmp = strchr(&buf[0], '/');
 		tmp = strtok(tmp, " ");		
 		sprintf(&content_id[0], "%s\0", tmp+1);
 		$TRACE("STM-hypervisor-requested content_id : \"%s\"", &content_id[0]);

@@ -2,14 +2,16 @@ TEMPLATE = app
 CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
+CONFIG += -static
 
 SOURCES += \
     STM-hypervisor.cpp \
     ../../StarLet.c
 
 HEADERS += \
-    ../../StarLet.h \
-    ../../STM-defines.h
+    ../../StarLet.h
 
 
-INCLUDEPATH += /media/sf_Works/Demos/Streaming-System
+INCLUDEPATH += ../../
+
+LIBS += -static -static-libgcc
