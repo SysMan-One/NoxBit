@@ -691,11 +691,11 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 		 */
 		tmp = strchr(&buf[0], '=');
 		tmp = strtok(tmp, " ");
-		sprintf(&host_addr[0], "%s\0", tmp+1);
+		sprintf(&host_addr[0], "%s", tmp+1);
 
 		tmp = strchr(&buf[0], '/');
 		tmp = strtok(tmp, "?");
-		sprintf(&content_id[0], "%s\0", tmp+1);
+		sprintf(&content_id[0], "%s", tmp+1);
 
 		$TRACE("STMH-Requested content_id : \"%s\"", &content_id[0]);
 		$TRACE("STMH-Requested rpc_host : \"%s\"", &host_addr[0]);

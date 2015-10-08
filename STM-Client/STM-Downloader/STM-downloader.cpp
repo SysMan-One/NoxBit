@@ -555,7 +555,7 @@ session_status s_status;	/* statisctic of session	*/
 			/*
 			 * Construct torrent params and add it to session
 			 */
-			sprintf(&path[0], "%s/%s\0", $ASCPTR(&runparams.dir), *it);
+			sprintf(&path[0], "%s/%s", $ASCPTR(&runparams.dir), *it);
 
 			$TRACE("STMD-RPC : Path \"%s\"", &path[0]);
 

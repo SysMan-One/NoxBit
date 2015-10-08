@@ -250,7 +250,7 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 				/*
 				 * Construct a full file specification
 				 */
-				sprintf(&buf[0], "%s/%s\0", dir_name, &dent->d_name[0]);
+				sprintf(&buf[0], "%s/%s", dir_name, &dent->d_name[0]);
 
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
