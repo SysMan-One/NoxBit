@@ -37,7 +37,7 @@
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"STM-Agent"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STM-Agent-"		/* Special prefix for $TRACE				*/
+#define		__TFAC__ "STM-Agent-pid "	/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -151,11 +151,11 @@ char	*argp, *valp;
 	 */
 	for (i = 1; i < argc; i++)
 	{
-		$TRACE(__TFAC__ "%d (%08x) : Processing argument #%u/%u = '%s'", pid, pid, i, argc, argv[i]);
+		$TRACE(__TFAC__ "%d : Processing argument #%u/%u = '%s'", pid, i, argc, argv[i]);
 
 		if ( *(argp = argv[i]) != '-')
 		{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
+			$LOG(STS$K_ERROR, "pid %d : Option must be started with a '-', skip : '%s'", pid, argv[i]);
 			continue;
 		}
 
@@ -181,7 +181,7 @@ char	*argp, *valp;
 
 		if ( !(j < optslen) )
 		{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
+			$LOG(STS$K_ERROR, "pid %d : Skip unrecognized option: %s", pid, argv[i]);
 			continue;
 		}
 
@@ -189,104 +189,25 @@ char	*argp, *valp;
 		{
 			case OPTS$K_INT:
 				*((int *)optstbl[j].ptr) = atoi(valp);
-				$TRACE(__TFAC__ "%d (%08x) : %s=%d", pid, pid, optstbl[j].name, * ((int *) optstbl[j].ptr));
+				$TRACE(__TFAC__ "%d : %s=%d", pid, optstbl[j].name, * ((int *) optstbl[j].ptr));
 				break;
 
 			case OPTS$K_STR:
 				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
 				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE(__TFAC__ "%d (%08x) : %s='%s'", pid, pid, optstbl[j].name, $ASCPTR(optstbl[j].ptr));
+				$TRACE(__TFAC__ "%d : %s='%s'", pid, optstbl[j].name, $ASCPTR(optstbl[j].ptr));
 				break;
 
 			case OPTS$K_OPT:
 				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE(__TFAC__ "%d (%08x) : %s=%s", pid, pid, optstbl[j].name, "ON");
+				$TRACE(__TFAC__ "%d : %s=%s", pid, optstbl[j].name, "ON");
 				break;
 
 			default:
-				$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
+				$LOG(STS$K_ERROR, "pid %d : Skip unrecognized option's internal type : %x", pid, optstbl[j].type);
 		}
 	}
 	return	STS$K_SUCCESS;
-}
-
-
-/*
- *
- *  DESCRIPTION:
- *      Remove old *.dat files (Processed in separate thread)
- *
- *  INPUT:
- *	NONE
- *
- *  OUTPUT:
- *	NONE
- *
- *  RETURN VALUE:
- *	NONE
- *
- */
-void*	purger (void *arg)
-{
-DIR	*dir;
-struct dirent *dent;
-struct stat	sb;
-time_t	now, past;
-char	buf[NAME_MAX], *dir_name = (char*)arg;
-
-	$TRACE(__TFAC__ "%d (%08x) : Purge thread for \"%s\" was started", pid, pid, dir_name);
-
-	while ( !exit_flag )
-	{
-		/*
-		 * Try to open a spool's directory structure to reading
-		 */
-		dir = opendir(dir_name);
-		if ( dir )
-		{
-			time(&now);
-			past = now - runparams.keep;
-
-			while ( (dent = readdir(dir)) && !exit_flag )
-			{
-				if ( !strstr(dent->d_name, ".dat") )
-					continue;
-
-				/*
-				 * Construct a full file specification
-				 */
-				sprintf(buf, "%s/%s", dir_name, dent->d_name);
-
-				if ( stat(buf, &sb) )
-					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
-				else
-				{
-					if ( (sb.st_mtime < past) )
-					{
-						if ( unlink(buf) )
-							$LOG (STS$K_ERROR, "%d (%08x) : unlink('%s') : %s", pid, pid, buf, strerror(errno));
-						else	$TRACE(__TFAC__ "%d (%08x) : Deleted : '%s'", pid, pid, buf);
-					}
-				}
-			}
-
-			closedir (dir);
-		}
-		else
-		{
-			$LOG(STS$K_WARN, "%d (%08x) : opendir (\"%s\") : %s", pid, pid, dir_name, strerror(errno));
-			break;
-		}
-
-		/*
-		 * Sleep for chunk delta time
-		 */
-		sleep(5);
-	}
-
-	$TRACE(__TFAC__ "%d (%08x) : Purge thread for \"%s\" was stopped", pid, pid, dir_name);
-
-	return	NULL;
 }
 
 
@@ -572,7 +493,10 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	 */
 	while ( (dent = readdir(dir)) && !exit_flag )
 	{
-		if ( !strstr(&dent->d_name[0], ".dat") )
+		/*
+		 * Skip files with another content_id`s and any types exclude *.dat
+		 */
+		if ( !strstr(&dent->d_name[0], ".dat") || strncasecmp(dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
 			continue;
 
 		/*
@@ -619,6 +543,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			continue;
 		}
 		length = read(fd, &n_buf[0], sizeof(n_buf));
+
 		$TRACE(__TFAC__ "%d (%08x) : Notify gotten, length %d", pid, pid, length);
 
 		/*
@@ -627,6 +552,12 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		for (i = 0; (i < length) && !exit_flag; i += n_sz + event->len)
 		{
 			event = (struct inotify_event*)&n_buf[i];
+
+			/*
+			 * Skip files with another content_id`s and any types exclude *.dat
+			 */
+			if ( !strstr(event->name, ".dat") || strncasecmp(event->name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
+				continue;
 
 			/*
 			* Open next file in directory
@@ -750,8 +681,9 @@ struct _stm_buf	*sbuf;
 		/*
 		 * Send portion to terminal
 		 */
-		if ( sbuf->len != send(client_sock, &sbuf->buf[0], sbuf->len, 0) )
+		if ( sbuf->len != send(client_sock, sbuf->buf, sbuf->len, 0) )
 		{
+			$TRACE("------------%d----------------", sbuf->len);
 			exit_flag = 1;
 			// DOEST NOT WORK, CHANGE
 			//if ( errno == ECONNRESET )
@@ -844,7 +776,7 @@ unsigned one = 1;
 int main (int argc, char *argv[])
 {
 int count, status, i, client_sock;
-pthread_t scan_tid, strm_tid, purg_tid;
+pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
 char dir_name[PATH_MAX];
 
@@ -872,7 +804,8 @@ char dir_name[PATH_MAX];
 	 * Get client socket descriptor, form directory
 	 */
 	client_sock = atoi(argv[0]);
-	sprintf(dir_name, "%s/%s", $ASCPTR(&runparams.dir), $ASCPTR(&runparams.cid));
+	//sprintf(dir_name, "%s/%s", $ASCPTR(&runparams.dir), $ASCPTR(&runparams.cid));
+	sprintf(dir_name, "%s", $ASCPTR(&runparams.dir));
 
 	/*
 	 * Free buffer pool preinitialization
@@ -966,18 +899,8 @@ $TRACE("Client request:\n%.*s\n", buf_len, &buf[0]);
 		return $LOG(STS$K_ERROR, "%d (%08x) : Creation streaming thread was failed : %s", pid, pid, strerror(errno));
 	}
 
-	/*
-	 * Start purger thread
-	 */
-	if ( pthread_create(&purg_tid, NULL, purger, (void*)dir_name) )
-	{
-		close(client_sock);
-		return $LOG(STS$K_ERROR, "%d (%08x) : Creation streaming thread was failed : %s", pid, pid, strerror(errno));
-	}
-
 	pthread_join(scan_tid, NULL);
 	pthread_join(strm_tid, NULL);
-	pthread_join(purg_tid, NULL);
 
 	close(client_sock);
 

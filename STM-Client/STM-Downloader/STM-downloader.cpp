@@ -311,6 +311,85 @@ struct pollfd pfd = {pipe_fd, POLLIN, 0};
 /*
  *
  *  DESCRIPTION:
+ *      Remove old *.dat files (Processed in separate thread)
+ *
+ *  INPUT:
+ *	NONE
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	NONE
+ *
+ */
+void*	purger (void *arg)
+{
+DIR	*dir;
+struct dirent *dent;
+struct stat	sb;
+time_t	now, past;
+char	buf[NAME_MAX], *dir_name = (char*)arg;
+
+	$TRACE(__TFAC__ "Purge thread for \"%s\" was started", dir_name);
+
+	while ( !exit_flag )
+	{
+		/*
+		 * Try to open a spool's directory structure to reading
+		 */
+		dir = opendir(dir_name);
+		if ( dir )
+		{
+			time(&now);
+			past = now - runparams.keep;
+
+			while ( (dent = readdir(dir)) && !exit_flag )
+			{
+				if ( !strstr(dent->d_name, ".dat") )
+					continue;
+
+				/*
+				 * Construct a full file specification
+				 */
+				sprintf(buf, "%s/%s", dir_name, dent->d_name);
+
+				if ( stat(buf, &sb) )
+					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
+				else
+				{
+					if ( (sb.st_mtime < past) )
+					{
+						if ( unlink(buf) )
+							$LOG (STS$K_ERROR, "unlink('%s') : %s", buf, strerror(errno));
+						else	$TRACE(__TFAC__ "Deleted : '%s'", buf);
+					}
+				}
+			}
+
+			closedir (dir);
+		}
+		else
+		{
+			$LOG(STS$K_WARN, "opendir (\"%s\") : %s", dir_name, strerror(errno));
+			break;
+		}
+
+		/*
+		 * Sleep for chunk delta time
+		 */
+		sleep(5);
+	}
+
+	$TRACE(__TFAC__ "Purge thread for \"%s\" was stopped", dir_name);
+
+	return	NULL;
+}
+
+
+/*
+ *
+ *  DESCRIPTION:
  *      Removes old torrents from libTorrent session
  *	(old torrent means that *.dat file, corresponding this torrent does not exist)
  *	Processed in separate thread
@@ -560,7 +639,7 @@ session_status s_status;	/* statisctic of session	*/
 			 */
 			if ( ans.status == STS$K_WARN )
 			{
-				$TRACE(__TFAC__ "RPC : No torrent/updated torrent of server");
+				$TRACE(__TFAC__ "RPC : No torrent/updated torrent '%s'  on server", *it);
 				continue;
 			}
 
@@ -569,7 +648,7 @@ session_status s_status;	/* statisctic of session	*/
 			/*
 			 * Construct torrent params and add it to session
 			 */
-			sprintf(path, "%s/%s", $ASCPTR(&runparams.dir), *it);
+			sprintf(path, "%s", $ASCPTR(&runparams.dir));
 
 			$TRACE(__TFAC__ "Path '%s'", path);
 
