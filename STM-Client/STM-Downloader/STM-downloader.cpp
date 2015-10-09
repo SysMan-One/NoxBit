@@ -57,8 +57,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STMD"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMD-"		/* Special prefix for $TRACE				*/
+#define		__FAC__	"STM-Downloader"	/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STM-Downloader-"	/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
@@ -483,6 +483,7 @@ session_status s_status;	/* statisctic of session	*/
 			 */
 			if ( !status )
 			{
+				//TODO check malloc
 				tmp = (char*)malloc(retlen + 1);
 				strncpy(tmp, cid, retlen);
 				ids.push_back(tmp);
@@ -669,9 +670,9 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 
 	/*
 	 *  Wait threads...
-	 */
-	pthread_join(purger_tid, NULL);
+	 */	
 	pthread_join(dwnldr_tid, NULL);
+	pthread_join(purger_tid, NULL);
 
 	return STS$K_SUCCESS;
 }

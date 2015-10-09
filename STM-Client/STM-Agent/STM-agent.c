@@ -36,8 +36,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STMA"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMA-"		/* Special prefix for $TRACE				*/
+#define		__FAC__	"STM-Agent"		/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STM-Agent-"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -741,7 +741,7 @@ struct _stm_buf	*sbuf;
 
 			if ( status && (status != ETIMEDOUT) )
 			{
-				status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+				status = $LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
 			//else	$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start sending' signal", pid, pid);
@@ -752,9 +752,11 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( sbuf->len != send(client_sock, &sbuf->buf[0], sbuf->len, 0) )
 		{
-			exit_flag = status = (errno = ECONNRESET) ?
-				$LOG( STS$K_WARN, "%d (%08x) : Stream sending aborted : %s", pid, pid, strerror(errno)) :
-				$LOG( STS$K_ERROR, "%d (%08x) : Stream sending failure : %s", pid, pid, strerror(errno));
+			exit_flag = 1;
+			// DOEST NOT WORK, CHANGE
+			//if ( errno == ECONNRESET )
+				$LOG(STS$K_WARN, "%d (%08x) : Stream sending aborted : %s", pid, pid, strerror(errno));
+			//else $LOG(STS$K_ERROR, "%d (%08x) : Stream sending failure : %s", pid, pid, strerror(errno));
 		}
 
 		/*
@@ -762,7 +764,7 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( (status = $INSQTAIL(&free_bufs, sbuf, &count)) != SS$_NORMAL )
 		{
-			status = $LOG( STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
+			status = $LOG(STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
 			break;
 		}
 
@@ -770,7 +772,7 @@ struct _stm_buf	*sbuf;
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
-				status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
+				status = $LOG(STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
 				break;
 			}
 			//else	$TRACE(__TFAC__ "%d (%08x) : Send 'start reading' signal, free buffers pool count %d", pid, pid, count);

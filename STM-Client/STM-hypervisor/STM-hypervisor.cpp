@@ -34,8 +34,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STMH"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMH-"		/* Special prefix for $TRACE				*/
+#define		__FAC__	"STM-Hypervisor"	/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STM-Hypervisor-"	/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -112,7 +112,7 @@ const char _usage [] =
 };
 
 /*
- * Array for send params to shiled processes
+ * Array for send params to child processes
  */
 char args[optslen][255];
 
@@ -150,20 +150,20 @@ int status = 0;
 	$TRACE(__TFAC__"Signal handled, sending PID -- %d", siginfo->si_pid);
 
 	/*
-	** Check which child process finished
-	*/
+	 * Check which child process finished
+	 */
 	if ( siginfo->si_pid == downloader.pid )
 	{
 		/*
-		** Close and remove named pipe and erase Downloader pid
-		*/
+		 * Close and remove named pipe and erase Downloader pid
+		 */
 		close(downloader.fd);
 		remove($ASCPTR(&runparams.pipe_name));
 		downloader.pid = 0;
 
 		/*
-		** Kill all Agents if Downloader process was broken
-		*/
+		 * Kill all Agents if Downloader process was broken
+		 */
 		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 		{
 			kill((*it)->pid, SIGKILL);
@@ -173,28 +173,40 @@ int status = 0;
 	else /* One of STM-Agents processes finished */
 	{
 		/*
-		** Find process with 'content_id' in list and delete
-		*/
+		 * Find process with 'content_id' in list and delete
+		 */
 		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 		{
 			if ( (*it)->pid == siginfo->si_pid )
 			{
 				/*
-				** Close IPC Unix socket and delete process information about agent from memory
-				*/
-				close((*it)->fd);
+				 * Find another agents with same content_id
+				 */
+				status = 0;
+				for (std::list<PROC_INFO*>::iterator itc = agents.begin(); itc != agents.end(); ++itc)
+				{
+					if ( !strcmp(&(*itc)->content_id[0], &(*it)->content_id[0]) )
+					{
+						status = 1;
+						break;
+					}
+				}
+
+				/*
+				 * Delete process information about agent from memory
+				 */
 				free(*it);
 				agents.remove(*it);
 
 				/*
 				 * Before sending content_id to Downloader check if in was not broken
 				 */
-				if ( !downloader.pid )
+				if ( !downloader.pid || status )
 					break;
 
 				/*
-				** Send content id to Downloader for stop downloading
-				*/
+				 * Send content id to Downloader for stop downloading
+				 */
 				if ( (status = write(downloader.fd, &(*it)->content_id[0], strlen(&(*it)->content_id[0]))) == -1 )
 				{
 					close(downloader.fd);
@@ -211,13 +223,13 @@ int status = 0;
 	}
 
 	/*
-	** Destroy zombi child process
-	*/
+	 * Destroy zombi child process
+	 */
 	waitpid(siginfo->si_pid, &status, WNOHANG);
 
 	/*
-	** If All agents stopped - kill Downloader
-	*/
+	 * If All agents stopped - kill Downloader
+	 */
 	if ( agents.empty() && downloader.pid )
 	{
 		kill(downloader.pid, SIGUSR1);
@@ -490,7 +502,6 @@ int sent_bytes = 0;
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-int socks[2];
 PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 	/*
@@ -507,7 +518,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	/*
 	 * Find already started process with 'content_id'
 	 */
-	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+/*	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 	{
 		if ( !strcmp(&(*it)->content_id[0], content_id) )
 		{
@@ -515,70 +526,44 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			break;
 		}
 	}
+*/
 
 	/*
-	 * If agent not found - start new child STM-agent process
+	 * Save content_id of Agent
 	 */
-	if ( !agent->pid )
+	strcpy(&agent->content_id[0], content_id);
+
+	/*
+	 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
+	 */
+	switch ( agent->pid = fork() )
 	{
-		/*
-		 * Save content_id of Agent
-		 */
-		strcpy(&agent->content_id[0], content_id);
+		/* On any error */
+		case -1:
+			return $LOG(STS$K_FATAL, "Forking Agent failure : %s", strerror(errno));
 
-		/*
-		 * Create IPC socket
-		 */
-		if ( socketpair(PF_UNIX, SOCK_STREAM, 0, socks) == -1 )
-			return $LOG(STS$K_FATAL, "IPC socket creation failed : %s", strerror(errno));
-		agent->fd = socks[0];
+		/* STM-agent branch (entry point) */
+		case 0:
+			prctl(PR_SET_NAME, "STM-Agent");
 
-		/*
-		 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
-		 */
-		switch ( agent->pid = fork() )
-		{
-			/* On any error */
-			case -1:
-				return $LOG(STS$K_FATAL, "Forking Agent failure : %s", strerror(errno));
+			/*
+			 * Form params for STM-Agent
+			 */
+			sprintf(&args[0][0], "%d", client_sock);
+			sprintf(&args[1][0], "-cid=%s", $ASCPTR(&runparams.cid));
+			sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
+			sprintf(&args[3][0], "-keep=%d", runparams.keep_dat);
+			sprintf(&args[4][0], "-trace=%d", runparams.trace);
 
-			/* STM-agent branch (entry point) */
-			case 0:
-				prctl(PR_SET_NAME, "STM-Agent");
-				close(socks[0]);
-
-				/*
-				 * Form params for STM-Agent
-				 */
-				sprintf(&args[0][0], "%d", client_sock);
-				sprintf(&args[1][0], "-cid=%s", content_id);
-				sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
-				sprintf(&args[3][0], "-keep=%d", runparams.keep_dat);
-				sprintf(&args[4][0], "-trace=%d", runparams.trace);
-
-				if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-					   &args[2][0], &args[3][0], &args[4][0], NULL) == -1 )
-					return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
+			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+				   &args[2][0], &args[3][0], &args[4][0], NULL) == -1 )
+			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 
 			/* Main branch */
 			default:
 				$TRACE(__TFAC__ "STM-Agent forked with PID -- %d", agent->pid);
 				agents.push_back(agent);
-				close(socks[1]);
 		}
-	}
-
-	// Unsupported multiple watching one content_id from many devices
-	return STS$K_SUCCESS;
-
-	/*
-	 * Send new client socket descriptor to STM-Agent
-	 */
-	if ( send_sock_descriptor(agent->fd, content_id, client_sock) != STS$K_SUCCESS )
-	{
-		close(agent->fd);
-		return $LOG(STS$K_FATAL, "Error while writing to IPC socket : %s", strerror(errno));
-	}
 
 	return STS$K_SUCCESS;
 }
