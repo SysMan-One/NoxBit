@@ -36,8 +36,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"%STMAGNT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMAGNT: "		/* Special prefix for $TRACE				*/
+#define		__FAC__	"STMA"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STMA-"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -66,16 +66,16 @@ runparams =
 
 struct opts
 {
-		char	name[16];	/* Options name							*/
-		void	*ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer					*/
-		int	type;		/* Value type, see OPTS$K_* constants				*/
+	char	name[16];	/* Options name							*/
+	void	*ptr;		/* A pointer to buffer which will accept an option's value	*/
+	size_t	sz;		/* A size of target buffer					*/
+	int	type;		/* Value type, see OPTS$K_* constants				*/
 } optstbl [] =
 {
-		{"cid",		&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
-		{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-		{"keep",	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+	{"cid",		&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
+	{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
+	{"keep",	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
+	{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
 };
 
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);

@@ -32,11 +32,11 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__				/* Enable $TRACE facility macro				*/
-#define		_DEBUG					/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"%STMAGNT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMAGNT: "		/* Special prefix for $TRACE				*/
-#include	"StarLet.h"				/* Trace and logging utils				*/
+#define		__TRACE__			/* Enable $TRACE facility macro				*/
+#define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"STMH"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STMH-"		/* Special prefix for $TRACE				*/
+#include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
 /*
@@ -62,8 +62,8 @@ runparams =
 		{$ASCINI("../torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
-		40,
-		41,
+		60,
+		11,
 		1,
 		7881,
 		7889,
@@ -147,7 +147,7 @@ void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 int status = 0;
 
-	$TRACE("STMH-Signal handled, sending PID -- %d", siginfo->si_pid);
+	$TRACE(__TFAC__"Signal handled, sending PID -- %d", siginfo->si_pid);
 
 	/*
 	** Check which child process finished
@@ -407,7 +407,7 @@ int sent_bytes = 0;
 		{
 			/* On any error */
 			case -1:
-				return $LOG(STS$K_FATAL, "Forking STM-Downloader failure : %s", strerror(errno));
+				return $LOG(STS$K_FATAL, "Forking Downloader failure : %s", strerror(errno));
 
 			/* Child process branch (entry point) */
 			case 0:
@@ -436,11 +436,10 @@ int sent_bytes = 0;
 
 			/* Parent (continue after switch) branch */
 			default:
-
 				/*
 				 * Open Named Pipe for sending content_ids
 				 */
-				$TRACE(__TFAC__ "STM-Downloader forked with PID -- %d (%08x)", downloader.pid, downloader.pid);
+				$TRACE(__TFAC__ "Downloader forked with PID -- %d", downloader.pid);
 				downloader.ppid = getpid();
 				if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
 					return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
@@ -498,7 +497,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	 *  Is downloader started successfully?
 	 */
 	if ( !downloader.pid )
-		return $LOG(STS$K_FATAL, "%s", "Cannot start STM-Agent '%s' : STM-Downloader was not started", content_id);
+		return $LOG(STS$K_FATAL, "Cannot start Agent '%s' : Downloader was not started", content_id);
 
 	/*
 	 * Erase agent structure for prevent any trash in fields
@@ -541,7 +540,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 		{
 			/* On any error */
 			case -1:
-				return $LOG(STS$K_FATAL, "Forking Streaming agent failure : %s", strerror(errno));
+				return $LOG(STS$K_FATAL, "Forking Agent failure : %s", strerror(errno));
 
 			/* STM-agent branch (entry point) */
 			case 0:
@@ -563,10 +562,9 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 			/* Main branch */
 			default:
-				$TRACE(__TFAC__ "STM-Agent forked with PID -- %d (%08x)", agent->pid, agent->pid);
+				$TRACE(__TFAC__ "STM-Agent forked with PID -- %d", agent->pid);
 				agents.push_back(agent);
 				close(socks[1]);
-
 		}
 	}
 
@@ -611,14 +609,13 @@ struct sockaddr_in remote;          /* client socket address structure      */
 socklen_t len = sizeof(remote);     /* length of adress structure           */
 char buf[1024], *tmp;
 
-
 	/*
 	 * Parse arguments
 	 */
 	if ( argc < 2 )
 	{
 		usage();
-		exit(EXIT_SUCCESS);
+		return STS$K_WARN;
 	}
 
 	/*
@@ -656,9 +653,9 @@ char buf[1024], *tmp;
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
 
-		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d",	port,
-										inet_ntoa(remote.sin_addr),
-										ntohs(remote.sin_port));
+		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", port,
+										 inet_ntoa(remote.sin_addr),
+										 ntohs(remote.sin_port));
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
@@ -675,13 +672,13 @@ char buf[1024], *tmp;
 
 			if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
 					&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
-				{
+			{
 				buf[i] = '\0';
 				break;
-				}
+			}
 		}
 
-		$TRACE(__TFAC__ "Client request [0:%u] = \n%.*s", i, i, buf);
+		$TRACE(__TFAC__ "Client request: \n%s", &buf[0]);
 
 		/*
 		 * Parse HTTP-request for get content_id of channel and RPC host
@@ -692,33 +689,31 @@ char buf[1024], *tmp;
 		 *	2. After get content_id
 		 */
 		if ( tmp = strchr(buf, '=') )
-			{
+		{
 			if ( tmp = strtok(tmp, " ") )
 				$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
-			}
+		}
 
 
 		if ( tmp = strchr(buf, '/') )
-			{
+		{
 			if  ( tmp = strtok(tmp, "?") )
 				$ASCLEN(&runparams.cid) = sprintf($ASCPTR(&runparams.cid), "%s", tmp+1);
-			}
+		}
 
-		$TRACE(__TFAC__ "Requested content_id[0:%u] = '%.*s', rpc_host[0:%u] = '%s'",
-			$ASCLEN(&runparams.cid), $ASC(&runparams.cid), $ASCLEN(&runparams.host), $ASC(&runparams.host));
-
+		$TRACE(__TFAC__ "Requested content_id: '%.*s', rpc_host: '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.host));
 
 		/*
 		 * Start torrent downloader or add received cointent_id to exist process
 		 */
 		if ( start_downloader_process($ASCPTR(&runparams.cid)) != STS$K_SUCCESS )
-			exit(EXIT_FAILURE);
+			return STS$K_FATAL;
 
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
 		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
-			exit(EXIT_FAILURE);
+			return STS$K_FATAL;
 	}
 
 	close(sock);

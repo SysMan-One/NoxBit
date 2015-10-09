@@ -57,8 +57,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"%STMAGNT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMAGNT: "		/* Special prefix for $TRACE				*/
+#define		__FAC__	"STMD"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STMD-"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
@@ -82,11 +82,11 @@ runparams =
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
-		40,
+		60,
 		1,
 		7881,
 		7889,
-		5,
+		10,
 };
 
 #define OPTS$K_INT	0		/* Integer parameter type		*/
@@ -344,7 +344,7 @@ time_t	now, past;
 			time(&now);
 			past = now - runparams.keep;
 
-			if ( (st.completed_time - past >= 0) && st.is_finished /* && torrent does_not_seeding */)
+			if ( (past >= st.completed_time) && st.is_finished /* && torrent does_not_seeding */)
 			{
 
 				$TRACE(__TFAC__ "Stats for %s:\n"
@@ -365,7 +365,7 @@ time_t	now, past;
 		/*
 		 * Sleep for save CPU ticks
 		 */
-		::sleep(5);
+		::sleep(1);
 	}
 
 	$LOG(STS$K_SUCCESS, "%s", "Purger was stopped");
@@ -583,7 +583,7 @@ session_status s_status;	/* statisctic of session	*/
 			 * Trying to add new torrent to libTorrent session
 			 */
 			s.add_torrent(tp, ec);
-			if ( (ec.value() != 0)  )
+			if ( (ec.value() != 0) /*&& (ec.value() != 19 duplicate_torrent)*/ )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
 		}
 
