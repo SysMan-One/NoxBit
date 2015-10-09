@@ -34,7 +34,8 @@
  */
 #define		__TRACE__				/* Enable $TRACE facility macro				*/
 #define		_DEBUG					/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STMH"				/* Enable empty FAC prefix				*/
+#define		__FAC__	"%STMAGNT"		/* Enable empty FAC prefix				*/
+#define		__TFAC__ "STMAGNT: "		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"				/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -175,7 +176,7 @@ int status = 0;
 		** Find process with 'content_id' in list and delete
 		*/
 		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
-		{			
+		{
 			if ( (*it)->pid == siginfo->si_pid )
 			{
 				/*
@@ -198,11 +199,11 @@ int status = 0;
 				{
 					close(downloader.fd);
 					remove($ASCPTR(&runparams.pipe_name));
-					$LOG(STS$K_ERROR, "Error while writing to Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
+					$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
 														strerror(errno));
 					break;
 				}
-				$TRACE("STMH-Write \"%s\" (%d bytes) to Named pipe \"%s\"", &(*it)->content_id[0], status, $ASCPTR(&runparams.pipe_name));
+				$TRACE(__TFAC__ "Write '%s' (%d bytes) to Named pipe '%s'", &(*it)->content_id[0], status, $ASCPTR(&runparams.pipe_name));
 
 				break;
 			}
@@ -223,7 +224,7 @@ int status = 0;
 		waitpid(siginfo->si_pid, &status, WNOHANG);
 	}
 
-	$TRACE("STMH-%s", "Signal processing finished");
+	$TRACE(__TFAC__ "Signal processing finished");
 }
 
 
@@ -258,7 +259,7 @@ int on = 1;
 	if ( ( *sock = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
 		return $LOG(STS$K_FATAL, "Socket creation failure : %s", strerror(errno));
 
-	$TRACE("STMH-%s", "TCP Socket was created");
+	$TRACE(__TFAC__ "TCP Socket was created");
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
 		return $LOG(STS$K_FATAL, "Set Socket option 'REUSE ADDR' failure : %s", strerror(errno));
@@ -281,7 +282,7 @@ int on = 1;
 	if ( bind(*sock, (sockaddr*)&local, sizeof(local)) == -1 )
 		return $LOG(STS$K_FATAL,"Binding socket to port %d failure : %s", port , strerror(errno));
 
-	$TRACE("STMH-Socket has binded to port %d", port);
+	$TRACE(__TFAC__ "Socket has binded to port %d", port);
 
 	/*
 	 * Switching socket to listening mode
@@ -352,7 +353,7 @@ struct cmsghdr cmsg;	/* the control message, which will include the socket descr
 	if ( sendmsg(ipc_sock, &msg, 0) != vector.iov_len )
 		return $LOG(STS$K_FATAL, "Cannot send socket descriptor to STM-agent via IPC socket : %s", strerror(errno));
 
-	$TRACE("STMH-New socket descriptor was sent to agent with content_id \"%s\"", content_id);
+	$TRACE(__TFAC__ "New socket descriptor was sent to agent with content_id '%s'", content_id);
 	return STS$K_SUCCESS;
 }
 
@@ -394,10 +395,10 @@ int sent_bytes = 0;
 		 */
 		remove($ASCPTR(&runparams.pipe_name));
 		if ( mkfifo($ASCPTR(&runparams.pipe_name), 0777) )
-			return $LOG(STS$K_FATAL, "Named pipe \"%s\" creation failed : %s", $ASCPTR(&runparams.pipe_name),
+			return $LOG(STS$K_FATAL, "Named pipe '%s' creation failed : %s", $ASCPTR(&runparams.pipe_name),
 											   strerror(errno));
 
-		$TRACE("STMH-Named pipe \"%s\" is created", $ASCPTR(&runparams.pipe_name));
+		$TRACE(__TFAC__ "Named pipe '%s' is created", $ASCPTR(&runparams.pipe_name));
 
 		/*
 		 * Create child STM-Downloader process
@@ -439,10 +440,10 @@ int sent_bytes = 0;
 				/*
 				 * Open Named Pipe for sending content_ids
 				 */
-				$TRACE("STM-Hypervisor-STM-Downloader forked with PID -- %d (%08x)", downloader.pid, downloader.pid);
+				$TRACE(__TFAC__ "STM-Downloader forked with PID -- %d (%08x)", downloader.pid, downloader.pid);
 				downloader.ppid = getpid();
 				if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
-					return $LOG(STS$K_FATAL, "Cannot open Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
+					return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
 													strerror(errno));
 		}
 	}
@@ -461,10 +462,10 @@ int sent_bytes = 0;
 	{
 		close(downloader.fd);
 		remove($ASCPTR(&runparams.pipe_name));
-		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  \"%s\" : %s",	$ASCPTR(&runparams.pipe_name),
+		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
 												strerror(errno));
 	}
-	$TRACE("STMH-Write \"%s\" (%d bytes) to Named pipe \"%s\"", content_id, sent_bytes, $ASCPTR(&runparams.pipe_name));
+	$TRACE(__TFAC__ "Write '%s' (%d bytes) to Named pipe '%s'", content_id, sent_bytes, $ASCPTR(&runparams.pipe_name));
 	return STS$K_SUCCESS;
 }
 
@@ -497,7 +498,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	 *  Is downloader started successfully?
 	 */
 	if ( !downloader.pid )
-		return $LOG(STS$K_FATAL, "%s", "Cannot start STM-Agent \"%s\" : STM-Downloader was not started", content_id);
+		return $LOG(STS$K_FATAL, "%s", "Cannot start STM-Agent '%s' : STM-Downloader was not started", content_id);
 
 	/*
 	 * Erase agent structure for prevent any trash in fields
@@ -544,7 +545,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 			/* STM-agent branch (entry point) */
 			case 0:
-				prctl(PR_SET_NAME, "STM-Agent");				
+				prctl(PR_SET_NAME, "STM-Agent");
 				close(socks[0]);
 
 				/*
@@ -562,12 +563,12 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 			/* Main branch */
 			default:
-				$TRACE("STMH-STM-Agent forked with PID -- %d (%08x)", agent->pid, agent->pid);
+				$TRACE(__TFAC__ "STM-Agent forked with PID -- %d (%08x)", agent->pid, agent->pid);
 				agents.push_back(agent);
 				close(socks[1]);
 
 		}
-	}	
+	}
 
 	// Unsupported multiple watching one content_id from many devices
 	return STS$K_SUCCESS;
@@ -627,7 +628,7 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 	/*
 	 * Initialize 'downloader' structure
 	 */
-	memset(&downloader, 0, sizeof(PROC_INFO));	
+	memset(&downloader, 0, sizeof(PROC_INFO));
 
 	/*
 	 * Parse arguments
@@ -657,7 +658,7 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
 
-		$TRACE("STMH-Accepted new connection on port %d from %s:%d",	port,
+		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d",	port,
 										inet_ntoa(remote.sin_addr),
 										ntohs(remote.sin_port));
 
@@ -679,7 +680,7 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 				break;
 		}
 
-		$TRACE("STMH-Client request:\n%s", &buf[0]);
+		$TRACE(__TFAC__ "Client request:\n%s", &buf[0]);
 
 		/*
 		 * Parse HTTP-request for get content_id of channel and RPC host
@@ -697,8 +698,8 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 		tmp = strtok(tmp, "?");
 		sprintf(&content_id[0], "%s", tmp+1);
 
-		$TRACE("STMH-Requested content_id : \"%s\"", &content_id[0]);
-		$TRACE("STMH-Requested rpc_host : \"%s\"", &host_addr[0]);
+		$TRACE(__TFAC__ "Requested content_id : '%s'", &content_id[0]);
+		$TRACE(__TFAC__ "Requested rpc_host : '%s'", &host_addr[0]);
 
 		runparams.host.len = strlen(&host_addr[0]);
 		strcpy($ASCPTR(&runparams.host), &host_addr[0]);

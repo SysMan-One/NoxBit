@@ -785,7 +785,7 @@ struct _stm_buf	*sbuf;
 int create_and_listen(int *sock, unsigned int port)
 {
 struct sockaddr_in local;       /* server socket address structure  */
-unsigned status , one = 1;
+unsigned one = 1;
 
 	/*
 	 * Create an TCP socket and checking that creation is success,
@@ -889,11 +889,11 @@ char dir_name[PATH_MAX];
 		return $LOG(STS$K_FATAL, "pthread_cond_init() -> %d", status);
 
 
-
+#if	0
 
 /*-----------------------ONLY FOR DEBUG----------------------------------
  * Create, open and start listening TCP socket
- *
+ */
 int sock;
 unsigned int port = 6689;
 struct sockaddr_in remote;
@@ -905,7 +905,7 @@ if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
 
 /*
 * Accept incomming connection
-*
+*/
 if ( ( client_sock = accept(sock, (struct sockaddr*)&remote, &len) ) == -1 )
 	return $LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
 
@@ -915,7 +915,7 @@ if ( ( client_sock = accept(sock, (struct sockaddr*)&remote, &len) ) == -1 )
 
 /*
 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
-*
+*/
 for (i = 0; i < IOBUFSZ; i++ )
 {
 	if ( recv(client_sock, &buf[i], 1, 0) != 1 )
@@ -938,7 +938,7 @@ $TRACE("Client request:\n%.*s\n", buf_len, &buf[0]);
  *--------------------END OF DEBUG BLOCK---------------------------------
  */
 
-
+#endif
 
 	/*
 	 * Start dir scanning thread
