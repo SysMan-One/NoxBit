@@ -564,33 +564,33 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 /*	Insert a new entry into the queue at head, return condition status, count - a number of
  *	entries in the queue before addition of the new element
  */
-#define	$INSQHEAD(que, ent, count)	__starlet$insqhead ((QUEUE *) que, ent, (unsigned *) count)
+#define	$INSQHEAD(que, ent, count)	__starlet$insqhead ((QUEUE *) que, (void *) ent, (unsigned *) count)
 
 /*	Insert a new entry into the queue at tail, return condition status, count - a number of
  *	entries in the queue before addition of the new element
  */
-#define	$INSQTAIL(que, ent, count)	__starlet$insqtail ((QUEUE *) que, ent, (unsigned *) count)
+#define	$INSQTAIL(que, ent, count)	__starlet$insqtail ((QUEUE *) que, (void *) ent, (unsigned *) count)
 
 /*	Get/Remove an entry from head of the queue, return condition status, count - a number of
  *	entries in the queue before removing of the element
  */
-#define	$REMQHEAD(que, ent, count)	__starlet$remqhead ((QUEUE *) que, ent, (unsigned *) count)
+#define	$REMQHEAD(que, ent, count)	__starlet$remqhead ((QUEUE *) que, (void **) ent, (unsigned *) count)
 
 /*	Get/Remove an entry from tail of the queue, return condition status, count - a number of
  *	entries in the queue before removing of the element
  */
-#define	$REMQTAIL(que, ent, count)	__starlet$remqtail ((QUEUE *) que, ent, (unsigned *) count)
+#define	$REMQTAIL(que, ent, count)	__starlet$remqtail ((QUEUE *) que, (void **)ent, (unsigned *) count)
 
 
 /*	Move an entry with a given address from current position of the queue to head of the queue,
  *	return condition status;
  */
-#define	$MOVQHEAD(que, ent)		__starlet$movqhead ((QUEUE *) que, ent)
+#define	$MOVQHEAD(que, ent)		__starlet$movqhead ((QUEUE *) que, (void *) ent)
 
 /*	Move an entry with a given address from current position of the queue to tail of the queue,
  *	return condition status;
  */
-#define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, ent)
+#define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, (void *) ent)
 
 
 /* Macros to return minimal/maximum value from two given integers		*/

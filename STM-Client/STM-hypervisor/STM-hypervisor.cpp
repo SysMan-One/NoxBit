@@ -605,13 +605,21 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
  */
 int main(int argc, char* argv[])
 {
-int sock, client_sock = 0;
-unsigned int port;
+int sock, client_sock = 0, i, port = 0;
 struct sigaction act;               /* struct for redefine signal handler   */
 struct sockaddr_in remote;          /* client socket address structure      */
 socklen_t len = sizeof(remote);     /* length of adress structure           */
-char buf[1024];
-char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
+char buf[1024], *tmp;
+
+
+	/*
+	 * Parse arguments
+	 */
+	if ( argc < 2 )
+	{
+		usage();
+		exit(EXIT_SUCCESS);
+	}
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
@@ -631,19 +639,9 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 	memset(&downloader, 0, sizeof(PROC_INFO));
 
 	/*
-	 * Parse arguments
-	 */
-	if ( argc < 2 )
-	{
-		usage();
-		exit(EXIT_SUCCESS);
-	}
-
-	port = atoi(argv[1]);
-
-	/*
 	 * Create, open and start listening TCP socket
 	 */
+	port = atoi(argv[1]);
 	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
 		return STS$K_FATAL;
 
@@ -665,7 +663,7 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
-		for (int i = 0; i < 1024; i++ )
+		for (i = 0; i < sizeof(buf); i++ )
 		{
 			if ( recv(client_sock, &buf[i], 1, 0) != 1 )
 			{
@@ -677,10 +675,13 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 
 			if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
 					&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
+				{
+				buf[i] = '\0';
 				break;
+				}
 		}
 
-		$TRACE(__TFAC__ "Client request:\n%s", &buf[0]);
+		$TRACE(__TFAC__ "Client request [0:%u] = \n%.*s", i, i, buf);
 
 		/*
 		 * Parse HTTP-request for get content_id of channel and RPC host
@@ -690,33 +691,33 @@ char *tmp, content_id[STMS_K_MAXCIDLEN], host_addr[STMS_K_MAXCIDLEN];
 		 *	1. At first get rpc server address
 		 *	2. After get content_id
 		 */
-		tmp = strchr(&buf[0], '=');
-		tmp = strtok(tmp, " ");
-		sprintf(&host_addr[0], "%s", tmp+1);
+		if ( tmp = strchr(buf, '=') )
+			{
+			if ( tmp = strtok(tmp, " ") )
+				$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
+			}
 
-		tmp = strchr(&buf[0], '/');
-		tmp = strtok(tmp, "?");
-		sprintf(&content_id[0], "%s", tmp+1);
 
-		$TRACE(__TFAC__ "Requested content_id : '%s'", &content_id[0]);
-		$TRACE(__TFAC__ "Requested rpc_host : '%s'", &host_addr[0]);
+		if ( tmp = strchr(buf, '/') )
+			{
+			if  ( tmp = strtok(tmp, "?") )
+				$ASCLEN(&runparams.cid) = sprintf($ASCPTR(&runparams.cid), "%s", tmp+1);
+			}
 
-		runparams.host.len = strlen(&host_addr[0]);
-		strcpy($ASCPTR(&runparams.host), &host_addr[0]);
+		$TRACE(__TFAC__ "Requested content_id[0:%u] = '%.*s', rpc_host[0:%u] = '%s'",
+			$ASCLEN(&runparams.cid), $ASC(&runparams.cid), $ASCLEN(&runparams.host), $ASC(&runparams.host));
 
-		runparams.cid.len = strlen(&content_id[0]);
-		strcpy($ASCPTR(&runparams.cid), &content_id[0]);
 
 		/*
 		 * Start torrent downloader or add received cointent_id to exist process
 		 */
-		if ( start_downloader_process(&content_id[0]) != STS$K_SUCCESS )
+		if ( start_downloader_process($ASCPTR(&runparams.cid)) != STS$K_SUCCESS )
 			exit(EXIT_FAILURE);
 
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
-		if ( start_streamer_process(&content_id[0], client_sock) != STS$K_SUCCESS )
+		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
 			exit(EXIT_FAILURE);
 	}
 

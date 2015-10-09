@@ -112,7 +112,7 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 struct _stm_buf				/* One item of Stream buffer			*/
 {
 	ENTRY	links;			/* Left, right links, used by queue macros	*/
-	size_t	len;			/* Actual length of data in the buffer		*/
+	int	len;			/* Actual length of data in the buffer		*/
 	int	ref;			/* Count of reference				*/
 	char buf[IOBUFSZ];		/* Buffer itself				*/
 } _stm_buf_area[IOBUFCNT];		/* We declare a static buffers area		*/
@@ -285,6 +285,8 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 	}
 
 	$TRACE(__TFAC__ "%d (%08x) : Purge thread for \"%s\" was stopped", pid, pid, dir_name);
+
+	return	NULL;
 }
 
 
@@ -658,6 +660,8 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	close(fd);
 	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is closed", pid, pid, dirname);
 	$TRACE(__TFAC__ "%d (%08x) : Scanning thread for \"%s\" was stopped", pid, pid, dirname);
+
+	return	NULL;
 }
 
 
@@ -774,6 +778,8 @@ struct _stm_buf	*sbuf;
 	}
 
 	$LOG(status, "%d (%08x) : Streaming thread %d was stopped", pid, pid, client_sock);
+
+	return	NULL;
 }
 
 
