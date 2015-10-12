@@ -57,6 +57,7 @@
 *	25-SEP-2015	RRL	Replaced select() with poll() to simplify code logic.
 *	 5-OCT-2015	RRL	Correct thread's termination, some cosmetic changes, added count of un-successfull I/O operations;
 *				recalculate the piece/chunk size during stream receiving.
+*	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *
 *
 *--
@@ -130,7 +131,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
-		{$ASCINI("/tmp/")},
+		{$ASCINI("/tmp")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
@@ -370,6 +371,12 @@ char	port[16];
 	if ( !(runparams.filesz = runparams.filedt * runparams.bitrate) )
 		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runparams.bitrate, runparams.filedt);
 
+	/*
+	 * Check and add path separator at end of directory specification
+	 */
+	if ( runparams.spool.sts[runparams.spool.len - 1] != __PATH_SEPARATOR )
+		runparams.spool.sts[runparams.spool.len++] = __PATH_SEPARATOR;
+
 	return	STS$K_SUCCESS;
 }
 
@@ -455,9 +462,7 @@ char	*argp, *valp;
 
 //			$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
 			}
-		else	{
-			$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
-			}
+		else	$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
 		}
 
 	return	STS$K_SUCCESS;
@@ -541,7 +546,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Try to connect a remote host
 	 */
-	for (i = 1; i < 1024; i++)
+	for (i = 1; i < sizeof(buf); i++)
 		{
 		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
 
@@ -608,7 +613,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 		else if( !(pfd.revents & POLLIN) )
 			{
-			$LOG(STS$K_ERROR, "pool() return  %08x", pfd.revents);
+			$LOG(STS$K_ERROR, "pool() -> .revents = %08x", pfd.revents);
 			continue;
 			}
 
@@ -997,7 +1002,7 @@ pthread_t rtid, ptid;
 		/*
 		 * Do something ...
 		 */
-		status = getchar();
+		sleep(5);
 		}
 
 	/*

@@ -25,6 +25,7 @@
 *	23-SEP-2015	RRL	Some code clearing, improved error processing.
 *	 8-OCT-2015	RRL	Added -prog=<prog num> and -vers=<version> command line options to implement
 *				of the multitasking.
+*	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *--
 */
 
@@ -173,6 +174,33 @@ char	*argp, *valp;
 				$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
 			}
 		}
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
+ *  Description: check run-time parameters.
+ *
+ *  Implicit input:
+ *	runparams:	a parameters vector
+ *
+ *  Output:
+ *	NONE.
+ *
+ *  Return:
+ *	condition code
+ *
+ */
+int	chkparams	(void)
+{
+
+	/*
+	 * Check and add path separator at end of directory specification
+	 */
+	if ( runparams.spool.sts[runparams.spool.len - 1] != __PATH_SEPARATOR )
+		runparams.spool.sts[runparams.spool.len++] = __PATH_SEPARATOR;
+
 	return	STS$K_SUCCESS;
 }
 
@@ -406,6 +434,9 @@ SVCXPRT *transp;
 	 * Process command line arguments
 	*/
 	if ( !(1 & (status = getparams(argc, argv, optstbl, optslen))) )
+		return	status;
+
+	if ( ! (1 & (status = chkparams ())) )
 		return	status;
 
 	/*

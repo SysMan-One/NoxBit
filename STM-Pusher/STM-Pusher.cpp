@@ -34,6 +34,7 @@
 *	24-SEP-2015	RRL	Replaced select() with poll(), some code cleanuping from unused stuff.
 *	29-SEP-2015	RRL	Changed scanner () to get new file information from inotify's event;
 *				moved old torrents deletion from scanner() to purger().
+*	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *
 *--
 */
@@ -433,6 +434,35 @@ char	*argp, *valp;
 	return	STS$K_SUCCESS;
 }
 
+
+/*
+ *  Description: check run-time parameters.
+ *
+ *  Implicit input:
+ *	runparams:	a parameters vector
+ *
+ *  Output:
+ *	NONE.
+ *
+ *  Return:
+ *	condition code
+ *
+ */
+int	chkparams	(void)
+{
+
+	/*
+	 * Check and add path separator at end of directory specification
+	 */
+	if ( runparams.spool.sts[runparams.spool.len - 1] != __PATH_SEPARATOR )
+		runparams.spool.sts[runparams.spool.len++] = __PATH_SEPARATOR;
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+
 int main(int argc, char* argv[])
 {
 int	status;
@@ -451,6 +481,8 @@ pthread_t	stid, ptid;
 	if ( ! (1 & (status = getparams(argc, argv))) )
 		return	status;
 
+	if ( ! (1 & (status = chkparams ())) )
+		return	status;
 
 	/*
 	 * Initalize session
@@ -476,7 +508,7 @@ pthread_t	stid, ptid;
 		 /*
 		  * Do something ...
 		  */
-		 status = getchar();
+		 ::sleep (13);
 		 }
 
 	 /*
