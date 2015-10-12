@@ -57,8 +57,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Downloader"	/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STM-Downloader-"	/* Special prefix for $TRACE				*/
+#define		__FAC__	"DWNLD"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
@@ -135,9 +135,9 @@ std::list<char*> ids;			/* List of content_ids				*/
 session s;				/* libTorrent Engine				*/
 error_code ec;				/* Store errors of working Engine		*/
 int	exit_flag = 0;			/* Downloader working flag			*/
+pthread_cond_t	start_purge_sign;	/* Used to performs signal for purger thread	*/
 
 #define	IOTMO	5000			/* I/O Timeouts in miliseconds			*/
-
 
 /*
  * Output usage syntaxis
@@ -154,6 +154,7 @@ void usage ()
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 	exit_flag = 1;
+	pthread_cond_broadcast(&start_purge_sign);
 }
 
 
@@ -323,22 +324,25 @@ struct pollfd pfd = {pipe_fd, POLLIN, 0};
  *	NONE
  *
  */
-void*	purger (void *arg)
+void*	dat_purger (void *arg)
 {
 DIR	*dir;
 struct dirent *dent;
 struct stat	sb;
 time_t	now, past;
-char	buf[NAME_MAX], *dir_name = (char*)arg;
+char	buf[NAME_MAX];
+int	status;
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
+pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-	$TRACE(__TFAC__ "Purge thread for \"%s\" was started", dir_name);
+	$TRACE(__TFAC__ "Purger for \"%s\" was started", $ASCPTR(&runparams.dir));
 
 	while ( !exit_flag )
 	{
 		/*
 		 * Try to open a spool's directory structure to reading
 		 */
-		dir = opendir(dir_name);
+		dir = opendir($ASCPTR(&runparams.dir));
 		if ( dir )
 		{
 			time(&now);
@@ -352,7 +356,7 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 				/*
 				 * Construct a full file specification
 				 */
-				sprintf(buf, "%s/%s", dir_name, dent->d_name);
+				sprintf(buf, "%s/%s", $ASCPTR(&runparams.dir), dent->d_name);
 
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
@@ -362,26 +366,32 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
 					{
 						if ( unlink(buf) )
 							$LOG (STS$K_ERROR, "unlink('%s') : %s", buf, strerror(errno));
-						else	$TRACE(__TFAC__ "Deleted : '%s'", buf);
+						else	$TRACE(__TFAC__ "Deleted file '%s'", buf);
 					}
 				}
 			}
 
 			closedir (dir);
 		}
-		else
-		{
-			$LOG(STS$K_WARN, "opendir (\"%s\") : %s", dir_name, strerror(errno));
-			break;
-		}
+		else $LOG(STS$K_ERROR, "opendir (\"%s\") : %s", $ASCPTR(&runparams.dir), strerror(errno));
 
 		/*
-		 * Sleep for chunk delta time
+		 * Waiting timeout or signal for stopping
 		 */
-		sleep(5);
+		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
+			$LOG(STS$K_ERROR, "clock_gettime -> %d", status );
+
+		__starlet$add_time (&stime, &delta, &etime);
+
+		pthread_mutex_lock(&sleep_mutex);
+			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
+		pthread_mutex_unlock(&sleep_mutex);
+
+		if ( status && (status != ETIMEDOUT) )
+			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 	}
 
-	$TRACE(__TFAC__ "Purge thread for \"%s\" was stopped", dir_name);
+	$TRACE(__TFAC__ "Purger for \"%s\" was stopped", $ASCPTR(&runparams.dir));
 
 	return	NULL;
 }
@@ -391,7 +401,7 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
  *
  *  DESCRIPTION:
  *      Removes old torrents from libTorrent session
- *	(old torrent means that *.dat file, corresponding this torrent does not exist)
+ *	(old torrent means that torrent does not download by any client for a while)
  *	Processed in separate thread
  *
  *  INPUT:
@@ -404,16 +414,19 @@ char	buf[NAME_MAX], *dir_name = (char*)arg;
  *	NONE
  *
  */
-void* rem_old_torrents (void *arg)
+void* tor_purger(void *arg)
 {
 std::vector<torrent_handle> ths;
 torrent_status st;
 time_t	now, past;
+int	status;
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
+pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-	$LOG(STS$K_SUCCESS, "%s", "Purger was started");
+	$LOG(STS$K_SUCCESS, "%s", "Torrents purger was started");
 
 	/*
-	 * Check for expired and non-existent torrents
+	 * Check for expired torrents/dat files
 	 */
 	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
 	{
@@ -425,7 +438,9 @@ time_t	now, past;
 
 			if ( (past >= st.completed_time) && st.is_finished /* && torrent does_not_seeding */)
 			{
-
+				/*
+				 * Output statistic of torrent and remove it
+				 */
 				$TRACE(__TFAC__ "Stats for %s:\n"
 					"total_download = %u, all_time_download = %u\n"
 					"total_upload = %u, all_time_upload = %u, num_connections = %u\n"
@@ -437,17 +452,27 @@ time_t	now, past;
 
 				s.remove_torrent(*it);
 
-				$TRACE(__TFAC__ "Torrent '%s' removed", st.name.c_str());
+				$TRACE(__TFAC__ "Removed torrent '%s'\n", st.name.c_str());
 			}
 		}
 
 		/*
-		 * Sleep for save CPU ticks
+		 * Waiting timeout or signal for stopping
 		 */
-		::sleep(1);
+		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
+			$LOG(STS$K_ERROR, "clock_gettime -> %d", status );
+
+		__starlet$add_time (&stime, &delta, &etime);
+
+		pthread_mutex_lock(&sleep_mutex);
+			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
+		pthread_mutex_unlock(&sleep_mutex);
+
+		if ( status && (status != ETIMEDOUT) )
+			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 	}
 
-	$LOG(STS$K_SUCCESS, "%s", "Purger was stopped");
+	$LOG(STS$K_SUCCESS, "%s", "Torrents purger was stopped");
 
 	return NULL;
 }
@@ -512,7 +537,7 @@ session_status s_status;	/* statisctic of session	*/
 		}
 	}
 
-	$TRACE(__TFAC__ "RPC client context was created");
+	$TRACE(__TFAC__ "RPC client context was initialized");
 
 	/*
 	 * Create libTorent session and start listen
@@ -561,12 +586,15 @@ session_status s_status;	/* statisctic of session	*/
 			 * Add new content_id
 			 */
 			if ( !status )
-			{
-				//TODO check malloc
-				tmp = (char*)malloc(retlen + 1);
-				strncpy(tmp, cid, retlen);
-				ids.push_back(tmp);
-				$TRACE(__TFAC__ "Content_id '%s' added", cid);
+			{				
+				if ( (tmp = (char*)malloc(retlen + 1)) == NULL )
+					$LOG(STS$K_ERROR, "malloc() error : %s", strerror(errno));
+				else
+				{
+					strncpy(tmp, cid, retlen);
+					ids.push_back(tmp);
+					$TRACE(__TFAC__ "Content_id '%s' added", cid);
+				}
 			}
 		}
 
@@ -625,7 +653,7 @@ session_status s_status;	/* statisctic of session	*/
 						break;
 					}
 				}
-				$TRACE(__TFAC__ "RPC client context was recreated");
+				$TRACE(__TFAC__ "RPC client context was reinitialized");
 			}
 
 			/*
@@ -650,12 +678,7 @@ session_status s_status;	/* statisctic of session	*/
 			 */
 			sprintf(path, "%s", $ASCPTR(&runparams.dir));
 
-			$TRACE(__TFAC__ "Path '%s'", path);
-
-
 			tp.save_path = path;
-
-//			tp.flags |= add_torrent_params::flag_duplicate_is_error;
 			tp.flags |= add_torrent_params::flag_sequential_download;
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
@@ -663,7 +686,7 @@ session_status s_status;	/* statisctic of session	*/
 			 * Trying to add new torrent to libTorrent session
 			 */
 			s.add_torrent(tp, ec);
-			if ( (ec.value() != 0) /*&& (ec.value() != 19 duplicate_torrent)*/ )
+			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
 		}
 
@@ -700,10 +723,13 @@ session_status s_status;	/* statisctic of session	*/
  */
 int main(int argc, char* argv[])
 {
-struct sigaction act;		/* struct for redefine signal handler   */
-pthread_t	purger_tid,	/* thread, which will delete old torrents
+struct sigaction act;		/* Struct for redefine signal handler   */
+pthread_t	tor_prg_tid,	/* Thread, which will delete old torrents
 				from libTorrnet Engine			*/
-		dwnldr_tid;	/* downloader thread			*/
+		dat_prg_tid,	/* Remove old *.dat files		*/
+		dwnldr_tid;	/* Downloader thread			*/
+pthread_condattr_t condattr;	/* Attributes for purger condition	*/
+int status;
 
 	/*
 	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor
@@ -716,6 +742,22 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	act.sa_flags = SA_SIGINFO | SA_RESTART;
 	if ( sigaction(SIGUSR1, &act, NULL) == -1 )
 		return $LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));
+
+	$TRACE(__TFAC__ "Signal handler registered");
+
+	/*
+	 * Set condition attributes
+	 */
+	if ( status = pthread_condattr_init (&condattr) )
+		return $LOG(STS$K_FATAL, "pthread_condattr_init() -> %d", status);
+
+	if ( status = pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) )
+		return $LOG(STS$K_FATAL, "pthread_condattr_setclock() -> %d", status);
+
+	if ( status = pthread_cond_init(&start_purge_sign, &condattr) )
+		return $LOG(STS$K_FATAL, "pthread_cond_init() -> %d", status);
+
+	$TRACE(__TFAC__ "Condition attributes were set");
 
 	/*
 	 * Is there a minimum arguments?
@@ -735,14 +777,26 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	}
 
 	/*
-	 * Create thread which will remove old torrent files
-	 * from libTorrent Engine
+	 * Create torrent folder
 	 */
-	if ( pthread_create(&purger_tid, NULL, rem_old_torrents, NULL) )
-		$LOG(STS$K_FATAL, "Starting purger failure : %s", strerror(errno));
+	status = mkdir($ASCPTR(&runparams.dir), 0777);
+	if ( status && (errno != EEXIST) )
+		return $LOG(STS$K_FATAL, "Cannot create directory '%s' : %s", $ASCPTR(&runparams.dir), strerror(errno));
 
 	/*
-	 * Launch downloader main function
+	 * Create thread which will remove old torrent/dat files
+	 */
+	if ( pthread_create(&dat_prg_tid, NULL, dat_purger, NULL) )
+		return $LOG(STS$K_FATAL, "Starting *.dat files purger failure : %s", strerror(errno));
+
+	/*
+	 * Create thread which will remove old torrent/dat files
+	 */
+	if ( pthread_create(&tor_prg_tid, NULL, tor_purger, NULL) )
+		return $LOG(STS$K_FATAL, "Starting torrent purger failure : %s", strerror(errno));
+
+	/*
+	 * Launch downloader main function thread
 	 */
 	if ( pthread_create(&dwnldr_tid, NULL, start_downloader, NULL) )
 		return $LOG(STS$K_FATAL, "Starting downloader failure : %s", strerror(errno));
@@ -751,7 +805,8 @@ pthread_t	purger_tid,	/* thread, which will delete old torrents
 	 *  Wait threads...
 	 */	
 	pthread_join(dwnldr_tid, NULL);
-	pthread_join(purger_tid, NULL);
+	pthread_join(tor_prg_tid, NULL);
+	pthread_join(dat_prg_tid, NULL);
 
 	return STS$K_SUCCESS;
 }

@@ -34,10 +34,13 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STM-Hypervisor"	/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STM-Hypervisor-"	/* Special prefix for $TRACE				*/
+#define		__FAC__	"VISOR"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "VISOR:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
+
+#define RPC_HOST	"r_h"			/* Name of param that contains address of rpc host	*/
+
 
 /*
  * Declarations for use command line arguments
@@ -58,7 +61,7 @@ struct	_runparams			/* Configuration vector */
 }
 runparams =
 {
-		{$ASCINI("185.74.220.78")},
+		{$ASCINI("192.168.2.166")},
 		{$ASCINI("../torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
@@ -147,7 +150,7 @@ void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 int status = 0;
 
-	$TRACE(__TFAC__"Signal handled, sending PID -- %d", siginfo->si_pid);
+	$TRACE(__TFAC__"Signal received, sending PID -- %d, processing...", siginfo->si_pid);
 
 	/*
 	 * Check which child process finished
@@ -173,7 +176,7 @@ int status = 0;
 	else /* One of STM-Agents processes finished */
 	{
 		/*
-		 * Find process with 'content_id' in list and delete
+		 * Find process with si_pid in list and delete
 		 */
 		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 		{
@@ -199,7 +202,7 @@ int status = 0;
 				agents.remove(*it);
 
 				/*
-				 * Before sending content_id to Downloader check if in was not broken
+				 * Before sending content_id to Downloader check if it was not broken or Agents with the same id exist
 				 */
 				if ( !downloader.pid || status )
 					break;
@@ -211,11 +214,12 @@ int status = 0;
 				{
 					close(downloader.fd);
 					remove($ASCPTR(&runparams.pipe_name));
-					$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
-														strerror(errno));
+					$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%s' : %s",
+								$ASCPTR(&runparams.pipe_name), strerror(errno));
 					break;
 				}
-				$TRACE(__TFAC__ "Write '%s' (%d bytes) to Named pipe '%s'", &(*it)->content_id[0], status, $ASCPTR(&runparams.pipe_name));
+				$TRACE(__TFAC__ "Write '%s' (%d bytes) to Named pipe '%s'",
+				       &(*it)->content_id[0], status, $ASCPTR(&runparams.pipe_name));
 
 				break;
 			}
@@ -236,7 +240,7 @@ int status = 0;
 		waitpid(siginfo->si_pid, &status, WNOHANG);
 	}
 
-	$TRACE(__TFAC__ "Signal processing finished");
+	$TRACE(__TFAC__ "Signal (PID -- %d) processing finished", siginfo->si_pid);
 }
 
 
@@ -274,10 +278,12 @@ int on = 1;
 	$TRACE(__TFAC__ "TCP Socket was created");
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
-		return $LOG(STS$K_FATAL, "Set Socket option 'REUSE ADDR' failure : %s", strerror(errno));
+		$LOG(STS$K_WARN, "Set Socket option 'REUSE_ADDR' failure : %s", strerror(errno));
+	else $TRACE(__TFAC__ "Option 'REUSE_ARRD'' was set");
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == -1 )
-		return $LOG(STS$K_FATAL, "Set Socket option 'REUSE PORT' failure : %s", strerror(errno));
+		$LOG(STS$K_WARN, "Set Socket option 'REUSE_PORT' failure : %s", strerror(errno));
+	else $TRACE(__TFAC__ "Option 'REUSE_PORT'' was set");
 
 	/*
 	 * Filling local address structure
@@ -294,7 +300,7 @@ int on = 1;
 	if ( bind(*sock, (sockaddr*)&local, sizeof(local)) == -1 )
 		return $LOG(STS$K_FATAL,"Binding socket to port %d failure : %s", port , strerror(errno));
 
-	$TRACE(__TFAC__ "Socket has binded to port %d", port);
+	$TRACE(__TFAC__ "Socket was binded to port %d", port);
 
 	/*
 	 * Switching socket to listening mode
@@ -308,7 +314,7 @@ int on = 1;
 
 /*
  *++
- *
+ *	!!!!NOT USED NOW
  *  DESCRIPTION:
  *	Send new client socket descriptor to STM-agent by use Unix Domain Sockets
  *
@@ -327,9 +333,9 @@ int on = 1;
  */
 int send_sock_descriptor(int ipc_sock, char *content_id, int client_sock)
 {
-struct iovec vector;    /* store content_id		*/
-struct msghdr msg;      /* the complete message		*/
-struct cmsghdr cmsg;	/* the control message, which will include the socket descriptor */
+struct iovec vector;    /* store content_id						*/
+struct msghdr msg;      /* the complete message						*/
+struct cmsghdr cmsg;	/* the control message, which will include the socket descriptor*/
 
 	/*
 	 * Save the content_id for sending to STM-Agent
@@ -398,7 +404,7 @@ int sent_bytes = 0;
 	if ( !downloader.pid )
 	{
 		/*
-		 * Save initial startingcontent_id (Maybe will useful in the future, now it is not nessessary)
+		 * Save initial starting content_id (Maybe will useful in the future, now it is not nessessary)
 		 */
 		strcpy(&downloader.content_id[0], content_id);
 
@@ -406,9 +412,10 @@ int sent_bytes = 0;
 		 * Create named pipe for sending content_id`s to STM-Downloader
 		 */
 		remove($ASCPTR(&runparams.pipe_name));
+
 		if ( mkfifo($ASCPTR(&runparams.pipe_name), 0777) )
-			return $LOG(STS$K_FATAL, "Named pipe '%s' creation failed : %s", $ASCPTR(&runparams.pipe_name),
-											   strerror(errno));
+			return $LOG(STS$K_FATAL, "Named pipe '%s' creation failed : %s",
+				    $ASCPTR(&runparams.pipe_name), strerror(errno));
 
 		$TRACE(__TFAC__ "Named pipe '%s' is created", $ASCPTR(&runparams.pipe_name));
 
@@ -443,7 +450,7 @@ int sent_bytes = 0;
 
 				if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
 					   &args[0][0], &args[1][0], &args[2][0], &args[3][0], &args[4][0],
-					   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1)
+					   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1 )
 					return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
 
 			/* Parent (continue after switch) branch */
@@ -451,20 +458,24 @@ int sent_bytes = 0;
 				/*
 				 * Open Named Pipe for sending content_ids
 				 */
-				$TRACE(__TFAC__ "Downloader forked with PID -- %d", downloader.pid);
+				$TRACE(__TFAC__ "Downloader forked with PID %d", downloader.pid);
 				downloader.ppid = getpid();
+
 				if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
-					return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
-													strerror(errno));
+					return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %s",
+						    $ASCPTR(&runparams.pipe_name), strerror(errno));
 		}
 	}
 
 	/*
-	 * If agent with content id already started - don`t do anything
+	 * If this content_id already downloading - don`t do anything
 	 */
 	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 		if ( !strcmp(&(*it)->content_id[0], content_id) )
+		{
+			$TRACE(__TFAC__ "Content_id '%s' has been already downloading", content_id);
 			return STS$K_SUCCESS;
+		}
 
 	/*
 	 * Add new content_id
@@ -473,8 +484,8 @@ int sent_bytes = 0;
 	{
 		close(downloader.fd);
 		remove($ASCPTR(&runparams.pipe_name));
-		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%s' : %s",	$ASCPTR(&runparams.pipe_name),
-												strerror(errno));
+		return $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%s' : %s",
+			    $ASCPTR(&runparams.pipe_name), strerror(errno));
 	}
 	$TRACE(__TFAC__ "Write '%s' (%d bytes) to Named pipe '%s'", content_id, sent_bytes, $ASCPTR(&runparams.pipe_name));
 	return STS$K_SUCCESS;
@@ -504,29 +515,19 @@ int start_streamer_process(char* content_id, int client_sock)
 {
 PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
+	if (  agent == NULL )
+		return $LOG(STS$K_FATAL, "malloc() error : %s", strerror(errno));
+
 	/*
 	 *  Is downloader started successfully?
 	 */
 	if ( !downloader.pid )
-		return $LOG(STS$K_FATAL, "Cannot start Agent '%s' : Downloader was not started", content_id);
+		return $LOG(STS$K_FATAL, "Cannot start Agent '%s' because Downloader was not started", content_id);
 
 	/*
 	 * Erase agent structure for prevent any trash in fields
 	 */
 	memset(agent, 0, sizeof(PROC_INFO));
-
-	/*
-	 * Find already started process with 'content_id'
-	 */
-/*	for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
-	{
-		if ( !strcmp(&(*it)->content_id[0], content_id) )
-		{
-			agent = *it;
-			break;
-		}
-	}
-*/
 
 	/*
 	 * Save content_id of Agent
@@ -561,7 +562,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
 			/* Main branch */
 			default:
-				$TRACE(__TFAC__ "STM-Agent forked with PID -- %d", agent->pid);
+				$TRACE(__TFAC__ "STM-Agent forked with PID %d", agent->pid);
 				agents.push_back(agent);
 		}
 
@@ -588,7 +589,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
  */
 int main(int argc, char* argv[])
 {
-int sock, client_sock = 0, i, port = 0;
+int sock, client_sock = 0, i, port = 0, status = 0;
 struct sigaction act;               /* struct for redefine signal handler   */
 struct sockaddr_in remote;          /* client socket address structure      */
 socklen_t len = sizeof(remote);     /* length of adress structure           */
@@ -615,6 +616,8 @@ char buf[1024], *tmp;
 	if ( sigaction(SIGCHLD, &act, NULL) == -1 )
 		return $LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));
 
+	$TRACE(__TFAC__ "Signal handler registered");
+
 	/*
 	 * Initialize 'downloader' structure
 	 */
@@ -639,20 +642,19 @@ char buf[1024], *tmp;
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
 
 		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", port,
-										 inet_ntoa(remote.sin_addr),
-										 ntohs(remote.sin_port));
+				inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
 		for (i = 0; i < sizeof(buf); i++ )
 		{
-			if ( recv(client_sock, &buf[i], 1, 0) != 1 )
+			if ( (status = recv(client_sock, &buf[i], 1, 0)) != 1 )
 			{
 				close(client_sock);
-				return $LOG(STS$K_FATAL, "Receiving header from client %s:%d failure : %s",	inet_ntoa(remote.sin_addr),
-														ntohs(remote.sin_port),
-														strerror(errno));
+				status = $LOG(STS$K_ERROR, "Receiving header from client %s:%d failure : %s",
+					    inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), strerror(errno));
+				break;
 			}
 
 			if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
@@ -663,45 +665,77 @@ char buf[1024], *tmp;
 			}
 		}
 
+		/*
+		 * Any error while reading header - it is not fatal
+		 */
+		if ( status == STS$K_ERROR )
+			continue;
+
 		$TRACE(__TFAC__ "Client request: \n%s", &buf[0]);
 
 		/*
 		 * Parse HTTP-request for get content_id of channel and RPC host
 		 *
 		 * Structure of request:
-		 *	GET /content_id?rpc_host=192.168.1.1 HTTP/1.1 ...
-		 *	1. At first get rpc server address
-		 *	2. After get content_id
+		 *	GET /content_id?r_h=192.168.1.1 HTTP/1.1 ...
+		 *	1. Cut and parse first line of request
+		 *	2. Find param r_h and get it value
+		 *	3. Get content_id
 		 */
-		if ( tmp = strchr(buf, '=') )
+		if ( (tmp = strstr(buf, " HTTP/")) == NULL )
 		{
-			if ( tmp = strtok(tmp, " ") )
-				$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
+			$LOG(STS$K_ERROR, "Incorrect request");
+			close(client_sock);
+			continue;
+		}
+		*tmp = '\0';
+
+		if ( (tmp = strstr(buf, "GET /")) == NULL )
+		{
+			$LOG(STS$K_ERROR, "Incorrect request");
+			close(client_sock);
+			continue;
 		}
 
+		/*
+		 * Try to find param
+		 */
+		if ( tmp = strchr(buf, '?') )
+		{
+			if ( tmp = strstr(buf, RPC_HOST) )
+			{
+				if ( tmp = strstr(tmp, "=") )
+					$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
+			}
+			tmp = strchr(buf, '?');
+			*tmp = '\0';
+		}
 
 		if ( tmp = strchr(buf, '/') )
-		{
-			if  ( tmp = strtok(tmp, "?") )
-				$ASCLEN(&runparams.cid) = sprintf($ASCPTR(&runparams.cid), "%s", tmp+1);
-		}
+			$ASCLEN(&runparams.cid) = sprintf($ASCPTR(&runparams.cid), "%s", tmp+1);
 
-		$TRACE(__TFAC__ "Requested content_id: '%.*s', rpc_host: '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.host));
+		$TRACE(__TFAC__ "Requested content_id: '%.*s', %s: '%.*s'", $ASC(&runparams.cid), RPC_HOST, $ASC(&runparams.host));
 
 		/*
 		 * Start torrent downloader or add received cointent_id to exist process
 		 */
 		if ( start_downloader_process($ASCPTR(&runparams.cid)) != STS$K_SUCCESS )
-			return STS$K_FATAL;
+		{
+			status = STS$K_FATAL;
+			break;
+		}
 
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
 		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
-			return STS$K_FATAL;
+		{
+			status = STS$K_FATAL;
+			break;
+		}
 	}
 
 	close(sock);
-	return STS$K_SUCCESS;
+	return status;
 }
 
