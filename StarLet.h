@@ -49,6 +49,10 @@ extern "C" {
 #pragma	pack	()
 
 
+#ifndef	__PATH_SEPARATOR
+#define	__PATH_SEPARATOR	'/'
+#endif
+
 /*
  *
  * Item List Element
