@@ -49,14 +49,12 @@ struct	_runparams			/* Configuration vector */
 {
 	ASC		cid,		/* A channel id string, used internaly			*/
 			dir;		/* A directory root to keep accumulated files		*/
-	time_t		keep;		/* A time to keep dat files in seconds			*/
 	unsigned int	trace;		/* Produce extensible diagnostic output			*/
 }
 runparams =
 {
-		{$ASCINI("test_id")},
-		{$ASCINI("/tmp/torrent")},
-		40,
+		{$ASCINI("StarLet")},
+		{$ASCINI("../torrent")},
 		1
 };
 
@@ -74,7 +72,6 @@ struct opts
 {
 	{"cid",		&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
 	{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-	{"keep",	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
 	{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
 };
 
@@ -85,7 +82,6 @@ const char _usage [] =
 	"STM-Downloader	<options list>\n"
 	"  options:	-cid\n"
 	"		-dir\n"
-	"		-keep\n"
 	"		-trace\n"
 };
 
@@ -107,7 +103,8 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	256		/* A total number of buffers			*/
 #define NBUFCNT		128		/* A total number of network output buffers	*/
-#define	IOTMO		5000		/* I/O timeout in milliseconds			*/
+#define	IOTMO		1		/* I/O timeout in seconds			*/
+#define VTTMO		15		/* Timeout for Video Terminal			*/
 
 
 struct _stm_buf				/* One item of Stream buffer			*/
@@ -214,128 +211,12 @@ char	*argp, *valp;
 
 
 /*
- *
- *  DESCRIPTION:
- *      Check if any new data available on UNIX socket and read it
- *
- *  INPUT:
- *	ipc_sock	- descriptor of UNIX Domain Socket
- *	client_sock	- pointer in which wil be stored new client socket descriptor
- *
- *  OUTPUT:
- *	Fills the client_sock by new client socket descriptor
- *
- *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *	(return Warning on no new data in the pipe)
- *
- */
-int read_from_ipc_socket(int ipc_sock, int *client_sock)
-{
-int bytes, status;
-char cid[STMS_K_MAXCIDLEN];
-struct pollfd pfd = {ipc_sock, POLLIN, 0};
-
-	/*
-	 * Wait for a new data in the IPC socket ...
-	 */
-	if ( (status = poll(&pfd, 1, IOTMO)) > 0 )
-	{
-		/*
-		 * Read it
-		 */
-		if ( (bytes = recv_sock_descriptor(ipc_sock, cid, client_sock)) == -1 )
-		{
-			/*
-			 * Close named pipe and remove it
-			 */
-			close(ipc_sock);
-			return $LOG(STS$K_FATAL, "%d (%08x) : Error while reading from ipc socket : %s", pid, pid, strerror(errno));
-		}
-		else if ( bytes )
-			return $LOG(STS$K_SUCCESS, "%d (%08x) : Received new socket descriptor", pid, pid);
-	}
-	else if ( status == -1 )
-	{
-		close(ipc_sock);
-		return $LOG(STS$K_FATAL, "%d (%08x) : Error while using 'select()' to IPC socket : %s", pid, pid, strerror(errno));
-	}
-
-	/*
-	 * No data available but all good, return status - Warning
-	 */
-	return STS$K_WARN; //$LOG(STS$K_WARN, "%s", "No new data available from Named pipe");
-}
-
-
-/*
- *
- *  DESCRIPTION:
- *      Get new client socket descriptor from control message came from IPC socket
- *
- *  INPUT:
- *	ipc_sock	- descriptor of UNIX Domain Socket
- *	cid		- pointer to array where store received content_id
- *	client_sock	- pointer in which wil be stored new client socket descriptor
- *
- *  OUTPUT:
- *	Fills the client_sock by new client socket descriptor
- *	Fills the array by new new content_id (not used in this project)
- *
- *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *	(return Warning on no new data in the pipe)
- *
- */
-int recv_sock_descriptor(int ipc_sock, char *cid, int *client_sock)
-{
-struct iovec vector;	/* file name from the child */
-struct msghdr msg;	/* full message */
-struct cmsghdr cmsg;	/* control message with the fd */
-
-	/*
-	 * Set up the iovec for the content_id
-	 */
-	vector.iov_base = cid;
-	vector.iov_len = STMS_K_MAXCIDLEN;
-
-	/*
-	 * The message we're expecting to receive
-	 */
-	msg.msg_name = NULL;
-	msg.msg_namelen = 0;
-	msg.msg_iov = &vector;
-	msg.msg_iovlen = 1;
-
-	/*
-	 * Prepare control message
-	 */
-	cmsg.cmsg_len = sizeof(struct cmsghdr) + sizeof(*client_sock);
-	msg.msg_control = &cmsg;
-	msg.msg_controllen = cmsg.cmsg_len;
-
-	/*
-	 * Get message from STM-Hypervisor
-	 */
-	if ( !recvmsg(ipc_sock, &msg, 0) )
-		return $LOG(STS$K_ERROR, "%d (%08x) : Error while receiving socket descriptor via IPC socket : %s", pid, pid, strerror(errno));
-
-	/*
-	 * Grab the file descriptor from the control structure
-	 */
-	memcpy(client_sock, CMSG_DATA(&cmsg), sizeof(*client_sock));
-
-	return $LOG(STS$K_SUCCESS, "%d (%08x) : New socket descriptor was received with content_id \"%s\"", pid, pid, cid);
-}
-
-
-/*
  *++
  *
  * DESCRIPTION: Read a has been opened data file by portion IOBUFSZ, fill busy buffers pool by ready to send data.
  *
  *  INPUT:
- *      arg[in] -	pointer to the name of the directory, contains files, corresponding content_id
+ *      arg[in] - pointer to the name of the directory, contains files, corresponding content_id
  *
  *  OUTPUT:
  *	NONE
@@ -347,8 +228,8 @@ struct cmsghdr cmsg;	/* control message with the fd */
  */
 int read_stream4dat(FILE *file)
 {
-int	status, count;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0} ; /* 5 secs */
+int	status, count, trace_flag;
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 struct _stm_buf	*sbuf;
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -357,17 +238,12 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 		/*
 		* Wait and get any free buffer
 		*/
+		//trace_flag = 1;
 		while ( $REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL )
 		{
-		/*	if ( (status = pthread_cond_signal(&start_sending_sign)) )
-			{
-				status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
-				break;
-			}
-			else	$TRACE(__TFAC__ "%d (%08x) : Send 'start sending' signal, free buffers pool count %d", pid, pid, count);
+			//if ( trace_flag )
+			//	$TRACE(__TFAC__ "%d (%08x) : No ready buffer to read, waiting", pid, $ASCPTR(&runparams.cid));
 
-			$TRACE(__TFAC__ "%d (%08x) : No ready buffer to read, start waiting", pid, pid);
-		*/
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -385,7 +261,9 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 				status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
-			//else	$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start reading' signal", pid, pid);
+			//else if ( status != ETIMEDOUT )
+			//	$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start reading' signal", pid, $ASCPTR(&runparams.cid));
+			//trace_flag = 0;
 		}
 
 		/*
@@ -394,7 +272,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( (sbuf->len = fread(&sbuf->buf[0], 1, IOBUFSZ, file)) < 0 )
 		{
 			$INSQHEAD(&free_bufs, sbuf, &count);
-			status = $LOG( STS$K_ERROR, "%d (%08x) : fread() error : %s", pid, pid, strerror(errno));
+			status = $LOG( STS$K_ERROR, "%d (%08x) : fread() error : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 			break;
 		}
 		else if ( !sbuf->len ) /* EOF ? Return buffer into the pool */
@@ -410,11 +288,14 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			*/
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
 			{
-				status = $LOG( STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, pid, status);
+				status = $LOG( STS$K_ERROR, "%d (%08x) : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runparams.cid), status);
 				break;
 			}
 
-			if ( count == (IOBUFCNT/10) )
+			/*
+			 * Number of busy bufs more than 50% - send signal
+			 */
+			if ( count >= IOBUFCNT/50 )
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
 				{
@@ -459,7 +340,7 @@ char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
 
-	$TRACE(__TFAC__ "%d (%08x) : Scanning thread for dir \"%s\" was started", pid, pid, dirname);
+	$LOG(STS$K_SUCCESS, "%d (cid %s) : Scanning thread for dir '%s'' was started", pid, $ASCPTR(&runparams.cid), $ASCPTR(&runparams.dir));
 
 	/*
 	 * Init inotify and add watching
@@ -470,6 +351,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		return NULL;
 
 	}
+	$TRACE(__TFAC__ "%d (cid %s) : Inotify registered, pfd.fd = %d", pid, $ASCPTR(&runparams.cid), pfd.fd);
 
 	if ( (wd = inotify_add_watch(fd, dirname, /*IN_CREATE | IN_MOVED_TO |*/ IN_CLOSE_WRITE)) == -1 )
 	{
@@ -477,18 +359,18 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		return	NULL;
 	}
 	pfd.fd = fd;
-	$TRACE(__TFAC__ "%d (%08x) : Inotify registered, pfd.fd = %d", pid, pid, pfd.fd);
+	$TRACE(__TFAC__ "%d (%08x) : Inotify registered, pfd.fd = %d", pid, $ASCPTR(&runparams.cid), pfd.fd);
 
 	/*
 	 * Save path to the directory with torrent files with specified content_id and open it
 	 */
 	if ( (dir = opendir(dirname)) == NULL )
 	{
-		$LOG(exit_flag = STS$K_ERROR, "%d (%08x) : Opening directory \"%s\" failure : %s", pid, pid, dirname, strerror(errno));
+		$LOG(exit_flag = STS$K_ERROR, "%d (%08x) : Opening directory \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), dirname, strerror(errno));
 		return NULL;
 	}
 
-	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is opened", pid, pid, dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is opened", pid, $ASCPTR(&runparams.cid), dirname);
 
 	/* //TODO GET the newest file in dir
 	 * Read files in directory and copy to stream buffer
@@ -507,17 +389,17 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		sprintf(filename, "%s/%s", dirname, dent->d_name);		
 		if ( (file = fopen(filename, "rb")) == NULL )
 		{
-			$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, pid, filename, strerror(errno));
+			$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 			continue;
 		}
-		$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is opened", pid, pid,  filename);
+		$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is opened", pid, $ASCPTR(&runparams.cid),  filename);
 
 		/*
 		 *  Reading file to stream buffer
 		 */
 		if ( read_stream4dat(file) == STS$K_ERROR )
 		{
-			$LOG(STS$K_ERROR, "%d (%08x) : Error while reading from file \"%s\" : %s", pid, pid, filename, strerror(errno));
+			$LOG(STS$K_ERROR, "%d (%08x) : Error while reading from file \"%s\" : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 			continue;
 		}
 
@@ -525,7 +407,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		 * Close file
 		 */
 		fclose(file);
-		$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is closed", pid, pid, filename);
+		$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is closed", pid, $ASCPTR(&runparams.cid), filename);
 	}
 	closedir(dir);
 
@@ -537,16 +419,16 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * Receive notify about new file written
 		 */
-		$TRACE(__TFAC__ "%d (%08x) : Waiting notify...", pid, pid);
-		if( (status = poll(&pfd, 1, IOTMO)) <= 0 )
+		$TRACE(__TFAC__ "%d (%08x) : Waiting notify about new downloaded file...", pid, $ASCPTR(&runparams.cid));
+		if( (status = poll(&pfd, 1, 5000)) <= 0 )
 		{
 			if ( status < 0 )
-				$LOG(STS$K_ERROR, "%d (%08x) : poll() error : %s", pid, pid, strerror(errno));
+				$LOG(STS$K_ERROR, "%d (%08x) : poll() error : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 			continue;
 		}
 		length = read(fd, &n_buf[0], sizeof(n_buf));
 
-		$TRACE(__TFAC__ "%d (%08x) : Notify gotten, length %d", pid, pid, length);
+		$TRACE(__TFAC__ "%d (%08x) : Notify gotten, length %d", pid, $ASCPTR(&runparams.cid), length);
 
 		/*
 		 * If cought few notifies
@@ -567,17 +449,17 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			sprintf(filename, "%s/%s", dirname, event->name);
 			if ( !(file = fopen(filename, "rb")) )
 			{
-				$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, pid, filename, strerror(errno));
+				$LOG(STS$K_ERROR, "%d (%08x) : Opening file \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 				continue;
 			}
-			$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is opened", pid, pid, filename);
+			$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is opened", pid, $ASCPTR(&runparams.cid), filename);
 
 			/*
 			 *  Reading file to stream buffer
 			 */
 			if ( read_stream4dat(file) == STS$K_ERROR )
 			{
-				$LOG(STS$K_ERROR, "%d (%08x) : Reading from file \"%s\" failure : %s", pid, pid, filename, strerror(errno));
+				$LOG(STS$K_ERROR, "%d (%08x) : Reading from file \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 				continue;
 			}
 
@@ -585,14 +467,14 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			 * Close file
 			 */
 			fclose(file);
-			$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is closed", pid, pid, filename);
+			$TRACE(__TFAC__ "%d (%08x) : File \"%s\" is closed", pid, $ASCPTR(&runparams.cid), filename);
 		}
 	}
 
 	inotify_rm_watch(fd, wd);
 	close(fd);
-	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is closed", pid, pid, dirname);
-	$TRACE(__TFAC__ "%d (%08x) : Scanning thread for \"%s\" was stopped", pid, pid, dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Dir \"%s\" is closed", pid, $ASCPTR(&runparams.cid), dirname);
+	$TRACE(__TFAC__ "%d (%08x) : Scanning thread for \"%s\" was stopped", pid, $ASCPTR(&runparams.cid), dirname);
 
 	return	NULL;
 }
@@ -618,10 +500,12 @@ struct	pollfd pfd = {0, POLLIN, 0};
  */
 void* send_stream(void *arg)
 {
-int status, count, i, client_sock = *(int*)arg;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0} ; /* 5 secs */
+int status, count, i, client_sock = *(int*)arg, trace_flag;
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 struct _stm_buf	*sbuf;
+//struct pollfd rfd = {client_sock, POLLIN, 0};
+//struct pollfd wfd = {client_sock, POLLIN, 0};
 
 	$LOG(STS$K_SUCCESS, "%d (%08x) : Streaming thread %d was started", pid, pid, client_sock);
 
@@ -634,10 +518,10 @@ struct _stm_buf	*sbuf;
 
 	$TRACE(__TFAC__ "Option SO_SNDBUF set");
 
-	if ( setsockopt(client_sock, SOL_SOCKET, SO_KEEPALIVE, &i, sizeof(i)) == -1 )
-		$LOG(STS$K_ERROR, "%d (%08x) : Set option SO_KEEPALIVE failed : %s", pid, pid, strerror(errno));
+//	if ( setsockopt(client_sock, SOL_SOCKET, SO_KEEPALIVE, &i, sizeof(i)) == -1 )
+//		$LOG(STS$K_ERROR, "%d (%08x) : Set option SO_KEEPALIVE failed : %s", pid, pid, strerror(errno));
 
-	$TRACE(__TFAC__ "Option SO_KEEPALIVE set");
+//	$TRACE(__TFAC__ "Option SO_KEEPALIVE set");
 
 	/*
 	 * Send HTTP's header of answer to client
@@ -654,18 +538,31 @@ struct _stm_buf	*sbuf;
 	while ( !exit_flag )
 	{
 		/*
-		 * Wait and get chunk/portion of data from stream buffer
+		 * Check socket ready for send or close it on timeout (for example terminal paused)
 		 */
-		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
+/*		if ( (status = poll(&rfd, 1, VTTMO * 1000)) > 0 )
 		{
-		/*	if ( (status = pthread_cond_signal(&start_reading_sign)) )
+			/*
+			 * It means that terminal close connection or
+			 *
+			if ( !(rfd.revents & POLLIN) )
 			{
-				status = $LOG( STS$K_ERROR, "%d (%08x) : pthread_cond_signal() error : %d", pid, pid, status);
+				exit_flag = $LOG(STS$K_FATAL, "Terminal disconnected");
 				break;
 			}
-			else	$TRACE(__TFAC__ "%d (%08x) : Send 'start reading' signal, busy buffers pool count %d", pid, pid, count);
-		*/
-			$TRACE(__TFAC__ "%d (%08x) : No ready buffer to send, waiting", pid, pid);
+
+		}
+		else exit_flag = $LOG(STS$K_SUCCESS, "%d (%08x) : Stream sending timeout", pid, pid);
+		continue;
+*/
+		/*
+		 * Wait and get chunk/portion of data from stream buffer
+		 */
+		//trace_flag = 1;
+		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
+		{
+			//if ( trace_flag )
+			//	$TRACE(__TFAC__ "%d (%08x) : No ready buffer to send, waiting", pid, pid);
 
 			/*
 			 * Start waiting for <buf_delay> time interval.
@@ -681,29 +578,22 @@ struct _stm_buf	*sbuf;
 
 			if ( status && (status != ETIMEDOUT) )
 			{
-				status = $LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+				exit_flag = $LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
-			else
-			{
-				//TODO check if connection was reset by peer and stop
-				//$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start sending' signal", pid, pid);
-			}
+			//else if ( status != ETIMEDOUT )
+			//	$TRACE(__TFAC__ "%d (%08x) : Wake-up on 'start sending' signal", pid, pid);
+			//trace_flag = 0;
 		}
 
-		//TODO use poll for check socket ready to sent. If it will not ready few times - close it
 		/*
 		 * Send portion to terminal
 		 */
 		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
 		{
-			exit_flag = 1;
-			if ( status < 0 )
-			{
-				$LOG(STS$K_ERROR, "%d (%08x) : Stream sending failure : %s", pid, pid, strerror(errno));
-				break;
-			}
-			$LOG(STS$K_WARN, "%d (%08x) : Stream sending aborted by terminal", pid, pid);
+			exit_flag = ( (errno != ECONNRESET ) ?
+				$LOG(STS$K_ERROR, "%d (%08x) : Stream sending failure : %s", pid, pid, strerror(errno)) :
+				$LOG(STS$K_SUCCESS, "%d (%08x) : Stream sending aborted : %s", pid, pid, strerror(errno)));
 		}
 
 		/*
@@ -715,7 +605,10 @@ struct _stm_buf	*sbuf;
 			break;
 		}
 
-		if ( count <= (IOBUFCNT - IOBUFCNT/10) )
+		/*
+		 * Number of free bufs more than 30% - send signal
+		 */
+		if ( count >= IOBUFCNT/30 )
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
@@ -725,7 +618,7 @@ struct _stm_buf	*sbuf;
 		}
 	}
 
-	$LOG(status, "%d (%08x) : Streaming thread %d was stopped", pid, pid, client_sock);
+	$LOG(exit_flag, "%d (%08x) : Streaming thread %d was stopped", pid, pid, client_sock);
 
 	return	NULL;
 }
@@ -912,8 +805,8 @@ $TRACE("Client request:\n%.*s\n", buf_len, &buf[0]);
 		return $LOG(STS$K_ERROR, "%d (%08x) : Creation streaming thread was failed : %s", pid, pid, strerror(errno));
 	}
 
-	pthread_join(scan_tid, NULL);
 	pthread_join(strm_tid, NULL);
+	pthread_join(scan_tid, NULL);	
 
 	close(client_sock);
 

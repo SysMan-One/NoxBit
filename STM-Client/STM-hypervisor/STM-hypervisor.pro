@@ -13,3 +13,5 @@ HEADERS += \
 
 INCLUDEPATH += ../../
 
+LIBS += -lpthread
+
