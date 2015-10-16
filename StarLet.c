@@ -89,7 +89,7 @@ struct timespec now;
 			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
 			}
 
-		out[sizeof(out)] = '\0';
+		out[sizeof(out) - 1] = '\0';
 		puts (out);
 		}
 
@@ -109,7 +109,7 @@ struct timespec now;
 			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
 			}
 
-		out[sizeof(out)] = '\0';
+		out[sizeof(out) - 1] = '\0';
 		puts (out);
 		}
 }

@@ -48,7 +48,7 @@
 *	11-SEP-2015	RRL	Fixed a bug with empty hash in the .torrent for a last chunk/piece.
 *	14-SEP-2015	RRL	Change logic of selecting files for deletion in the purger(): now 'keep' interval is
 *				added to the 'filedt' ;
-*				added some more diagnostic outout;
+*				added some more diagnostic output;
 *	17-SEP-2015	RRL	Removed unused 'pref' command line option.
 *	18-SEP-2015	RRL	Added 'bitrate', 'filedt', 'chunkdt' dictionary values into the torrent info structure.
 *	21-SEP-2015	RRL	Correct filename part from %04x to %08x according of the 32 unsigned.
@@ -58,6 +58,9 @@
 *	 5-OCT-2015	RRL	Correct thread's termination, some cosmetic changes, added count of un-successfull I/O operations;
 *				recalculate the piece/chunk size during stream receiving.
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
+*	12-OCT-2015	RRL	Implement filling torrent info file concurrently with the filling stream data file.
+*	13-OCT-2015	RRL	 - disabled .
+*	14-OCT-2015	RRL	Changed receiver() to implement a reconnection to stream source in case of communication error.
 *
 *
 *--
@@ -146,7 +149,7 @@ RUNPARAMS runparams = {
 		"",
 		80,
 		{$ASCINI("/")},
-		{$ASCINI("http://217.12.199.132/announce")},
+		{$ASCINI("udp://217.12.199.132/announce")},
 		13
 
 };
@@ -209,7 +212,7 @@ int	retlen = 0, fout, hlen;
 	*/
 	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY, 0)) )
 		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
-	else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d",  tfspec, fout);
+	else	$TRACE("Created '%s', handle=%d",  tfspec, fout);
 
 	/*
 	* First announcer
@@ -222,13 +225,10 @@ int	retlen = 0, fout, hlen;
 	retlen += sprintf(dst + retlen, "13:announce-list");
 	retlen += sprintf(dst + retlen, "l");
 
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local/announce"));
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://retracker.local:2710/announce"));
+	//retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
+//	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
 
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
-
-	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
+//	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
 	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710/announce"));
 
 /*
@@ -300,7 +300,7 @@ int	retlen = 0, fout, hlen;
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
 
-	$LOG(STS$K_INFO, "Closed '%s', handle=%u.", tfspec, fout);
+	$TRACE("Closed '%s', handle=%d.", tfspec, fout);
 
 	return	STS$K_SUCCESS;
 
@@ -546,7 +546,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Try to connect a remote host
 	 */
-	for (i = 1; i < sizeof(buf); i++)
+	for (i = 1; i < 13; i++)
 		{
 		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
 
@@ -688,7 +688,7 @@ char	buf[256];
 						{
 						if ( unlink(buf) )
 							$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-						else	$TRACE ("Deleted : '%s'", buf);
+						else	$TRACE ("Deleted '%s'", buf);
 						}
 					}
 				}
@@ -704,6 +704,8 @@ char	buf[256];
 		}
 
 	exit_flag = exit_flag ? exit_flag : status;
+
+	return	NULL;
 }
 
 /*
@@ -728,7 +730,7 @@ int	stream2file	(
 {
 static	int fout = 0;
 static unsigned filelen = 0, chunklen = 0;
-static	struct timeval stime = {0,0}, etime = {0,0};
+static	struct timespec stime = {0,0}, etime = {0,0};
 unsigned restbytes = 0, status;
 static	SHA_CTX sha1;
 char	sfspec[256];
@@ -742,7 +744,7 @@ char	sfspec[256];
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
 
-					/* Start time of mediastream capturing		*/
+					/* Save a start time of mediastream capturing	*/
 		clock_gettime(CLOCK_MONOTONIC_COARSE, &stime);
 
 		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
@@ -760,7 +762,8 @@ char	sfspec[256];
 		 */
 		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY | O_TRUNC, 0)) )
 			return	$LOG(STS$K_ERROR, "open('%s') -> %d", sfspec, errno);
-		else	$LOG(STS$K_INFO, "Open '%s' for writting stream ..., handle=%d", sfspec, fout);
+
+		$TRACE("Opened '%s', handle=%d", sfspec, fout);
 
 		/*
 		 * Initialize/Reset SHA1 context
@@ -785,9 +788,14 @@ char	sfspec[256];
 		/*
 		 * Store hash of the current piece
 		 */
-
 		if ( !SHA1_Final (hash[hashidx], &sha1) )
 			return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
+
+		/*
+		 *  Expiremental feature: making torrent info with every new piece/chunk filled.
+		 *  Disabled  ...
+		 */
+		 //status = make_torrinfo	(runparams.chunksz * (hashidx + 1));
 
 		/*
 		 * Switch to a next piece
@@ -847,12 +855,13 @@ char	sfspec[256];
 	if ( fout = close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
-	$LOG(STS$K_INFO, "Closed '%s', length = %u, pieces = %u", sfname, filelen, hashidx);
+	$TRACE("Closed '%s', handle = %d, length = %u, pieces = %u", sfname, fout, filelen, hashidx);
 
 	status = make_torrinfo	(filelen);
 
+	$TRACE("Set/Change chunksz = %u - > %u octets", runparams.chunksz, filelen / runparams.chunkdt);
+
 	runparams.chunksz = filelen / runparams.chunkdt;
-	$TRACE("Set chunksz = %u octets", runparams.chunksz);
 
 	return	status;
 }
@@ -869,65 +878,84 @@ char	sfspec[256];
 void *	receiver	(void)
 {
 int	status, idleloops;
-char	buf[4096];
+char	buf[8192];
 struct pollfd pfd = {0, POLLIN, 0};
 
-	/*
-	 * Initate an HTTP session with source of the multimedia stream
-	 */
-	if ( !(1 & (status = open_http_stream(&pfd.fd))) )
-		return	$LOG(exit_flag = status, "open_http_stream() -> %d", status);
-
-	/*
-	 * So, at the point we must be ready to reading a multimedia data stream from the socket ...
-	 */
-	for (idleloops = 0; (!exit_flag) && idleloops < 13; )
+	while ( !exit_flag )
 		{
 		/*
-		 * Wait for incoming data ...
+		 * Initate an HTTP session with source of the multimedia stream
 		 */
-		idleloops++;
+		$TRACE("Try to connect ...");
 
-		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
-			return	$LOG(STS$K_ERROR, "poll() -> %d", errno);
-		else if ( !pfd.revents )
-			continue;
-		else if( !(pfd.revents & POLLIN) )
+		if ( !(1 & (status = open_http_stream(&pfd.fd))) )
 			{
-			$LOG(STS$K_ERROR, "pool() -> revents = %08x", pfd.revents);
+			/*
+			 * In case of communication error, sleep for some time and retry to connect again ...
+			 */
+			$LOG(status, "open_http_stream() -> %d, retry for %u seconds", status, runparams.rtt);
+			for (status = runparams.rtt; status = sleep(status); );
+
 			continue;
 			}
 
 		/*
-		 * Get a next portion of the media stream from the socket network buffer
+		 * So, at the point we must be ready to reading a multimedia data stream from the socket ...
 		 */
-		if ( 0 > (status = recv(pfd.fd, buf, sizeof(buf), 0)) )
+		for (idleloops = 0; (!exit_flag) && idleloops < 13; )
 			{
-			$LOG(STS$K_ERROR, "recv() -> %d", errno);
-			break;
+			/*
+			 * Wait for incoming data ...
+			 */
+			idleloops++;
+
+			if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
+				{
+				$LOG(STS$K_ERROR, "poll() -> %d", errno);
+				break;
+				}
+			else if ( !pfd.revents )
+				continue;
+			else if( !(pfd.revents & POLLIN) )
+				{
+				$LOG(STS$K_ERROR, "pool() -> revents = %08x", pfd.revents);
+				continue;
+				}
+
+			/*
+			 * Get a next portion of the media stream from the socket network buffer
+			 */
+			if ( 0 > (status = recv(pfd.fd, buf, sizeof(buf), 0)) )
+				{
+				$LOG(STS$K_ERROR, "recv() -> %d", errno);
+				break;
+				}
+			else if ( !status )
+				continue;
+	//		else	$TRACE("Got %u bytes", status);
+
+
+			if ( !(1 & stream2file(buf, status)))
+				{
+				$LOG(STS$K_ERROR, "stream2file(%u bytes)", status);
+				break;
+				}
+
+			/*
+			 * This loop was a useful ....
+			 */
+			idleloops = 0;
 			}
-		else if ( !status )
-			continue;
-//		else	$TRACE("Got %u bytes", status);
 
+		if ( idleloops )
+			exit_flag = $LOG(STS$K_ERROR, "Did not get any data after %u reading loops", idleloops);
 
-		if ( !(1 & stream2file(buf, status)))
-			{
-			$LOG(STS$K_ERROR, "stream2file(%u bytes)", status);
-			break;
-			}
+		if ( close(pfd.fd) )
+			exit_flag = $LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
 
-		/*
-		 * This loop was a useful ....
-		 */
-		idleloops = 0;
-		}
+		} /* while ( !exit_flag ) */
 
-	if ( idleloops )
-		exit_flag = $LOG(STS$K_ERROR, "Did not get any data after %u reading loops", idleloops);
-
-	if ( close(pfd.fd) )
-		exit_flag = $LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
+	return	NULL;
 }
 
 
