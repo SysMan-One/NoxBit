@@ -40,7 +40,7 @@
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
-#define RPC_HOST	"r_h"			/* Name of param that contains address of rpc host	*/
+#define RPC_HOST	"r_h="			/* Name of param that contains address of rpc host	*/
 
 
 /*
@@ -62,7 +62,7 @@ struct	_runparams			/* Configuration vector */
 runparams =
 {
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("../torrent")},
+		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
 		49,
@@ -162,7 +162,8 @@ char cid[STMS_K_MAXCIDLEN];
 		/*
 		 * Destroy zombi Downloader process and wait until it will be stopped
 		 */
-		waitpid(siginfo->si_pid, &status, 0);
+		downloader.pid = 0;
+		waitpid(siginfo->si_pid, &status, 0);		
 
 		/*
 		 * Send signal to downloader monitor
@@ -187,7 +188,7 @@ char cid[STMS_K_MAXCIDLEN];
 				/*
 				 * Delete process info about agent from list
 				 */
-				sprintf(cid, "%s", (*it)->content_id);
+				memcpy(cid, (*it)->content_id, STMS_K_MAXCIDLEN);
 				agents.remove(*it);
 				free(*it);
 
@@ -213,7 +214,7 @@ char cid[STMS_K_MAXCIDLEN];
 				/*
 				 * Send content id to Downloader for stop downloading
 				 */
-				if ( (status = write(downloader.fd, &(*it)->content_id[0], strlen(&(*it)->content_id[0]))) == -1 )
+				if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) == -1 )
 				{
 					close(downloader.fd);
 					remove($ASCPTR(&runparams.pipe_name));
@@ -409,30 +410,67 @@ int start_downloader_process()
 void* downloader_monitor (void *arg)
 {
 int status = STS$K_SUCCESS;
+pthread_condattr_t condattr;	/* Attributes for monitor condition */
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 
 	$LOG(STS$K_SUCCESS, "Downloader monitor was started");
 
+	/*
+	 * Set condition attributes
+	 */
+	if ( status = pthread_condattr_init (&condattr) )
+		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_init() -> %d", status);
+	else if ( status = pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) )
+		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_setclock() -> %d", status);
+	else if ( status = pthread_cond_init(&rest_dloader_sign, &condattr) )
+		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_init() -> %d", status);
+	else $TRACE(__TFAC__ "Condition attributes were set");
+
 	while ( !exit_flag )
 	{
-		pthread_mutex_lock(&rest_mutex);
-
-		if ( status = pthread_cond_wait(&rest_dloader_sign, &rest_mutex) )
+		/*
+		 * Waiting timeout or signal for stopping
+		 */
+		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
 		{
-			$LOG(STS$K_ERROR, "Monitor cond() error -> %d", status);
-			sleep(5);
+			status = $LOG(STS$K_ERROR, "Monitor clock_gettime -> %d", status);
+			break;
 		}
+
+		__starlet$add_time (&stime, &delta, &etime);
+
+		pthread_mutex_lock(&rest_mutex);
+		if ( (status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime)) && (status != ETIMEDOUT) )		
+			exit_flag = status = $LOG(STS$K_ERROR, "Monitor pthread_cond_timedwait() -> %d", status);
 		else
 		{
 			/*
-			 * Delete named pipe and erase Downloader pid
+			 * Check downloader pid and restart if nessesary
 			 */
-			close(downloader.fd);
-			remove($ASCPTR(&runparams.pipe_name));
-			downloader.pid = 0;
+			if ( !downloader.pid )
+			{
+				close(downloader.fd);
+				remove($ASCPTR(&runparams.pipe_name));
 
-			if ( (status = start_downloader_process()) != STS$K_SUCCESS )
-				$LOG(STS$K_FATAL, "Failed to restart STM-Downloader");
-			else $TRACE(__TFAC__ "Downloader was restarted");
+				if ( (status = start_downloader_process()) != STS$K_SUCCESS )
+					$LOG(STS$K_FATAL, "Failed to restart STM-Downloader");
+				else $TRACE(__TFAC__ "Downloader was restarted");
+
+				/*
+				 * Send all requested content_ids (existing Agents)
+				 */
+				for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+				{
+					if ( (status = write(downloader.fd, &(*it)->content_id[0], STMS_K_MAXCIDLEN)) == -1 )
+					{
+						$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%s' : %s",
+								$ASCPTR(&runparams.pipe_name), strerror(errno));
+						break;
+					}
+					$TRACE(__TFAC__ "Write [0:%d]='%s' to Named pipe '%s'", status,
+					       &(*it)->content_id[0], $ASCPTR(&runparams.pipe_name));
+				}
+			}
 		}
 
 		pthread_mutex_unlock(&rest_mutex);
@@ -466,7 +504,7 @@ int start_streamer_process(char* content_id, int client_sock)
 {
 PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 
-	if (  agent == NULL )
+	if ( agent == NULL )
 		return $LOG(STS$K_FATAL, "malloc() error : %s", strerror(errno));
 
 	/*
@@ -483,7 +521,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 	/*
 	 * Save content_id of Agent
 	 */
-	strcpy(&agent->content_id[0], content_id);
+	memcpy(agent->content_id, content_id, STMS_K_MAXCIDLEN);
 
 	/*
 	 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
@@ -667,8 +705,8 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		{
 			if ( tmp = strstr(buf, RPC_HOST) )
 			{
-				if ( tmp = strstr(tmp, "=") )
-					$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
+				tmp = strstr(tmp, "=");
+				$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
 			}
 			else $LOG(STS$K_WARN, "Unknown parameter name");
 			tmp = strchr(buf, '?');
@@ -698,7 +736,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		if ( !status )
 		{
 			pthread_mutex_lock(&rest_mutex);
-				status = write(downloader.fd, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid));
+				status = write(downloader.fd, $ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN);
 			pthread_mutex_unlock(&rest_mutex);
 
 			if ( status == -1 )

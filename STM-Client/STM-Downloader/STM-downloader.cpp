@@ -411,7 +411,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 		__starlet$add_time (&stime, &delta, &etime);
 
-		$TRACE(__TFAC__ "Purger for \"%s\" start sleeping", $ASCPTR(&runparams.dir));
+		//$TRACE(__TFAC__ "Purger for \"%s\" start sleeping", $ASCPTR(&runparams.dir));
 
 		pthread_mutex_lock(&sleep_mutex);
 			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
@@ -420,7 +420,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 
-		$TRACE(__TFAC__ "Purger for \"%s\" waked up", $ASCPTR(&runparams.dir));
+		//$TRACE(__TFAC__ "Purger for \"%s\" waked up", $ASCPTR(&runparams.dir));
 	}
 
 	$LOG(STS$K_SUCCESS, "Purger for \"%s\" was stopped", $ASCPTR(&runparams.dir));
@@ -498,7 +498,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 		__starlet$add_time (&stime, &delta, &etime);
 
-		$TRACE(__TFAC__ "Torrent purger start sleeping");
+		//$TRACE(__TFAC__ "Torrent purger start sleeping");
 
 		pthread_mutex_lock(&sleep_mutex);
 			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
@@ -507,7 +507,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 
-		$TRACE(__TFAC__ "Torrent purger waked up");
+		//$TRACE(__TFAC__ "Torrent purger waked up");
 	}
 
 	$LOG(STS$K_SUCCESS, "%s", "Torrents purger was stopped");
@@ -556,11 +556,11 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 			{
 				st = it->status();
 
-				/*
-				 * Output statistic of torrent
-				 *	No | Name | Size | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
-				 */
-				printf("%d | %s | %d bytes | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
+			/*
+			 * Output statistic of torrent
+			 * No | Name | Added time | Completed Time | Size | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
+			 */
+			printf("%d | %s | %d bytes | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
 					i++, st.name.c_str (), st.total_wanted, tor_states[st.state],
 					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 
