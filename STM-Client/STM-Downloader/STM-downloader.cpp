@@ -280,11 +280,9 @@ char	*argp, *valp;
  */
 int read_from_pipe(char *content_id, int *retlen)
 {
-int bytes, status;
+int status;
 struct pollfd pfd = {pipe_fd, POLLIN, 0};
 int tmo = iotmo * 1000;
-
-	*retlen = 0;
 
 	if ( !ids.empty() )
 		tmo = 100;
@@ -295,7 +293,7 @@ int tmo = iotmo * 1000;
 	if ( (status = poll(&pfd, 1, tmo)) > 0 )
 	{
 		/*
-		 * if Hypervisor was broken - poll will returned immediately
+		 * if Hypervisor was broken - poll will returned woth error POLLHUP or POLLERR
 		 */
 		if ( !(pfd.revents & POLLIN) )
 			return $LOG(STS$K_FATAL, "Hypervisor was broken");
@@ -303,7 +301,7 @@ int tmo = iotmo * 1000;
 		/*
 		 * Read available data
 		 */
-		if ( (bytes = read(pipe_fd, content_id, STMS_K_MAXCIDLEN)) == -1 )
+		if ( (*retlen = read(pipe_fd, content_id, STMS_K_MAXCIDLEN)) == -1 )
 		{
 			/*
 			 * Close named pipe and remove it
@@ -312,13 +310,12 @@ int tmo = iotmo * 1000;
 			remove($ASCPTR(&runparams.pipe_name));
 			return $LOG(STS$K_FATAL, "read ('%s') : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
 		}
-		else if ( bytes )
+		else if ( *retlen )
 		{
 			/*
 			 * Got content id, store a length of the string, and add a NUL byte
 			 */
-			$TRACE(__TFAC__ "Received new content_id[0:%u] = '%.*s'", bytes, bytes, content_id);
-			content_id[*retlen = bytes] = '\0';
+			$TRACE(__TFAC__ "Received new content_id[0:%u] = '%.*s'", *retlen, *retlen, content_id);
 			return STS$K_SUCCESS;
 		}
 	}
@@ -468,19 +465,22 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 			time(&now);
 			past = now - runparams.keep;
 
-			if ( (past >= st.added_time) /* && st.is_finished && torrent does_not_seeding */)
+			/*
+			 * Remove old torrents
+			 */
+			if ( (past >= st.completed_time)  && st.is_finished /*&&  torrent does_not_seeding */)
 			{
 				/*
 				 * Output statistic of torrent and remove it
 				 */
 				$TRACE(__TFAC__ "Stats for %s:\n"
 					"total_download = %u bytes, download time = %u sec, download_rate = %u bytes/s\n"
-					"total_upload = %u bytes, upload_time = %u sec, upload_rate = %u bytes/s, num_connections = %u\n"
-					"num_seeds = %u, num_peers = %u, num_uploads = %u",
+					"total_upload = %u bytes, upload_time = %u sec, upload_rate = %u bytes/s\n"
+					"num_connections = %u, num_seeds = %u, num_peers = %u, num_uploads = %u",
 					st.name.c_str (),
 					st.total_download, st.completed_time-st.added_time, (st.total_download/(st.completed_time-st.added_time)),
-					st.total_upload, st.all_time_upload, st.upload_rate, st.num_connections,
-					st.num_seeds, st.num_peers, st.num_uploads);
+					st.total_upload, st.all_time_upload, st.upload_rate,
+					st.num_connections, st.num_seeds, st.num_peers, st.num_uploads);
 
 				s.remove_torrent(*it);
 
@@ -626,7 +626,6 @@ ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
 
 add_torrent_params tp;	/* add torrent to session	*/
 torrent_handle th;
-tcp::endpoint pt;
 
 	$LOG(STS$K_SUCCESS, "%s", "Downloader was started");
 
@@ -664,11 +663,11 @@ tcp::endpoint pt;
 			 */
 			if ( !status )
 			{				
-				if ( (tmp = (char*)malloc(retlen + 1)) == NULL )
+				if ( (tmp = (char*)malloc(retlen)) == NULL )
 					$LOG(STS$K_ERROR, "malloc() error : %s", strerror(errno));
 				else
-				{
-					strncpy(tmp, cid, retlen);
+				{					
+					strncpy(tmp, cid, retlen);					
 					ids.push_back(tmp);
 					$TRACE(__TFAC__ "Content_id '%s' added", cid);
 				}
@@ -723,7 +722,7 @@ tcp::endpoint pt;
 				 */
 				if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "udp")) == NULL )
 				{
-					$LOG(STS$K_ERROR, "%s. Trying to use TCP", clnt_spcreateerror("UDP"));
+					$LOG(STS$K_ERROR, "%s Trying to use TCP", clnt_spcreateerror("UDP"));
 
 					if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
 					{
@@ -865,12 +864,13 @@ int status;
 	/*
 	 * Create ONC RPC context
 	 */
+	$TRACE("RPC connect to '%.*s'", $ASC(&runparams.host));
 	if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "udp")) == NULL )
 	{
-		$LOG(STS$K_ERROR, "%s. Trying to use TCP", clnt_spcreateerror("UDP"));
+		$LOG(STS$K_ERROR, "prog=%08x, ver=%08x, %s Trying to use TCP", STMREG_PROG, STMREG_VERS_1, clnt_spcreateerror("UDP"));
 
 		if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "tcp")) == NULL )
-			return $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
+			return $LOG(STS$K_FATAL, "prog=%08x, ver=%08x, %s", STMREG_PROG, STMREG_VERS_1, clnt_spcreateerror("TCP"));
 	}
 
 	$TRACE(__TFAC__ "RPC client context was initialized");

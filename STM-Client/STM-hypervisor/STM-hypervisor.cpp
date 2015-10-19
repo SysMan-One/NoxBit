@@ -64,7 +64,7 @@ runparams =
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("mtv1hd")},
-		{$ASCINI("/tmp/stm-dwnldr-pipe")},
+		{$ASCINI("/tmp/dwnldr-pipe")},
 		49,
 		1,
 		7881,
@@ -100,15 +100,15 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 const char _usage [] =
 {
 	"STM-Client	<options list>\n"
-	"  options:	-host\n"
-	"		-dir\n"
-	"		-cid\n"
-	"		-pipe_name\n"
-	"		-keep\n"
-	"		-trace\n"
-	"		-port_min\n"
-	"		-port_max\n"
-	"		-time_update\n"
+	"  options:	-port - local port for accept connections\n"
+//	"		-dir\n"
+//	"		-cid\n"
+//	"		-pipe_name\n"
+//	"		-keep\n"
+//	"		-trace\n"
+//	"		-port_min\n"
+//	"		-port_max\n"
+//	"		-time_update\n"
 };
 
 /*
@@ -223,7 +223,7 @@ char cid[STMS_K_MAXCIDLEN];
 					break;
 				}
 				$TRACE(__TFAC__ "Write [0:%d]='%s' to Named pipe '%s'", status,
-				       &(*it)->content_id[0], $ASCPTR(&runparams.pipe_name));
+				       (*it)->content_id, $ASCPTR(&runparams.pipe_name));
 
 				break;
 			}
@@ -322,6 +322,7 @@ int on = 1;
  */
 int start_downloader_process()
 {
+int status;
 	/*
 	 * Start STM-Downloader process if not exist and send content_id to it
 	 */
@@ -332,8 +333,9 @@ int start_downloader_process()
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */
 	remove($ASCPTR(&runparams.pipe_name));
+	$TRACE(__TFAC__ "Removing Named pipe status : %s", strerror(errno));
 
-	if ( mkfifo($ASCPTR(&runparams.pipe_name), 0777) )
+	if ( (status = mkfifo($ASCPTR(&runparams.pipe_name), 0777)) && status != EEXIST )
 		return $LOG(STS$K_FATAL, "Named pipe '%s' creation failed : %s",
 				$ASCPTR(&runparams.pipe_name), strerror(errno));
 
@@ -369,6 +371,7 @@ int start_downloader_process()
 			sprintf(&args[8][0], "-time_update=%d", runparams.time_update);
 
 			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+			//if ( execlp("./STM-Downloader",
 				   &args[0][0], &args[1][0], &args[2][0], &args[3][0], &args[4][0],
 				   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
@@ -461,14 +464,14 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 				 */
 				for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 				{
-					if ( (status = write(downloader.fd, &(*it)->content_id[0], STMS_K_MAXCIDLEN)) == -1 )
+					if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) == -1 )
 					{
 						$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%s' : %s",
 								$ASCPTR(&runparams.pipe_name), strerror(errno));
 						break;
 					}
 					$TRACE(__TFAC__ "Write [0:%d]='%s' to Named pipe '%s'", status,
-					       &(*it)->content_id[0], $ASCPTR(&runparams.pipe_name));
+					       (*it)->content_id, $ASCPTR(&runparams.pipe_name));
 				}
 			}
 		}
@@ -545,6 +548,7 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			sprintf(&args[3][0], "-trace=%d", runparams.trace);
 
 			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+			//if ( execlp("STM-Agent", &args[0][0], &args[1][0],
 										 &args[2][0], &args[3][0], NULL) == -1 )
 			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 
@@ -722,7 +726,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		 */
 		status = 0;
 		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
-			if ( !strcmp(&(*it)->content_id[0], $ASCPTR(&runparams.cid)) )
+			if ( !strcmp((*it)->content_id, $ASCPTR(&runparams.cid)) )
 			{
 				$TRACE(__TFAC__ "Content_id '%s' has been already downloading", $ASCPTR(&runparams.cid));
 				status = 1;
@@ -746,7 +750,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 				return $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%s' : %s",
 								$ASCPTR(&runparams.pipe_name), strerror(errno));
 			}
-			$TRACE(__TFAC__ "Write [0:%d]='%s' to Named pipe '%s'", status, $ASCPTR(&runparams.cid), $ASCPTR(&runparams.pipe_name));
+			$TRACE(__TFAC__ "Write [0:%d]='%.*s' to Named pipe '%s'", status, $ASC(&runparams.cid), $ASCPTR(&runparams.pipe_name));
 		}
 
 		/*
