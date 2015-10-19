@@ -225,14 +225,13 @@ int	stms_get_ti_1_svc	(
 	struct svc_req *	svcrq
 				)
 {
-int	status, finp;
+int	status, finp = 0;
 DIR	*dir;
 struct dirent *dent;
 char tfspec[NAME_MAX], tfspec2[NAME_MAX];
 struct stat sb, sb2 = {.st_mtime = 0};
 
 	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
-
 
 	/*
 	 *  Prepare for reading spool's directory

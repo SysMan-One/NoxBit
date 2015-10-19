@@ -35,6 +35,7 @@
 *	29-SEP-2015	RRL	Changed scanner () to get new file information from inotify's event;
 *				moved old torrents deletion from scanner() to purger().
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
+*	15-OCT-2015	RRL	Fixed a bug with incorrect processing of events.
 *
 *--
 */
@@ -134,7 +135,7 @@ bool yes(libtorrent::torrent_status const&) { return true; }
  */
 void	*	scanner	(void *)
 {
-int	status, wd, iflag = 0;
+int	status, wd, iflag = 0, i;
 DIR	*dir;
 struct dirent *dent;
 error_code ec;
@@ -215,7 +216,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Now we wait for file creation events and process only new files
 	 */
-	while ( (1 & status) && !exit_flag )
+	while ( !exit_flag )
 		{
 		/*
 		 * If it is not first loop, then we start monitoring for file events;
@@ -227,29 +228,48 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 			}
 
-		if( pfd.revents & POLLIN )
+		$TRACE("pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
+
+		if( !(pfd.revents & POLLIN) )
+			continue;
+
+		/*
+		 * Read event's information into the bufer
+		 */
+		while ( 0 < (status = read(pfd.fd, buf, sizeof(buf))) )
 			{
-			/*
-			 * Load-up new created files
-			 */
-			while ( 0 < (status = read(pfd.fd, buf, sizeof(buf))) )
+			event = (struct inotify_event *) &buf;
+
+			$TRACE("read(pfd.fd) -> %d bytes, event.name[0:%u] = %.*s",
+					status, event->len, event->len, event->name);
+
+			if ( status != (event->len + sizeof(struct inotify_event)) )
+				$TRACE("read(pfd.fd) -> %d bytes, event.len = %d", status, event->len);
+
+
+			for ( i = 0, event = (struct inotify_event *) &buf;
+				(char *) event < (buf + status);
+				event = (struct inotify_event *) (((char *) event) + event->len + sizeof(struct inotify_event)), i++ )
 				{
+				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
+
 				if ( !strstr(event->name, ".torrent") )
 					continue;
 
-				$TRACE("New file in '%s' is  '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
+				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
 				 */
 				add_torrent_params tp;
+
 				tp.save_path = $ASCPTR(&runparams.spool);
 				tp.name = $ASCPTR(&runparams.spool);
 				tp.name += event->name;
 				tp.flags |= add_torrent_params::flag_seed_mode;
 				tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
-				tp.flags |= add_torrent_params::flag_duplicate_is_error;
+				//tp.flags |= add_torrent_params::flag_duplicate_is_error;
 				tp.flags |= add_torrent_params::flag_super_seeding;
 
 				/*
@@ -265,19 +285,17 @@ struct pollfd pfd = {0, POLLIN, 0};
 				 * Load Up new torrent to session, to be served
 				 */
 				s.add_torrent(tp, ec);
-				if ( ec && (errors::duplicate_torrent != ec.value ()) )
+				if ( ec )
 					$LOG(STS$K_FATAL, "add_torrent('%s') -> %s", tp.name.c_str (), ec.message().c_str());
-				else if ( !ec )
-					$LOG(STS$K_SUCCESS, "Loaded '%s'", tp.name.c_str ());
+				else	$TRACE("Loaded '%s'", tp.name.c_str ());
 				}
 			}
-
-		status = STS$K_SUCCESS;
 		}
 
 	/*
 	 * Something went wrong ... set global exit_flag !!!
 	 */
+	$TRACE("status = %d, exit_flag = %d", status, exit_flag);
 	exit_flag = status;
 	return	NULL;
 }
@@ -329,7 +347,7 @@ char	fspec[NAME_MAX];
 						st.num_peers, st.num_uploads, st.num_connections);
 
 				s.remove_torrent(*i);
-				$LOG(STS$K_INFO, "Removed '%s'", fspec);
+				$TRACE("Removed '%s'", fspec);
 				}
 			}
 
@@ -493,6 +511,7 @@ pthread_t	stid, ptid;
 	if (ec)
 		return $LOG(STS$K_FATAL, "Failed to open listen socket (in %u-%u range): %s\n",
 			STMS$K_PORTMIN, STMS$K_PORTMAX, ec.message().c_str());
+	else	$LOG(STS$K_SUCCESS, "Start listening on port = %u", s.listen_port ());
 
 	/*
 	 * Start
