@@ -41,6 +41,7 @@
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="			/* Name of param that contains address of rpc host	*/
+#define RSTCOUNT	5			/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -370,8 +371,8 @@ int status;
 			sprintf(&args[7][0], "-port_max=%d", runparams.port_max);
 			sprintf(&args[8][0], "-time_update=%d", runparams.time_update);
 
-			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
-			//if ( execlp("./STM-Downloader",
+			//if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+			if ( execlp("./STM-Downloader",
 				   &args[0][0], &args[1][0], &args[2][0], &args[3][0], &args[4][0],
 				   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
@@ -412,7 +413,7 @@ int status;
  */
 void* downloader_monitor (void *arg)
 {
-int status = STS$K_SUCCESS;
+int status = STS$K_SUCCESS, i = 0;
 pthread_condattr_t condattr;	/* Attributes for monitor condition */
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 
@@ -429,7 +430,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_init() -> %d", status);
 	else $TRACE(__TFAC__ "Condition attributes were set");
 
-	while ( !exit_flag )
+	while ( !exit_flag && i <= RSTCOUNT )
 	{
 		/*
 		 * Waiting timeout or signal for stopping
@@ -473,11 +474,15 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 					$TRACE(__TFAC__ "Write [0:%d]='%s' to Named pipe '%s'", status,
 					       (*it)->content_id, $ASCPTR(&runparams.pipe_name));
 				}
+				i++;
 			}
 		}
 
 		pthread_mutex_unlock(&rest_mutex);
 	}
+
+	if ( i == RSTCOUNT)
+		$LOG(status = STS$K_ERROR, "Cannot start Downloader %d times", RSTCOUNT);
 
 	$LOG(status, "Downloader monitor was stopped");
 	return NULL;
@@ -542,14 +547,15 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			/*
 			 * Form params for STM-Agent
 			 */
+			//sprintf(&args[0][0], "%s", "STM-Agent");
 			sprintf(&args[0][0], "%d", client_sock);
 			sprintf(&args[1][0], "-cid=%s", $ASCPTR(&runparams.cid));
 			sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
 			sprintf(&args[3][0], "-trace=%d", runparams.trace);
 
-			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-			//if ( execlp("STM-Agent", &args[0][0], &args[1][0],
-										 &args[2][0], &args[3][0], NULL) == -1 )
+			//if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+			if ( execlp("./STM-Agent", &args[0][0], &args[1][0],
+				    &args[2][0], &args[3][0],/* &args[4][0],*/ NULL) == -1 )
 			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 
 			/* Main branch */

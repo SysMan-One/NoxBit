@@ -293,9 +293,9 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			}
 
 			/*
-			 * Number of busy bufs more than 50% - send signal
+			 * Number of busy bufs is 50% / 75% / (100% - 1) - send signal
 			 */
-			if ( count >= IOBUFCNT/50 )
+			if ( (count == IOBUFCNT/2) && (count == (IOBUFCNT-IOBUFCNT/4)) && (count == (IOBUFCNT-1)) )
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
 				{
@@ -340,7 +340,7 @@ char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
 
-	$LOG(STS$K_SUCCESS, "%d (cid %s) : Scanning thread for dir '%s'' was started", pid, $ASCPTR(&runparams.cid), $ASCPTR(&runparams.dir));
+	$LOG(STS$K_SUCCESS, "%d (cid %s) : Scanning thread for dir '%s' was started", pid, $ASCPTR(&runparams.cid), $ASCPTR(&runparams.dir));
 
 	/*
 	 * Init inotify and add watching
@@ -351,7 +351,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		return NULL;
 
 	}
-	$TRACE(__TFAC__ "%d (cid %s) : Inotify registered, pfd.fd = %d", pid, $ASCPTR(&runparams.cid), pfd.fd);
+	$TRACE(__TFAC__ "%d (cid %s) : Inotify initialized, fd = %d", pid, $ASCPTR(&runparams.cid), fd);
 
 	if ( (wd = inotify_add_watch(fd, dirname, /*IN_CREATE | IN_MOVED_TO |*/ IN_CLOSE_WRITE)) == -1 )
 	{
@@ -359,7 +359,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		return	NULL;
 	}
 	pfd.fd = fd;
-	$TRACE(__TFAC__ "%d (%08x) : Inotify registered, pfd.fd = %d", pid, $ASCPTR(&runparams.cid), pfd.fd);
+	$TRACE(__TFAC__ "%d (cid %s) : Inotify registered, pfd.fd = %d", pid, $ASCPTR(&runparams.cid), pfd.fd);
 
 	/*
 	 * Save path to the directory with torrent files with specified content_id and open it
@@ -606,9 +606,9 @@ struct _stm_buf	*sbuf;
 		}
 
 		/*
-		 * Number of free bufs more than 30% - send signal
+		 * Number of free bufs more is 50% / 75% / (100% - 1) - send signal
 		 */
-		if ( count >= IOBUFCNT/30 )
+		if ( (count == IOBUFCNT/2) && (count == (IOBUFCNT-IOBUFCNT/4)) && (count == (IOBUFCNT-1)) )
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
