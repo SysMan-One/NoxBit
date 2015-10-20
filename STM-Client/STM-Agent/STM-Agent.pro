@@ -2,6 +2,7 @@ TEMPLATE = app
 CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
+CONFIG += debug_and_release
 
 SOURCES += \
     STM-agent.c \
@@ -10,6 +11,12 @@ SOURCES += \
 HEADERS += \
     ../../StarLet.h
 
-LIBS += -lpthread -lrt
-
 INCLUDEPATH += ../../
+
+CONFIG (debug, debug|release) {
+	LIBS += -lpthread -lrt
+}
+else {
+	CONFIG += -static
+	LIBS += -static -static-libgcc -pthread -lrt
+}
