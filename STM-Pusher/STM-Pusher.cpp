@@ -36,6 +36,7 @@
 *				moved old torrents deletion from scanner() to purger().
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *	15-OCT-2015	RRL	Fixed a bug with incorrect processing of events.
+*	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *
 *--
 */
@@ -64,6 +65,9 @@
 #include	"libtorrent/entry.hpp"
 #include	"libtorrent/bencode.hpp"
 #include	"libtorrent/session.hpp"
+#include	"libtorrent/socket.hpp" // tcp::endpoint
+#include	"libtorrent/peer_info.hpp"
+
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
@@ -78,13 +82,12 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 #define	STMS$K_PORTMIN	6881	/* A port range is supposed to be used as main port of the	*/
 #define	STMS$K_PORTMAX	16881	/* STM-Pusher							*/
 
-
 typedef struct	_runparams	{ /* A global configuration vector */
-	ASC		spool;			/* A directory root to keep accumulated files	*/
+	ASC		spool;	/* A directory root to keep accumulated files	*/
 
-	unsigned	trace,			/* Produce extensible diagnostic output		*/
-			seeder;			/* Start in seeder mode				*/
-	time_t		rescan;			/* An interval to rescan .torrent files		*/
+	unsigned	trace,	/* Produce extensible diagnostic output		*/
+			seeder;	/* Start in seeder mode				*/
+	time_t		rescan;	/* An interval to rescan .torrent files		*/
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
@@ -94,22 +97,16 @@ RUNPARAMS runparams = {
 		13
 };
 
-#define OPTS$K_INT	0		/* Integer parameter type		*/
-#define OPTS$K_STR	1		/* Parameter is string			*/
-#define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
-
-struct opts	{
-		char	name[16];	/* Options name				*/
-		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer		*/
-		int	type;		/* Value type, see OPTS$K_* constants	*/
-	} optstbl [] = {
-		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
-		{"seeder",	&runparams.seeder, sizeof(runparams.seeder),		OPTS$K_OPT},
-		{"rescan",	&runparams.rescan, sizeof(runparams.rescan),		OPTS$K_INT},
+/*
+ * Command line arguments table
+ */
+OPTS	optstbl [] = {
+		{$ASCINI("spool"),	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
+		{$ASCINI("trace"),	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
+		{$ASCINI("seeder"),	&runparams.seeder, sizeof(runparams.seeder),		OPTS$K_OPT},
+		{$ASCINI("rescan"),	&runparams.rescan, sizeof(runparams.rescan),		OPTS$K_INT},
+		OPTS_NULL	/* EOL	*/
 };
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 /*
  * Globals
@@ -135,7 +132,7 @@ bool yes(libtorrent::torrent_status const&) { return true; }
  */
 void	*	scanner	(void *)
 {
-int	status, wd, iflag = 0, i;
+int	status, wd, i;
 DIR	*dir;
 struct dirent *dent;
 error_code ec;
@@ -228,7 +225,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 			}
 
-		$TRACE("pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
+//		$TRACE("pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
 
 		if( !(pfd.revents & POLLIN) )
 			continue;
@@ -240,23 +237,23 @@ struct pollfd pfd = {0, POLLIN, 0};
 			{
 			event = (struct inotify_event *) &buf;
 
-			$TRACE("read(pfd.fd) -> %d bytes, event.name[0:%u] = %.*s",
-					status, event->len, event->len, event->name);
+//			$TRACE("read(pfd.fd) -> %d bytes, event.name[0:%u] = %.*s",
+//					status, event->len, event->len, event->name);
 
-			if ( status != (event->len + sizeof(struct inotify_event)) )
-				$TRACE("read(pfd.fd) -> %d bytes, event.len = %d", status, event->len);
+//			if ( status != (event->len + sizeof(struct inotify_event)) )
+//				$TRACE("read(pfd.fd) -> %d bytes, event.len = %d", status, event->len);
 
 
 			for ( i = 0, event = (struct inotify_event *) &buf;
 				(char *) event < (buf + status);
 				event = (struct inotify_event *) (((char *) event) + event->len + sizeof(struct inotify_event)), i++ )
 				{
-				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
+//				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
 
 				if ( !strstr(event->name, ".torrent") )
 					continue;
 
-				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
+//				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
@@ -300,6 +297,35 @@ struct pollfd pfd = {0, POLLIN, 0};
 	return	NULL;
 }
 
+std::string print_endpoint(libtorrent::tcp::endpoint const& ep)
+{
+error_code ec;
+char buf[200];
+address const& addr = ep.address();
+
+	snprintf(buf, sizeof(buf), "%s:%d", addr.to_string(ec).c_str(), ep.port());
+}
+
+int	show_peers(torrent_handle &h)
+{
+std::vector<libtorrent::peer_info> peers;
+char buf[200];
+error_code ec;
+address  addr;
+
+	h.get_peer_info(peers);
+
+	for (std::vector<peer_info>::const_iterator i = peers.begin(); i != peers.end(); ++i)
+		{
+		addr = i->ip.address();
+
+		$TRACE("PEER: %s:%u", addr.to_string(ec).c_str (), i->ip.port());
+		}
+
+
+	return	STS$K_SUCCESS;
+}
+
 
 /*
  * Description: check torrent status, unload torrents with deleted files.
@@ -330,6 +356,9 @@ char	fspec[NAME_MAX];
 			{
 			torrent_status st = i->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
+			show_peers (*i);
+
+
 			sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
 			/*
 			 * Query 'stat block' for the data file othe torrent
@@ -340,11 +369,13 @@ char	fspec[NAME_MAX];
 				 * In case of any error - remove this torrent, assume that it has been deleted,
 				 * we request to delete torrent's files also
 				 */
-				$TRACE("\tstat('%s') -> %d,\ntotal_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
-						"num_peers = %u, num_uploads = %u, num_connections = %u",
+				$TRACE("\tstat('%s') -> %d,\nst_size = %u, total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
+						"num_peers = %u, num_uploads = %u, num_connections = %u, upload_rate = %u",
 						fspec, errno,
+						sb.st_size,
 						st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
-						st.num_peers, st.num_uploads, st.num_connections);
+						st.num_peers, st.num_uploads, st.num_connections,
+						st.upload_rate);
 
 				s.remove_torrent(*i);
 				$TRACE("Removed '%s'", fspec);
@@ -362,94 +393,6 @@ char	fspec[NAME_MAX];
 	 */
 	exit_flag = status;
 	return	NULL;
-}
-
-
-/*
- *
- *  Description: processing command line arguments to extract parameters according of options table;
- *		performs basic syntax checking, copy options values to local storage for using at run-time.
- *  Input:
- *	argc:	an argument count
- *	argv:	an array of command line options
- *
- *  Output:
- *	fills the 'runparams' vector by option
- *
- *  Return:
- *	SS$_NORMAL
- *
- */
-int	getparams	(
-		int	argc,
-		char *	argv[]
-			)
-{
-int	i, j, argslen, status;
-char	*argp, *valp;
-
-	/*
-	* We expect to see opts in form: -<options_name>=<options_value>
-	*/
-	for ( i = 1; i < argc; i++ )
-		{
-		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
-
-		if ( *(argp = argv[i]) != '-')
-			{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
-			continue;
-			}
-
-		if ( valp = strchr(++argp, '=') )
-			{
-			argslen = valp - argp;
-			valp++;
-			}
-		else	{
-			argslen = strlen(argp);
-			valp = NULL;
-			}
-
-		/*
-		*
-		*/
-		for (j = 0; j < optslen; j++)
-			{
-			//$TRACE("argp='%s' vs optstbl[%u].name='%s', argslen=%u",argp, j, optstbl[j].name, argslen );
-			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
-				break;
-			}
-
-		if ( !(j < optslen) )
-			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
-			continue;
-			}
-
-		switch ( optstbl[j].type )
-			{
-			case OPTS$K_OPT:
-				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE("%s=%s", optstbl[j].name, "ON");
-				break;
-
-			case	OPTS$K_INT:
-				* ((int *) optstbl[j].ptr) = atoi(valp);
-				$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
-				break;
-
-			case	OPTS$K_STR:
-				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
-				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("%s='%.*s'", optstbl[j].name, $ASC(optstbl[j].ptr));
-				break;
-
-			default:
-				$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
-			}
-		}
-	return	STS$K_SUCCESS;
 }
 
 
@@ -480,7 +423,6 @@ int	chkparams	(void)
 
 
 
-
 int main(int argc, char* argv[])
 {
 int	status;
@@ -496,7 +438,7 @@ pthread_t	stid, ptid;
 	/*
 	 * Process command line arguments
 	 */
-	if ( ! (1 & (status = getparams(argc, argv))) )
+	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return	status;
 
 	if ( ! (1 & (status = chkparams ())) )

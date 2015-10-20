@@ -26,6 +26,7 @@
 *	 8-OCT-2015	RRL	Added -prog=<prog num> and -vers=<version> command line options to implement
 *				of the multitasking.
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
+*	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *--
 */
 
@@ -56,10 +57,10 @@
 
 
 typedef struct	_runparams	{ /* A global configuration vector */
-	ASC		spool;			/* A directory root to keep accumulated files	*/
+	ASC		spool;	/* A directory root to keep accumulated files	*/
 
-	unsigned	trace,			/* Produce extensible diagnostic output		*/
-			prog, vers;		/* A program id and version code for RPC service*/
+	unsigned	trace,	/* Produce extensible diagnostic output		*/
+			prog, vers;/* A program id and version code for RPC service*/
 	} RUNPARAMS;
 
 RUNPARAMS runparams = {
@@ -68,116 +69,13 @@ RUNPARAMS runparams = {
 		STMREG_PROG, STMREG_VERS_1
 };
 
-#define OPTS$K_INT	0		/* Integer parameter type		*/
-#define OPTS$K_STR	1		/* Parameter is string			*/
-#define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
-
-struct opts	{
-		char	name[16];	/* Options name				*/
-		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer		*/
-		int	type;		/* Value type, see OPTS$K_* constants	*/
-	} optstbl [] = {
-		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
-		{"prog",	&runparams.prog, sizeof(runparams.prog),		OPTS$K_INT},
-		{"vers",	&runparams.vers, sizeof(runparams.vers),		OPTS$K_INT}
-
+OPTS	optstbl [] = {
+	{$ASCINI("spool"),	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
+	{$ASCINI("trace"),	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
+	{$ASCINI("prog"),	&runparams.prog, sizeof(runparams.prog),		OPTS$K_INT},
+	{$ASCINI("vers"),	&runparams.vers, sizeof(runparams.vers),		OPTS$K_INT},
+	OPTS_NULL
 };
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
-
-/*
- *
- *  Description: processing command line arguments to extract parameters according of options table;
- *		performs basic syntax checking, copy options values to local storage for using at run-time.
- *  Input:
- *	argc:	an argument count
- *	argv:	an array of command line options
- *	optstbl:	an options - value table
- *	optslen:	a number of options in the table
- *
- *  Output:
- *	fills the 'runparams' vector by option
- *
- *  Return:
- *	SS$_NORMAL
- *
- */
-int	getparams	(
-		int	argc,
-		char *	argv[],
-	struct opts *	optstbl,
-	unsigned	optslen
-			)
-{
-int	i, j, argslen, status;
-char	*argp, *valp;
-
-	/*
-	* We expect to see opts in form: -<options_name>=<options_value>
-	*/
-	for ( i = 1; i < argc; i++ )
-		{
-		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
-
-		if ( *(argp = argv[i]) != '-')
-			{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
-			continue;
-			}
-
-		if ( valp = strchr(++argp, '=') )
-			{
-			argslen = valp - argp;
-			valp++;
-			}
-		else	{
-			argslen = strlen(argp);
-			valp = NULL;
-			}
-
-		/*
-		*
-		*/
-		for (j = 0; j < optslen; j++)
-			{
-			//$TRACE("argp='%s' vs optstbl[%u].name='%s', argslen=%u",argp, j, optstbl[j].name, argslen );
-			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
-				break;
-			}
-
-		if ( !(j < optslen) )
-			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
-			continue;
-			}
-
-		switch ( optstbl[j].type )
-			{
-			case OPTS$K_OPT:
-				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE("%s=%s", optstbl[j].name, "ON");
-				break;
-
-			case	OPTS$K_INT:
-				* ((int *) optstbl[j].ptr) = atoi(valp);
-				$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
-				break;
-
-			case	OPTS$K_STR:
-				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
-				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE("%s='%.*s'", optstbl[j].name, $ASC(optstbl[j].ptr));
-				break;
-
-			default:
-				$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
-			}
-		}
-	return	STS$K_SUCCESS;
-}
-
-
 
 /*
  *  Description: check run-time parameters.
@@ -432,7 +330,7 @@ SVCXPRT *transp;
 	/*
 	 * Process command line arguments
 	*/
-	if ( !(1 & (status = getparams(argc, argv, optstbl, optslen))) )
+	if ( !(1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return	status;
 
 	if ( ! (1 & (status = chkparams ())) )
