@@ -27,6 +27,7 @@
 **	 7-OCT-2015	RRL	Fixed bug wit nsec addition in the __starlet$add_time();
 **	 8-OCT-2015	RRL	Fixed an incorrect min/max computation in case of using expression as input: $MAX(++i, 13);
 **				$MIN/$MAX is recoded by using inline routines.
+**	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
 **
 **
 */
@@ -191,6 +192,8 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	 */
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
 		return	SS$_CANCEL;
+
+	*count = _que->count;
 
 	if ( _entold = _que->tail )
 		_entold->right	= _entnew;
