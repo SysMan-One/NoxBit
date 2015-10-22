@@ -12,6 +12,7 @@
 **	11-SEP-2015	RRL	Some cosmetic changes, added some piece of routine's description.
 **	16-SEP-2015	RRL	Fixed incorrect severity status validation in the starlet$log[d]() routines.
 **	 7-OCT-2015	RRL	Added miliseconds in the timestamp, replace time() with clock_gettime ().
+**	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
 **
 **
 */
@@ -21,8 +22,108 @@
 #include	<time.h>
 #include	<ctype.h>
 #include	<string.h>
+#include	<stdlib.h>
+
+
+#define		__TRACE__	/* Enable $TRACE facility macro				*/
+
 
 #include	"StarLet.h"
+
+
+/*
+ *
+ *  Description: processing command line arguments to extract parameters according of options table;
+ *		performs basic syntax checking, copy options values to local storage for using at run-time.
+ *  Input:
+ *	argc:	an argument count
+ *	argv:	an array of command line options
+ *	opts:	options' table, address of array terminated by 'NUL' entry
+ *
+ *  Output:
+ *	fills the 'runparams' vector by option
+ *
+ *  Return:
+ *	SS$_NORMAL
+ *
+ */
+int	__starlet$getparams	(
+			int	argc,
+			char *	argv[],
+			OPTS *	opts
+			)
+{
+int	i, argslen;
+char	*argp, *valp;
+OPTS	*optp;
+
+	/*
+	* We expect to see opts in form: -<options_name>=<options_value>
+	*/
+	for ( i = 1; i < argc; i++ )
+		{
+		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+
+		if ( (*(argp = argv[i]) != '-') && (*(argp = argv[i]) != '/') )
+			{
+			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
+			continue;
+			}
+
+		if ( valp = strchr(++argp, '=') )
+			{
+			argslen = valp - argp;
+			valp++;
+			}
+		else	{
+			argslen = strlen(argp);
+			valp = NULL;
+			}
+
+		/*
+		* Compare a given from command line option name against options list,
+		* we expect that options list is terminated by zero-length entry
+		*/
+		for (optp = opts; $ASCLEN(&optp->name); optp++)
+			{
+			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
+				$ASCLEN(&optp->name), $ASC(&optp->name) );
+
+			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+				break;
+			}
+
+		if ( !$ASCLEN(&optp->name) )
+			{
+			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argv[i]);
+			continue;
+			}
+
+		switch ( optp->type )
+			{
+			case OPTS$K_OPT:
+				* ((int *)optp->ptr) = 1;
+				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
+				break;
+
+			case	OPTS$K_INT:
+				* ((int *) optp->ptr) = atoi(valp);
+				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
+				break;
+
+			case	OPTS$K_STR:
+				((ASC *)optp->ptr)->len  = (unsigned char) strlen(valp);
+				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
+				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
+				break;
+
+			default:
+				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
+			}
+		}
+	return	STS$K_SUCCESS;
+}
+
 
 /*
  *++

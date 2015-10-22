@@ -13,9 +13,11 @@ SOURCES += \
 HEADERS += \
     ../StarLet.h
 
-INCLUDEPATH += $$PWD/../../../../../usr/local/include
-DEPENDPATH += $$PWD/../../../../../usr/local/include
+INCLUDEPATH += /usr/local/include
+DEPENDPATH += /usr/local/include
 
+SYSLIB		= /usr/lib/x86_64-linux-gnu
+USERLIB		= /usr/local/lib
 
 CONFIG(debug, debug|release) {
 	LIBS		+= -lpthread -lboost_system -ltorrent-rasterbar
@@ -23,26 +25,26 @@ CONFIG(debug, debug|release) {
 	CONFIG		+= -static
 	LIBS		+= -static -static-libgcc -pthread
 
-	INCLUDEPATH += $$PWD/../../../../../usr/lib/x86_64-linux-gnu
-	DEPENDPATH += $$PWD/../../../../../usr/lib/x86_64-linux-gnu
+	INCLUDEPATH += $$SYSLIB
+	DEPENDPATH += $$SYSLIB
 
 	#libTorrent
-	LIBS += -L$$PWD/../../../../../usr/local/lib/ -ltorrent-rasterbar
-	PRE_TARGETDEPS += $$PWD/../../../../../usr/local/lib/libtorrent-rasterbar.a
+	LIBS += -L$$USERLIB/ -ltorrent-rasterbar
+	PRE_TARGETDEPS += $$USERLIB/libtorrent-rasterbar.a
 
 	#Boost
-	LIBS += -L$$PWD/../../../../../usr/lib/x86_64-linux-gnu/ -lboost_system
-	PRE_TARGETDEPS += $$PWD/../../../../../usr/lib/x86_64-linux-gnu/libboost_system.a
+	LIBS += -L$$SYSLIB/ -lboost_system
+	PRE_TARGETDEPS += $$SYSLIB/libboost_system.a
 
 	#SSL
-	LIBS += -L$$PWD/../../../../../usr/lib/x86_64-linux-gnu/ -lssl
-	PRE_TARGETDEPS += $$PWD/../../../../../usr/lib/x86_64-linux-gnu/libssl.a
+	LIBS += -L$$SYSLIB/ -lssl
+	PRE_TARGETDEPS += $$SYSLIB/libssl.a
 
 	#lcrypto
-	LIBS += -L$$PWD/../../../../../usr/lib/x86_64-linux-gnu/ -lcrypto
-	PRE_TARGETDEPS += $$PWD/../../../../../usr/lib/x86_64-linux-gnu/libcrypto.a
+	LIBS += -L$$SYSLIB/ -lcrypto
+	PRE_TARGETDEPS += $$SYSLIB/libcrypto.a
 
 	#ldl
-	LIBS += -L$$PWD/../../../../../usr/lib/x86_64-linux-gnu/ -ldl
-	PRE_TARGETDEPS += $$PWD/../../../../../usr/lib/x86_64-linux-gnu/libdl.a
+	LIBS += -L$$SYSLIB/ -ldl
+	PRE_TARGETDEPS += $$SYSLIB/libdl.a
 }

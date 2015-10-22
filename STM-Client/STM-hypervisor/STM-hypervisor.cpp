@@ -66,10 +66,10 @@ runparams =
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/dwnldr-pipe")},
-		49,
+		96,
 		1,
-		7881,
-		7889,
+		6881,
+		6889,
 		5,
 };
 
@@ -371,8 +371,8 @@ int status;
 			sprintf(&args[7][0], "-port_max=%d", runparams.port_max);
 			sprintf(&args[8][0], "-time_update=%d", runparams.time_update);
 
-			//if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
-			if ( execlp("./STM-Downloader",
+			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+			//if ( execlp("./STM-Downloader",
 				   &args[0][0], &args[1][0], &args[2][0], &args[3][0], &args[4][0],
 				   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
@@ -553,8 +553,8 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
 			sprintf(&args[3][0], "-trace=%d", runparams.trace);
 
-			//if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-			if ( execlp("./STM-Agent", &args[0][0], &args[1][0],
+			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+			//if ( execlp("./STM-Agent", &args[0][0], &args[1][0],
 				    &args[2][0], &args[3][0],/* &args[4][0],*/ NULL) == -1 )
 			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 

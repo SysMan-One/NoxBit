@@ -61,6 +61,7 @@
 *	12-OCT-2015	RRL	Implement filling torrent info file concurrently with the filling stream data file.
 *	13-OCT-2015	RRL	 - disabled .
 *	14-OCT-2015	RRL	Changed receiver() to implement a reconnection to stream source in case of communication error.
+*	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *
 *
 *--
@@ -154,31 +155,21 @@ RUNPARAMS runparams = {
 
 };
 
-#define OPTS$K_INT	0		/* Integer parameter type		*/
-#define OPTS$K_STR	1		/* Parameter is string			*/
-#define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
-
-struct opts	{
-		char	name[16];	/* Options name				*/
-		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer		*/
-		int	type;		/* Value type, see OPTS$K_* constants	*/
-	} optstbl [] = {
-		{"source",	&runparams.source, sizeof(runparams.source.sts),	OPTS$K_STR},
-		{"spool",	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-		{"chname",	&runparams.chname, sizeof(runparams.chname.sts),	OPTS$K_STR},
-		{"cid",		&runparams.cid, sizeof(runparams.cid.sts),		OPTS$K_STR},
-		{"bitrate",	&runparams.bitrate, sizeof(runparams.bitrate),		OPTS$K_INT},
-		{"chunkdt",	&runparams.chunkdt, sizeof(runparams.chunkdt),		OPTS$K_INT},
-		{"chunksz",	&runparams.chunksz, sizeof(runparams.chunksz),		OPTS$K_INT},
-		{"keep",	&runparams.keep, sizeof(runparams.keep),		OPTS$K_INT},
-		{"trace",	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
-		{"filedt",	&runparams.filedt, sizeof(runparams.filedt),		OPTS$K_INT},
-		{"ltt",		&runparams.ltt, sizeof(runparams.ltt.sts),		OPTS$K_STR},
-		{"rtt",		&runparams.rtt, sizeof(runparams.rtt),			OPTS$K_INT},
-
+OPTS	optstbl [] = {
+	{$ASCINI("source"),	&runparams.source, sizeof(runparams.source.sts),	OPTS$K_STR},
+	{$ASCINI("spool"),	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
+	{$ASCINI("chname"),	&runparams.chname, sizeof(runparams.chname.sts),	OPTS$K_STR},
+	{$ASCINI("cid"),	&runparams.cid, sizeof(runparams.cid.sts),		OPTS$K_STR},
+	{$ASCINI("bitrate"),	&runparams.bitrate, sizeof(runparams.bitrate),		OPTS$K_INT},
+	{$ASCINI("chunkdt"),	&runparams.chunkdt, sizeof(runparams.chunkdt),		OPTS$K_INT},
+	{$ASCINI("chunksz"),	&runparams.chunksz, sizeof(runparams.chunksz),		OPTS$K_INT},
+	{$ASCINI("keep"),	&runparams.keep, sizeof(runparams.keep),		OPTS$K_INT},
+	{$ASCINI("trace"),	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
+	{$ASCINI("filedt"),	&runparams.filedt, sizeof(runparams.filedt),		OPTS$K_INT},
+	{$ASCINI("ltt"),	&runparams.ltt, sizeof(runparams.ltt.sts),		OPTS$K_STR},
+	{$ASCINI("rtt"),	&runparams.rtt, sizeof(runparams.rtt),			OPTS$K_INT},
+	OPTS_NULL
 };
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
 
@@ -380,93 +371,6 @@ char	port[16];
 	return	STS$K_SUCCESS;
 }
 
-
-/*
- *
- *  Description: processing command line arguments to extract parameters according of options table;
- *		performs basic syntax checking, copy options values to local storage for using at run-time.
- *  Input:
- *	argc:	an argument count
- *	argv:	an array of command line options
- *
- *  Output:
- *	fills the 'runparams' vector by option
- *
- *  Return:
- *	SS$_NORMAL
- *
- */
-int	getparams	(
-		int	argc,
-		char *	argv[]
-			)
-{
-int	i, j, argslen, status;
-char	*argp, *valp;
-
-	/*
-	* We expect to see opts in form: -<options_name>=<options_value>
-	*/
-	for ( i = 1; i < argc; i++ )
-		{
-//		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
-
-		if ( *(argp = argv[i]) != '-')
-			{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
-			continue;
-			}
-
-		if ( valp = strchr(++argp, '=') )
-			{
-			argslen = valp - argp;
-			valp++;
-			}
-		else	{
-			argslen = strlen(argp);
-			valp = NULL;
-			}
-
-		/*
-		*
-		*/
-		for (j = 0; j < optslen; j++)
-			{
-			//$TRACE("argp='%s' vs optstbl[%u].name='%s', argslen=%u",argp, j, optstbl[j].name, argslen );
-			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
-				break;
-			}
-
-		if ( !(j < optslen) )
-			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
-			continue;
-			}
-
-		if ( optstbl[j].type == OPTS$K_OPT )
-			{
-			* ((int *)optstbl[j].ptr) = 1;
-
-//			$TRACE("%s=%s", optstbl[j].name, "ON");
-			}
-		else if ( optstbl[j].type == OPTS$K_INT )
-			{
-			* ((int *) optstbl[j].ptr) = atoi(valp);
-
-//			$TRACE("%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
-			}
-		else if ( optstbl[j].type == OPTS$K_STR )
-			{
-			((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
-			strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-
-//			$TRACE("%s='%.*s'", optstbl[j].name, $ASCP(optstbl[j].ptr));
-			}
-		else	$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
-		}
-
-	return	STS$K_SUCCESS;
-}
 
 void	outparams	(void)
 {
@@ -995,10 +899,11 @@ pthread_t rtid, ptid;
 	if ( argc < 2)
 		return	usage();
 
+
 	/*
 	 * Process command line arguments
 	 */
-	if ( ! (1 & (status = getparams(argc, argv))) )
+	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return	status;
 
 	/*

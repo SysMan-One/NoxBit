@@ -27,6 +27,7 @@
 **	 7-OCT-2015	RRL	Fixed bug wit nsec addition in the __starlet$add_time();
 **	 8-OCT-2015	RRL	Fixed an incorrect min/max computation in case of using expression as input: $MAX(++i, 13);
 **				$MIN/$MAX is recoded by using inline routines.
+**	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
 **	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
 **
 **
@@ -692,6 +693,26 @@ long nsec = time1->tv_nsec + time2->tv_nsec;
  */
 #define	$ATOMIC_INC(val)	__sync_fetch_and_add (&val, 1)
 #define	$ATOMIC_DEC(val)	__sync_fetch_and_sub (&val, 1)
+
+/*
+ * Processing command line options stuff
+ */
+#define OPTS$K_INT	0		/* Integer parameter type		*/
+#define OPTS$K_STR	1		/* Parameter is string			*/
+#define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
+
+
+typedef struct _opts	{
+		ASC	name;		/* Options name				*/
+		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
+		size_t	sz;		/* A size of target buffer		*/
+		int	type;		/* Value type, see OPTS$K_* constants	*/
+	} OPTS;
+
+#define	OPTS_NULL { {0, 0}, NULL, 0, 0}
+
+int	__starlet$getparams	(int, char *[], OPTS *);
+
 
 #pragma GCC diagnostic pop
 #pragma	pack (pop)
