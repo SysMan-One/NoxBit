@@ -101,7 +101,7 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 
 
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
-#define	IOBUFCNT	512		/* A total number of buffers			*/
+#define	IOBUFCNT	16192		/* A total number of buffers			*/
 #define NBUFCNT		128		/* A total number of network output buffers	*/
 #define	IOTMO		1		/* I/O timeout in seconds			*/
 #define VTTMO		15		/* Timeout for Video Terminal			*/
@@ -297,7 +297,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			/*
 			 * Number of busy bufs is / 50% / 75% / 90% - send signal
 			 */
-			if ( (count == IOBUFCNT/2) /*|| (count == (IOBUFCNT-IOBUFCNT/4)) || (count == (IOBUFCNT-IOBUFCNT/10))*/ )
+			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) /*|| (count == (IOBUFCNT-IOBUFCNT/4)) || (count == (IOBUFCNT-IOBUFCNT/10))*/ )
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
 				{
@@ -542,7 +542,7 @@ struct _stm_buf	*sbuf;
 	if ( send(client_sock, ans, sizeof(ans), 0) !=  sizeof(ans) )
 	{
 		close(client_sock);
-		return $LOG(STS$K_ERROR, "%d (cid %s) : Error while sending answer header to client : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
+		exit_flag = $LOG(STS$K_ERROR, "%d (cid %s) : Error while sending answer header to client : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 	}
 
 	/*
@@ -664,8 +664,8 @@ unsigned one = 1;
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) )
 			 $LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
 
-	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) )
-		$LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
+//	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) )
+//		$LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
 
 	$TRACE(__TFAC__ "TCP Socket was created");
 

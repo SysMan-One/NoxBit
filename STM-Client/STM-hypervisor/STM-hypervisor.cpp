@@ -272,9 +272,11 @@ int on = 1;
 		$LOG(STS$K_WARN, "Set Socket option 'REUSE_ADDR' failure : %s", strerror(errno));
 	else $TRACE(__TFAC__ "Option 'REUSE_ARRD'' was set");
 
+#ifdef SO_REUSEPORT
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "Set Socket option 'REUSE_PORT' failure : %s", strerror(errno));
 	else $TRACE(__TFAC__ "Option 'REUSE_PORT'' was set");
+#endif
 
 	/*
 	 * Filling local address structure

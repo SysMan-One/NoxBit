@@ -151,7 +151,7 @@ void	__starlet$dumphex	(
 {
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
 	out[128];
-unsigned char *srcp = src, low, high;
+unsigned char *srcp = (unsigned char*)src, low, high;
 unsigned olen, i, j;
 struct tm *tm_ptr;
 struct timespec now;

@@ -51,6 +51,7 @@
  */
 #include "libtorrent/session.hpp"
 #include "libtorrent/error_code.hpp"
+#include "libtorrent/peer_info.hpp"
 
 
 /*
@@ -488,7 +489,6 @@ unsigned a_olen, c_olen;
 			continue;
 
 		pthread_mutex_lock(&sleep_mutex);
-		printf("\n");
 $TRACE(__TFAC__ "\nNo | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 		i = 1;
 		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it)
@@ -530,8 +530,6 @@ $TRACE(__TFAC__ "\nNo | Name | Size | Added time | Completed time | Status | Dow
 				$TRACE(__TFAC__ "Removed torrent '%s'\n", st.name.c_str());
 			}
 		}
-
-		printf("\n");
 		pthread_mutex_unlock(&sleep_mutex);
 	}
 
@@ -711,7 +709,22 @@ int	netchan = RPC_ANYSOCK;
 			th = s.add_torrent(tp, ec);
 			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
-			else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
+			//else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
+
+			/*
+			std::vector<peer_info> peers;
+			th.get_peer_info(peers);
+			printf("DOWNLOADER SIZE OF PEERS %d  ", peers.size());
+			for (std::vector<peer_info>::iterator it = peers.begin(); it != peers.end(); ++it)
+			{
+
+				tcp::endpoint adr = it->ip;
+				printf("ADDRESS %s ", adr.address().to_string().c_str());
+
+
+			}
+			printf("\n");
+			*/
 		}
 
 		/*
@@ -720,7 +733,7 @@ int	netchan = RPC_ANYSOCK;
 		if ( status == STS$K_FATAL )
 			break;
 
-		sleep(runparams.time_update);
+		::sleep(runparams.time_update);
 	}
 
 	$LOG(status, "Downloader  was stopped");
