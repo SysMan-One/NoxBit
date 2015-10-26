@@ -13,7 +13,6 @@ EXES="./MIPSel-bin"
 CC="/usr/bin/./mipsel-linux-gnu-gcc"
 CPP="/usr/bin/./mipsel-linux-gnu-g++"
 
-#LINK="-lpthread -lrt /home/arl/Downloads/boost_1_59_0/stage/lib/-lboost-system /home/arl/Downloads/libtorrent-rasterbar-1.0.6/src/.libs/libtorrent-rasterbar.a -static"
 LINK="-pthread -lrt /home/arl/Downloads/boost_1_59_0/stage/lib/libboost_system.a /home/arl/Downloads/libtorrent-rasterbar-1.0.6/src/.libs/libtorrent-rasterbar.a -static"
 
 makeexe	()
