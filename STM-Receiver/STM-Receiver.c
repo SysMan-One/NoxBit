@@ -62,6 +62,7 @@
 *	13-OCT-2015	RRL	 - disabled .
 *	14-OCT-2015	RRL	Changed receiver() to implement a reconnection to stream source in case of communication error.
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
+*	26-OCT-2015	RRL	Implemented autoreconnection after lossing incoming stream.
 *
 *
 *--
@@ -94,7 +95,7 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#define		__FAC__	"%STMRCV"
+#define		__FAC__	"STMRCV"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"bencode.h"
 
@@ -649,7 +650,7 @@ char	sfspec[256];
 					/* and byte counter of the current piece	*/
 
 					/* Save a start time of mediastream capturing	*/
-		clock_gettime(CLOCK_MONOTONIC_COARSE, &stime);
+		clock_gettime(CLOCK_MONOTONIC, &stime);
 
 		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
 		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
@@ -852,10 +853,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 			}
 
 		if ( idleloops )
-			exit_flag = $LOG(STS$K_ERROR, "Did not get any data after %u reading loops", idleloops);
+			$LOG(STS$K_ERROR, "Did not get any data after %u reading loops", idleloops);
 
 		if ( close(pfd.fd) )
-			exit_flag = $LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
+			$LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);
 
 		} /* while ( !exit_flag ) */
 
@@ -928,7 +929,6 @@ pthread_t rtid, ptid;
 	 */
 	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
-
 
 	while ( !exit_flag )
 		{

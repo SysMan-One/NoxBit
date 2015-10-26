@@ -47,7 +47,7 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#define		__FAC__	"%STMREG"
+#define		__FAC__	"STMREG"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 
 #include	"STM_Reqs.h"	/* ONC RPC/XDR definition of the requests/answer pairs
@@ -129,7 +129,7 @@ struct dirent *dent;
 char tfspec[NAME_MAX], tfspec2[NAME_MAX];
 struct stat sb, sb2 = {.st_mtime = 0};
 
-	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
+//	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
 
 	/*
 	 *  Prepare for reading spool's directory
@@ -186,7 +186,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 	if ( !sb2.st_mtime )
 		return	ans->status = STS$K_WARN;
 
-	$TRACE("%s, sb2.st_mtime = %d", tfspec2, sb2.st_mtime);
+//	$TRACE("%s, sb2.st_mtime = %d", tfspec2, sb2.st_mtime);
 
 
 	/*
@@ -207,7 +207,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 
 	ans->ti.TI_len = sb2.st_size;
 
-	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(16, ans->ti.TI_len), ans->ti.TI_val, ans->status);
+//	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(16, ans->ti.TI_len), ans->ti.TI_val, ans->status);
 
 	return	ans->status;
 }

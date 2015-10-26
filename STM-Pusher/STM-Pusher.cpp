@@ -71,7 +71,7 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#define		__FAC__	"%STMPUSH"
+#define		__FAC__	"STMPUSH"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 
 /*
@@ -186,7 +186,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		tp.flags |= add_torrent_params::flag_seed_mode;
 		tp.flags |= add_torrent_params::flag_super_seeding;
 		tp.flags |= add_torrent_params::flag_upload_mode;
-		tp.flags |= add_torrent_params::flag_duplicate_is_error;
+//		tp.flags |= add_torrent_params::flag_duplicate_is_error;
 		tp.flags |= add_torrent_params::flag_super_seeding;
 
 		/*
@@ -297,29 +297,17 @@ struct pollfd pfd = {0, POLLIN, 0};
 	return	NULL;
 }
 
-std::string print_endpoint(libtorrent::tcp::endpoint const& ep)
-{
-error_code ec;
-char buf[200];
-address const& addr = ep.address();
-
-	snprintf(buf, sizeof(buf), "%s:%d", addr.to_string(ec).c_str(), ep.port());
-}
-
 int	show_peers(torrent_handle &h)
 {
 std::vector<libtorrent::peer_info> peers;
-char buf[200];
 error_code ec;
-address  addr;
 
 	h.get_peer_info(peers);
 
 	for (std::vector<peer_info>::const_iterator i = peers.begin(); i != peers.end(); ++i)
 		{
-		addr = i->ip.address();
-
-		$TRACE("PEER: %s:%u", addr.to_string(ec).c_str (), i->ip.port());
+		$TRACE("PEER: %s:%u", i->ip.address().to_string(ec).c_str (), i->ip.port());
+//		$TRACE("PEER: %s:%u", addr.to_string(ec).c_str (), i->ip.port());
 		}
 
 

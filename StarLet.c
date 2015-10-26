@@ -143,7 +143,7 @@ OPTS	*optp;
  *--
  */
 void	__starlet$dumphex	(
-		const void *	__fi,
+		char *	__fi,
 		unsigned	__li,
 		void *	src,
 		unsigned short	srclen
@@ -151,7 +151,7 @@ void	__starlet$dumphex	(
 {
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
 	out[128];
-unsigned char *srcp = src, low, high;
+unsigned char *srcp = (unsigned char *) src, low, high;
 unsigned olen, i, j;
 struct tm *tm_ptr;
 struct timespec now;
@@ -283,7 +283,7 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %s%3s", out[1024];
+char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %%%s%3s", out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 struct timespec now;
@@ -327,7 +327,7 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] %s%3s"}, out[1024];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] %%%s%3s"}, out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 struct timespec now;

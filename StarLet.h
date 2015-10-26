@@ -668,7 +668,7 @@ typedef	struct _asc
 #define	$ASC(a)		(((ASC *) a)->len),(((ASC *) a)->sts)
 
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
-void	__starlet$dumphex	(const void *__fi, unsigned __li, void *src, unsigned short srclen);
+void	__starlet$dumphex	(char *__fi, unsigned __li, void  * src, unsigned short srclen);
 
 /*
 ** @RRL: Perform an addittion of two times with overflow control and handling.
