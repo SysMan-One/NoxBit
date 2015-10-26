@@ -271,7 +271,7 @@ struct timespec now;
 /*
  *
  */
-const char severity[STS$K_UNDEF + 1][16] = { "-W-", "-S-", "-E-", "-I-", "-F-", "-?-"};
+const char severity[STS$K_UNDEF + 1][16] = { "-W:", "-S:", "-E:", "-I:", "-F:", "-?:"};
 
 unsigned	starlet$log
 			(
