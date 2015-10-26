@@ -38,13 +38,19 @@
  *
  *--
  */
-#include	<sys/types.h>
-#include	<sys/stat.h>
-#include	<unistd.h>
-#include	<string.h>
-#include	<poll.h>
-#include	<pthread.h>
-#include	<list>
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <string.h>
+#include <poll.h>
+#include <pthread.h>
+#include <list>
 
 /*
  * libTorrent
@@ -364,9 +370,7 @@ int	status;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta;
 pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-	$LOG(STS$K_SUCCESS, "Purger for \"%s\" was started", $ASCPTR(&runparams.dir));
-
-	//return NULL;
+	$LOG(STS$K_SUCCESS, "Purger for '%s' was started", $ASCPTR(&runparams.dir));
 
 	while ( !exit_flag )
 	{
@@ -403,7 +407,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 			closedir (dir);
 		}
-		else $LOG(STS$K_ERROR, "opendir (\"%s\") : %s", $ASCPTR(&runparams.dir), strerror(errno));
+		else $LOG(STS$K_ERROR, "opendir ('%s') : %s", $ASCPTR(&runparams.dir), strerror(errno));
 
 		/*
 		 * Waiting timeout or signal for stopping
@@ -415,7 +419,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 		__starlet$add_time (&stime, &delta, &etime);
 
-		//$TRACE(__TFAC__ "Purger for \"%s\" start sleeping", $ASCPTR(&runparams.dir));
+		$TRACE(__TFAC__ "Purger for '%s' start sleeping", $ASCPTR(&runparams.dir));
 
 		pthread_mutex_lock(&sleep_mutex);
 			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
@@ -424,10 +428,10 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 
-		//$TRACE(__TFAC__ "Purger for \"%s\" waked up", $ASCPTR(&runparams.dir));
+		$TRACE(__TFAC__ "Purger for '%s' waked up", $ASCPTR(&runparams.dir));
 	}
 
-	$LOG(STS$K_SUCCESS, "Purger for \"%s\" was stopped", $ASCPTR(&runparams.dir));
+	$LOG(STS$K_SUCCESS, "Purger for '%s' was stopped", $ASCPTR(&runparams.dir));
 
 	return	NULL;
 }
@@ -527,7 +531,7 @@ $TRACE(__TFAC__ "\nNo | Name | Size | Added time | Completed time | Status | Dow
 			{
 				( st.completed_time > 0) ? s.remove_torrent(*it) : s.remove_torrent(*it, session::delete_files);
 
-				$TRACE(__TFAC__ "Removed torrent '%s'\n", st.name.c_str());
+				$TRACE(__TFAC__ "Removed torrent '%s'", st.name.c_str());
 			}
 		}
 		pthread_mutex_unlock(&sleep_mutex);
@@ -688,11 +692,11 @@ int	netchan = RPC_ANYSOCK;
 			 */
 			if ( ans.status == STS$K_WARN )
 			{
-				$TRACE(__TFAC__ "RPC : No actual torrent '%s'  on server", *it);
+				$TRACE(__TFAC__ "RPC : No actual torrent '%s' on server", *it);
 				continue;
 			}
 
-			//$TRACE(__TFAC__ "Torrent '%s' updated, received %d bytes..., status %d", *it, ans.ti.TI_len, ans.status);
+			$TRACE(__TFAC__ "Torrent '%s' updated, received %d bytes..., status %d", *it, ans.ti.TI_len, ans.status);
 
 			/*
 			 * Construct torrent params and add it to session
@@ -709,9 +713,7 @@ int	netchan = RPC_ANYSOCK;
 			th = s.add_torrent(tp, ec);
 			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
-			//else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
-
-			/*
+			/*else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
 			std::vector<peer_info> peers;
 			th.get_peer_info(peers);
 			printf("DOWNLOADER SIZE OF PEERS %d  ", peers.size());
@@ -753,13 +755,29 @@ pthread_t	purge_tid,	/* Remove old *.dat files		*/
 		dwnldr_tid,	/* Downloader thread			*/
 		stats_tid;	/* Output statistic thread		*/
 pthread_condattr_t condattr;	/* Attributes for purger condition	*/
-int status;
-
-
-//
 struct sockaddr_in remhost = {0};
-int	netchan = RPC_ANYSOCK;
+int status, netchan = RPC_ANYSOCK;
 
+	/*
+	* Is there a minimum arguments?
+	*/
+	if ( argc < 2 )
+	{
+		usage();
+		printf("Used default parameters\n\n");
+	}
+	else
+	{
+		/*
+		 * Process command line arguments
+		 */
+		memset(&runparams, '\0', sizeof(runparams));
+		getparams(argc, argv);
+	}
+
+	/*
+	 * Create RPC context
+	 */
 	status = inet_aton($ASCPTR(&runparams.host), &remhost.sin_addr);
 	remhost.sin_family = AF_INET;
 	remhost.sin_port = 0;
@@ -773,23 +791,6 @@ int	netchan = RPC_ANYSOCK;
 		}
 
 	$TRACE(__TFAC__ "RPC client context was initialized, clnt = %08x, %s", clnt, clnt_spcreateerror($ASCPTR(&runparams.host)));
-//
-
-#if	0
-	/*
-	 * Create ONC RPC context
-	 */
-	if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG + 1, STMREG_VERS_1, "UDP")) == NULL )
-	{
-		$LOG(STS$K_ERROR, "%s. Trying to use TCP, clnt = %08x", clnt_spcreateerror("UDP"), clnt);
-
-		if ( (clnt = clnt_create($ASCPTR(&runparams.host), STMREG_PROG, STMREG_VERS_1, "TCP")) == NULL )
-			return $LOG(STS$K_FATAL, "%s, clnt = %08x", clnt_spcreateerror("TCP"), clnt);
-	}
-#endif
-
-
-
 
 	/*
 	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor
@@ -817,24 +818,7 @@ int	netchan = RPC_ANYSOCK;
 	if ( status = pthread_cond_init(&start_purge_sign, &condattr) )
 		return $LOG(STS$K_FATAL, "pthread_cond_init() -> %d", status);
 
-	$TRACE(__TFAC__ "Condition attributes were set");
-
-	/*
-	 * Is there a minimum arguments?
-	 */
-	if ( argc < 2 )
-	{
-		usage();
-		printf("Used default parameters\n\n");
-	}
-	else
-	{
-		/*
-		 * Process command line arguments
-		 */
-		memset(&runparams, '\0', sizeof(runparams));
-		getparams(argc, argv);
-	}
+	$TRACE(__TFAC__ "Condition attributes were set");	
 
 	/*
 	 * Create torrent folder
