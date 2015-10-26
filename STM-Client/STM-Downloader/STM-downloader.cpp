@@ -101,22 +101,17 @@ runparams =
 #define OPTS$K_STR	1		/* Parameter is string			*/
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - OFF	*/
 
-struct opts
+OPTS optstbl [] =
 {
-		char	name[16];	/* Options name							*/
-		void	*ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer					*/
-		int	type;		/* Value type, see OPTS$K_* constants				*/
-} optstbl [] =
-{
-		{"host",	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
-		{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-		{"pipe_name",	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
-		{"keep",	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
-		{"port_min",	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
-		{"port_max",	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
-		{"time_update",	&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		{$ASCINI("host"),	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
+		{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
+		{$ASCINI("keep"),	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+		{$ASCINI("port_min"),	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
+		{$ASCINI("port_max"),	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
+		{$ASCINI("time_update"),&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		OPTS_NULL
 };
 
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
@@ -124,14 +119,15 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
-	"  options:	-host\n"
-	"		-dir\n"
-	"		-pipe_name\n"
-	"		-keep\n"
-	"		-trace\n"
-	"		-port_min\n"
-	"		-port_max\n"
-	"		-time_update\n"
+	"  options:	-host		- address of host for update torrents\n"
+	"		-dir		- where were store temp files\n"
+//	"		-pipe_name	- for internal use\n"
+	"		-keep		- time to keep files before delete\n"
+	"		-trace		- additional tracing\n"
+	"		-port_min	- bottom border of range ports for torrent engine\n"
+	"		-port_max	- top border of range pors for torrent engine\n"
+	"		-time_update	- interval in seconds for update torrents\n\n"
+	"example:	-keep=60 -port=6689 -host=192.168.1.1\n"
 };
 
 const char tor_states[][24] =
@@ -167,9 +163,10 @@ struct timeval rpcretrytmo = {3, 0};	/* An interval to retry to send RPC message
 /*
  * Output usage syntaxis
  */
-void usage ()
+int usage ()
 {
 	puts(_usage);
+	return STS$K_WARN;
 }
 
 
@@ -182,92 +179,6 @@ void signal_handler(int sig, siginfo_t *siginfo, void *context)
 	pthread_cond_broadcast(&start_purge_sign);
 }
 
-
-/*
- *
- *  DESCRIPTION:
- *	Processing command line arguments to extract parameters according of options table;
- *	performs basic syntax checking, copy options values to local storage for using at run-time.
- *
- *  INPUT:
- *	argc[in] - an argument count
- *	argv[in] - an array of command line options
- *
- *  OUTPUT:
- * 	Fills the 'runparams' vector by option
- *
- *  RETURN VALUE:
- *	Always STS$K_SUCCESS (see StarLet.h)
- *
- */
-int getparams (int argc, char *argv[])
-{
-int	i, j, argslen, status;
-char	*argp, *valp;
-
-	/*
-	 * We expect to see options in form: -<options_name>=<options_value>
-	 */
-	for (i = 1; i < argc; i++)
-	{
-		$TRACE(__TFAC__ "Processing argument #%u/%u = '%s'", i, argc, argv[i]);
-
-		if ( *(argp = argv[i]) != '-')
-		{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
-			continue;
-		}
-
-		if ( valp = strchr(++argp, '=') )
-		{
-			argslen = valp - argp;
-			valp++;
-		}
-		else
-		{
-			argslen = strlen(argp);
-			valp = NULL;
-		}
-
-		/*
-		 * Get value of option
-		 */
-		for (j = 0; j < optslen; j++)
-		{
-			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
-				break;
-		}
-
-		if ( !(j < optslen) )
-		{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: %s", argv[i]);
-			continue;
-		}
-
-		switch ( optstbl[j].type )
-		{
-			case OPTS$K_INT:
-				*((int *)optstbl[j].ptr) = atoi(valp);
-				$TRACE(__TFAC__ "%s=%d", optstbl[j].name, * ((int *) optstbl[j].ptr));
-				break;
-
-			case OPTS$K_STR:
-				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
-				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE(__TFAC__ "%s='%s'", optstbl[j].name, $ASCPTR(optstbl[j].ptr));
-				break;
-
-			case OPTS$K_OPT:
-				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE(__TFAC__ "%s=%s", optstbl[j].name, "ON");
-				break;
-
-			default:
-				$LOG(STS$K_ERROR, "Skip unrecognized option's internal type : %x", optstbl[j].type);
-		}
-	}
-	return	STS$K_SUCCESS;
-}
 
 /*
  *
@@ -482,12 +393,16 @@ unsigned a_olen, c_olen;
 
 		__starlet$add_time (&stime, &delta, &etime);
 
+		$TRACE(__TFAC__ "Monitor start sleeping");
+
 		pthread_mutex_lock(&sleep_mutex);
 			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
 		pthread_mutex_unlock(&sleep_mutex);
 
 		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+
+		$TRACE(__TFAC__ "Monitor waked up");
 
 		if ( ths.empty() )
 			continue;
@@ -762,18 +677,14 @@ int status, netchan = RPC_ANYSOCK;
 	* Is there a minimum arguments?
 	*/
 	if ( argc < 2 )
-	{
-		usage();
-		printf("Used default parameters\n\n");
-	}
-	else
-	{
-		/*
-		 * Process command line arguments
-		 */
-		memset(&runparams, '\0', sizeof(runparams));
-		getparams(argc, argv);
-	}
+		return usage();
+
+	/*
+	 * Process command line arguments
+	 */
+	memset(&runparams, 0, sizeof(runparams));
+	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
+		return status;
 
 	/*
 	 * Create RPC context

@@ -49,6 +49,7 @@
  */
 struct	_runparams			/* Configuration vector */
 {
+	int		port;		/* Port for accept local connections			*/
 	ASC		host,		/* A host address for RPC communication			*/
 			dir,		/* A directory root to keep accumulated files		*/
 			cid,		/* A channel id string, used internaly			*/
@@ -58,15 +59,15 @@ struct	_runparams			/* Configuration vector */
 			port_min,	/* Bottom border of rang listen ports for libTorrent	*/
 			port_max,	/* Top border of rang listen ports for libTorrent	*/
 			time_update;	/* Interval for update torrent files on RPC		*/
-
 }
 runparams =
 {
+		6689,
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/dwnldr-pipe")},
-		96,
+		60,
 		1,
 		6881,
 		6889,
@@ -77,23 +78,19 @@ runparams =
 #define OPTS$K_STR	1		/* Parameter is string			*/
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - OFF	*/
 
-struct opts
+OPTS optstbl [] =
 {
-		char	name[16];	/* Options name							*/
-		void	*ptr;		/* A pointer to buffer which will accept an option's value	*/
-		size_t	sz;		/* A size of target buffer					*/
-		int	type;		/* Value type, see OPTS$K_* constants				*/
-} optstbl [] =
-{
-		{"host",	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
-		{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-		{"cid",		&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
-		{"pipe_name",	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
-		{"keep",	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
-		{"port_min",	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
-		{"port_max",	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
-		{"time_update",	&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		{$ASCINI("port"),	&runparams.port,	sizeof(runparams.port),		OPTS$K_INT},
+		{$ASCINI("host"),	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
+		{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
+		{$ASCINI("cid"),	&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
+		{$ASCINI("keep"),	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+		{$ASCINI("port_min"),	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
+		{$ASCINI("port_max"),	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
+		{$ASCINI("time_update"),&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		OPTS_NULL
 };
 
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
@@ -101,15 +98,18 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 const char _usage [] =
 {
 	"STM-Client	<options list>\n"
-	"  options:	-port - local port for accept connections\n"
-//	"		-dir\n"
-//	"		-cid\n"
-//	"		-pipe_name\n"
-//	"		-keep\n"
-//	"		-trace\n"
-//	"		-port_min\n"
-//	"		-port_max\n"
-//	"		-time_update\n"
+	"  options:	-port		- local port for accept connections\n"
+	"		-host		- address of host for update torrents\n"
+	"		-dir		- where were store temp files\n"
+//	"		-cid		- for internal use\n"
+//	"		-pipe_name	- for internal use\n"
+	"		-keep		- time to keep files before delete\n"
+	"		-trace		- additional tracing\n"
+	"		-port_min	- bottom border of range ports for torrent engine\n"
+	"		-port_max	- top border of range pors for torrent engine\n"
+	"		-time_update	- interval in seconds for update torrents\n\n"
+	"example:	-port=6689\n"
+	"		-keep=60 -port=6689 -host=192.168.1.1\n"
 };
 
 /*
@@ -139,9 +139,10 @@ std::list<PROC_INFO*> agents;					/* Contains list of child Agent processes and 
 /*
  * Output usage sintaxis
  */
-void usage ()
+int usage ()
 {
 	puts(_usage);
+	return STS$K_WARN;
 }
 
 
@@ -326,6 +327,7 @@ int on = 1;
 int start_downloader_process()
 {
 int status;
+
 	/*
 	 * Start STM-Downloader process if not exist and send content_id to it
 	 */
@@ -364,17 +366,17 @@ int status;
 			 * Form params for STM-Downloader
 			 */
 			sprintf(&args[0][0], "%s", "STM-Downloader");
-			sprintf(&args[1][0], "-host=%s", $ASCPTR(&runparams.host));
-			sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
-			sprintf(&args[3][0], "-pipe_name=%s", $ASCPTR(&runparams.pipe_name));
+			sprintf(&args[1][0], "-host=%.*s", $ASC(&runparams.host));
+			sprintf(&args[2][0], "-dir=%.*s", $ASC(&runparams.dir));
+			sprintf(&args[3][0], "-pipe_name=%.*s", $ASC(&runparams.pipe_name));
 			sprintf(&args[4][0], "-keep=%d", runparams.keep);
 			sprintf(&args[5][0], "-trace=%d", runparams.trace);
 			sprintf(&args[6][0], "-port_min=%d", runparams.port_min);
 			sprintf(&args[7][0], "-port_max=%d", runparams.port_max);
 			sprintf(&args[8][0], "-time_update=%d", runparams.time_update);
 
-			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
-			//if ( execlp("./STM-Downloader",
+			//if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+			if ( execlp("./STM-Downloader",
 				   &args[0][0], &args[1][0], &args[2][0], &args[3][0], &args[4][0],
 				   &args[5][0], &args[6][0], &args[7][0], &args[8][0], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
@@ -417,7 +419,7 @@ void* downloader_monitor (void *arg)
 {
 int status = STS$K_SUCCESS, i = 0;
 pthread_condattr_t condattr;	/* Attributes for monitor condition */
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 
 	$LOG(STS$K_SUCCESS, "Downloader monitor was started");
 
@@ -430,7 +432,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_setclock() -> %d", status);
 	else if ( status = pthread_cond_init(&rest_dloader_sign, &condattr) )
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_init() -> %d", status);
-	else $TRACE(__TFAC__ "Condition attributes were set");
+	else $TRACE(__TFAC__ "Monitor condition attributes were set");
 
 	while ( !exit_flag && i <= RSTCOUNT )
 	{
@@ -479,11 +481,10 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 				i++;
 			}
 		}
-
 		pthread_mutex_unlock(&rest_mutex);
 	}
 
-	if ( i == RSTCOUNT)
+	if ( i == RSTCOUNT )
 		$LOG(status = STS$K_ERROR, "Cannot start Downloader %d times", RSTCOUNT);
 
 	$LOG(status, "Downloader monitor was stopped");
@@ -551,12 +552,12 @@ PROC_INFO *agent = (PROC_INFO*)malloc(sizeof(PROC_INFO));
 			 */
 			//sprintf(&args[0][0], "%s", "STM-Agent");
 			sprintf(&args[0][0], "%d", client_sock);
-			sprintf(&args[1][0], "-cid=%s", $ASCPTR(&runparams.cid));
-			sprintf(&args[2][0], "-dir=%s", $ASCPTR(&runparams.dir));
+			sprintf(&args[1][0], "-cid=%.*s", $ASC(&runparams.cid));
+			sprintf(&args[2][0], "-dir=%.*s", $ASC(&runparams.dir));
 			sprintf(&args[3][0], "-trace=%d", runparams.trace);
 
-			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-			//if ( execlp("./STM-Agent", &args[0][0], &args[1][0],
+			//if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+			if ( execlp("./STM-Agent", &args[0][0], &args[1][0],
 				    &args[2][0], &args[3][0],/* &args[4][0],*/ NULL) == -1 )
 			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 
@@ -600,10 +601,24 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	 * Parse arguments
 	 */
 	if ( argc < 2 )
-	{
-		usage();
-		return STS$K_WARN;
-	}
+		return usage();
+
+	/*
+	 * Process command line arguments
+	 */
+	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
+		return status;
+
+	/*
+	 * Check for presence mandatory parameters, validate & compute run params
+	 */
+/*	if ( ! (1 & (status = chkparams())) )
+		return	status;
+*/
+	/*
+	 * Print out run params to the sys$output
+	 */
+//	outparams ();
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
@@ -627,9 +642,8 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	/*
 	 * Create, open and start listening TCP socket
 	 */
-	port = atoi(argv[1]);
-	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
-		return STS$K_FATAL;
+	if ( create_and_listen(&sock, runparams.port) != STS$K_SUCCESS )
+		return $LOG(STS$K_FATAL, "Failed to accepting connections");
 
 	/*
 	 * Start downloader process and its monitor
@@ -646,7 +660,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	for ( ; ; )
 	{
 		/*
-		 * Accept incomming connection
+		 * Accept incoming connections
 		 */
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
@@ -676,7 +690,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		}
 
 		/*
-		 * Any error while reading header - its not fatal, skip request
+		 * Any error while reading header - it is not fatal, skip request
 		 */
 		if ( status == STS$K_ERROR )
 		{
@@ -711,7 +725,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		}
 
 		/*
-		 * Try to find param
+		 * Try to find params section
 		 */
 		if ( tmp = strchr(buf, '?') )
 		{
@@ -743,7 +757,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		/*
 		 * Else add new content_id to Downloader before starting Agent
 		 *	Here we block the mutex for make sure that Downloader not restarting
-		 *	while we try to send content_id to it via Named Pipe
+		 *	while we are trying to send content_id to it via Named Pipe
 		 */
 		if ( !status )
 		{

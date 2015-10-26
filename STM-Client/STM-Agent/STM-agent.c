@@ -36,8 +36,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"AGNT"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "AGNT-pid "		/* Special prefix for $TRACE				*/
+#define		__FAC__	"AGENT"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "AGENT-pid "		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -54,7 +54,7 @@ struct	_runparams			/* Configuration vector */
 runparams =
 {
 		{$ASCINI("StarLet")},
-		{$ASCINI("../torrent")},
+		{$ASCINI("/tmp/torrent")},
 		1
 };
 
@@ -62,17 +62,12 @@ runparams =
 #define OPTS$K_STR	1		/* Parameter is string			*/
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - OFF	*/
 
-struct opts
+OPTS optstbl [] =
 {
-	char	name[16];	/* Options name							*/
-	void	*ptr;		/* A pointer to buffer which will accept an option's value	*/
-	size_t	sz;		/* A size of target buffer					*/
-	int	type;		/* Value type, see OPTS$K_* constants				*/
-} optstbl [] =
-{
-	{"cid",		&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
-	{"dir",		&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-	{"trace",	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+	{$ASCINI("cid"),	&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
+	{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
+	{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+	OPTS_NULL
 };
 
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
@@ -80,9 +75,12 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
-	"  options:	-cid\n"
-	"		-dir\n"
-	"		-trace\n"
+	"  options:	-dir		- where were store temp files\n"
+//	"		-cid		- for internal use\n"
+	"		-trace		- additional tracing\n"
+	"example:	-dir=/tmp -trace=1\n"
+
+
 };
 
 /*
@@ -122,91 +120,13 @@ QUEUE	free_bufs = QUEUE_INITIALIZER,
 pthread_cond_t	start_reading_sign,
 		start_sending_sign;
 
-
 /*
- *
- *  DESCRIPTION:
- *	Processing command line arguments to extract parameters according of options table;
- *	performs basic syntax checking, copy options values to local storage for using at run-time.
- *
- *  INPUT:
- *	argc[in] - an argument count
- *	argv[in] - an array of command line options
- *
- *  OUTPUT:
- * 	Fills the 'runparams' vector by option
- *
- *  RETURN VALUE:
- *	Always STS$K_SUCCESS (see StarLet.h)
- *
+ * Output usage sintaxis
  */
-int getparams (int argc, char *argv[])
+int usage ()
 {
-int	i, j, argslen, status;
-char	*argp, *valp;
-
-	/*
-	 * We expect to see options in form: -<options_name>=<options_value>
-	 */
-	for (i = 1; i < argc; i++)
-	{
-		$TRACE(__TFAC__ "%d : Processing argument #%u/%u = '%s'", pid, i, argc, argv[i]);
-
-		if ( *(argp = argv[i]) != '-')
-		{
-			$LOG(STS$K_ERROR, "pid %d : Option must be started with a '-', skip : '%s'", pid, argv[i]);
-			continue;
-		}
-
-		if ( valp = strchr(++argp, '=') )
-		{
-			argslen = valp - argp;
-			valp++;
-		}
-		else
-		{
-			argslen = strlen(argp);
-			valp = NULL;
-		}
-
-		/*
-		 * Get value of option
-		 */
-		for (j = 0; j < optslen; j++)
-		{
-			if ( !(status = strncasecmp (argp, optstbl[j].name, argslen)) )
-				break;
-		}
-
-		if ( !(j < optslen) )
-		{
-			$LOG(STS$K_ERROR, "pid %d : Skip unrecognized option: %s", pid, argv[i]);
-			continue;
-		}
-
-		switch ( optstbl[j].type )
-		{
-			case OPTS$K_INT:
-				*((int *)optstbl[j].ptr) = atoi(valp);
-				$TRACE(__TFAC__ "%d : %s=%d", pid, optstbl[j].name, * ((int *) optstbl[j].ptr));
-				break;
-
-			case OPTS$K_STR:
-				((ASC *)optstbl[j].ptr)->len  = (unsigned char) strlen(valp);
-				strncpy( ((ASC *)optstbl[j].ptr)->sts, valp, ((ASC *)optstbl[j].ptr)->len);
-				$TRACE(__TFAC__ "%d : %s='%s'", pid, optstbl[j].name, $ASCPTR(optstbl[j].ptr));
-				break;
-
-			case OPTS$K_OPT:
-				* ((int *)optstbl[j].ptr) = 1;
-				$TRACE(__TFAC__ "%d : %s=%s", pid, optstbl[j].name, "ON");
-				break;
-
-			default:
-				$LOG(STS$K_ERROR, "pid %d : Skip unrecognized option's internal type : %x", pid, optstbl[j].type);
-		}
-	}
-	return	STS$K_SUCCESS;
+	puts(_usage);
+	return STS$K_WARN;
 }
 
 
@@ -228,7 +148,7 @@ char	*argp, *valp;
  */
 int read_stream4dat(FILE *file)
 {
-int	status, count, trace_flag;
+int	status, count;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 struct _stm_buf	*sbuf;
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -238,7 +158,6 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 		/*
 		* Wait and get any free buffer
 		*/
-		//trace_flag = 1;
 		while ( $REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL )
 		{			
 			//$TRACE(__TFAC__ "%d (cid %s) : No free buffer to read, waiting", pid, $ASCPTR(&runparams.cid));
@@ -260,15 +179,14 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 				status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
-			//else if ( status != ETIMEDOUT )
-			//	$TRACE(__TFAC__ "%d (cid %s) : Wake-up on 'start reading' signal", pid, $ASCPTR(&runparams.cid));
-			//trace_flag = 0;
+			else if ( status != ETIMEDOUT )
+				$TRACE(__TFAC__ "%d (cid %s) : Wake-up on 'start reading' signal", pid, $ASCPTR(&runparams.cid));
 		}
 		//$TRACE(__TFAC__ "%d (cid %s) : Free buffer gotten, free bufs count %d", pid, $ASCPTR(&runparams.cid), count);
 
 		/*
-		* Try to read a next portion into the buffer
-		*/
+		 * Try to read a next portion into the buffer
+		 */
 		if ( (sbuf->len = fread(&sbuf->buf[0], 1, IOBUFSZ, file)) < 0 )
 		{
 			$INSQHEAD(&free_bufs, sbuf, &count);
@@ -308,7 +226,6 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 							pid, $ASCPTR(&runparams.cid), count);
 			}
 			//else $TRACE(__TFAC__ "%d (cid %s) : Busy bufs count %d", pid, $ASCPTR(&runparams.cid), count);
-
 		}
 	}	
 	return status;
@@ -347,14 +264,6 @@ struct	pollfd pfd = {0, POLLIN, 0};
 
 	$LOG(STS$K_SUCCESS, "%d (cid %s) : Scanning thread for dir '%s' was started", pid, $ASCPTR(&runparams.cid), $ASCPTR(&runparams.dir));
 
-
-	dir = opendir(dirname);
-	while ( dent = readdir(dir) )
-	{
-		$TRACE(__TFAC__ "%s/%s", dirname, dent->d_name);
-	}
-
-
 	/*
 	 * Init inotify and add watching
 	 */
@@ -379,11 +288,11 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	 */
 	if ( (dir = opendir(dirname)) == NULL )
 	{
-		$LOG(exit_flag = STS$K_ERROR, "%d (cid %s) : Opening directory \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), dirname, strerror(errno));
+		$LOG(exit_flag = STS$K_ERROR, "%d (cid %s) : Opening directory '%s' failure : %s", pid, $ASCPTR(&runparams.cid), dirname, strerror(errno));
 		return NULL;
 	}
 
-	$TRACE(__TFAC__ "%d (cid %s) : Dir \"%s\" is opened", pid, $ASCPTR(&runparams.cid), dirname);
+	$TRACE(__TFAC__ "%d (cid %s) : Dir '%s' is opened", pid, $ASCPTR(&runparams.cid), dirname);
 
 	/* //TODO GET the newest file in dir
 	 * Read files in directory and copy to stream buffer
@@ -402,17 +311,17 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		sprintf(filename, "%s/%s", dirname, dent->d_name);		
 		if ( (file = fopen(filename, "rb")) == NULL )
 		{
-			$LOG(STS$K_ERROR, "%d (cid %s) : Opening file \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
+			$LOG(STS$K_ERROR, "%d (cid %s) : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 			continue;
 		}
-		$TRACE(__TFAC__ "%d (cid %s) : File \"%s\" is opened", pid, $ASCPTR(&runparams.cid),  filename);
+		$TRACE(__TFAC__ "%d (cid %s) : File '%s' is opened", pid, $ASCPTR(&runparams.cid),  filename);
 
 		/*
 		 *  Reading file to stream buffer
 		 */
 		if ( read_stream4dat(file) == STS$K_ERROR )
 		{
-			$LOG(STS$K_ERROR, "%d (cid %s) : Error while reading from file \"%s\" : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
+			$LOG(STS$K_ERROR, "%d (cid %s) : Error while reading from file '%s' : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 			continue;
 		}
 
@@ -420,7 +329,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		 * Close file
 		 */
 		fclose(file);
-		$TRACE(__TFAC__ "%d (cid %s) : File \"%s\" is closed", pid, $ASCPTR(&runparams.cid), filename);
+		$TRACE(__TFAC__ "%d (cid %s) : File '%s' is closed", pid, $ASCPTR(&runparams.cid), filename);
 	}
 	closedir(dir);
 
@@ -462,17 +371,17 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			sprintf(filename, "%s/%s", dirname, event->name);
 			if ( !(file = fopen(filename, "rb")) )
 			{
-				$LOG(STS$K_ERROR, "%d (cid %s) : Opening file \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
+				$LOG(STS$K_ERROR, "%d (cid %s) : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 				continue;
 			}
-			$TRACE(__TFAC__ "%d (cid %s) : File \"%s\" is opened", pid, $ASCPTR(&runparams.cid), filename);
+			$TRACE(__TFAC__ "%d (cid %s) : File '%s' is opened", pid, $ASCPTR(&runparams.cid), filename);
 
 			/*
 			 *  Reading file to stream buffer
 			 */
 			if ( read_stream4dat(file) == STS$K_ERROR )
 			{
-				$LOG(STS$K_ERROR, "%d (cid %s) : Reading from file \"%s\" failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
+				$LOG(STS$K_ERROR, "%d (cid %s) : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 				continue;
 			}
 
@@ -480,14 +389,14 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			 * Close file
 			 */
 			fclose(file);
-			$TRACE(__TFAC__ "%d (cid %s) : File \"%s\" is closed", pid, $ASCPTR(&runparams.cid), filename);
+			$TRACE(__TFAC__ "%d (cid %s) : File '%s' is closed", pid, $ASCPTR(&runparams.cid), filename);
 		}
 	}
 
 	inotify_rm_watch(fd, wd);
 	close(fd);
-	$TRACE(__TFAC__ "%d (cid %s) : Dir \"%s\" is closed", pid, $ASCPTR(&runparams.cid), dirname);
-	$TRACE(__TFAC__ "%d (cid %s) : Scanning thread for \"%s\" was stopped", pid, $ASCPTR(&runparams.cid), dirname);
+	$TRACE(__TFAC__ "%d (cid %s) : Dir '%s' is closed", pid, $ASCPTR(&runparams.cid), dirname);
+	$TRACE(__TFAC__ "%d (cid %s) : Scanning thread for '%s' was stopped", pid, $ASCPTR(&runparams.cid), dirname);
 
 	return	NULL;
 }
@@ -513,12 +422,10 @@ struct	pollfd pfd = {0, POLLIN, 0};
  */
 void* send_stream(void *arg)
 {
-int status, count, i, client_sock = *(int*)arg, trace_flag;
+int status, count, i, client_sock = *(int*)arg;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 struct _stm_buf	*sbuf;
-//struct pollfd rfd = {client_sock, POLLIN, 0};
-//struct pollfd wfd = {client_sock, POLLIN, 0};
 
 	$LOG(STS$K_SUCCESS, "%d (cid %s) : Streaming thread %d was started", pid, $ASCPTR(&runparams.cid), client_sock);
 
@@ -551,27 +458,8 @@ struct _stm_buf	*sbuf;
 	while ( !exit_flag )
 	{
 		/*
-		 * Check socket ready for send or close it on timeout (for example terminal paused)
-		 */
-/*		if ( (status = poll(&rfd, 1, VTTMO * 1000)) > 0 )
-		{
-			/*
-			 * It means that terminal close connection or
-			 *
-			if ( !(rfd.revents & POLLIN) )
-			{
-				exit_flag = $LOG(STS$K_FATAL, "Terminal disconnected");
-				break;
-			}
-
-		}
-		else exit_flag = $LOG(STS$K_SUCCESS, "%d (cid %s) : Stream sending timeout", pid, $ASCPTR(&runparams.cid));
-		continue;
-*/
-		/*
 		 * Wait and get chunk/portion of data from stream buffer
 		 */
-		//trace_flag = 1;
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
 			//$TRACE(__TFAC__ "%d (cid %s) : No ready buffer to send, waiting", pid, $ASCPTR(&runparams.cid));
@@ -593,9 +481,8 @@ struct _stm_buf	*sbuf;
 				exit_flag = $LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 				break;
 			}
-			//else if ( status != ETIMEDOUT )
-			//	$TRACE(__TFAC__ "%d (cid %s) : Wake-up on 'start sending' signal", pid, $ASCPTR(&runparams.cid));
-			//trace_flag = 0;
+			else if ( status != ETIMEDOUT )
+				$TRACE(__TFAC__ "%d (cid %s) : Wake-up on 'start sending' signal", pid, $ASCPTR(&runparams.cid));
 		}
 		//$TRACE(__TFAC__ "%d (cid %s) : Busy buffer gotten, busy bufs count %d", pid, $ASCPTR(&runparams.cid), count);
 
@@ -704,33 +591,27 @@ int main (int argc, char *argv[])
 int count, status, i, client_sock;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
-char dir_name[PATH_MAX];
 
 	pid = getpid();
 	ppid = getppid();
 
 	/*
-	 * Is there a minimum arguments?
+	 * Parse arguments
 	 */
 	if ( argc < 2 )
-	{
-		//usage();
-		printf("Used default parameters\n");
-	}
-	else
-	{
-		/*
-		 * Process command line arguments
-		 */
-		memset(&runparams, '\0', sizeof(runparams));
-		getparams(argc, argv);
-	}
+		return usage();
+
+	/*
+	 * Process command line arguments
+	 */
+	memset(&runparams, 0, sizeof(runparams));
+	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
+		return status;
 
 	/*
 	 * Get client socket descriptor, form directory
 	 */
-	client_sock = atoi(argv[0]);
-	sprintf(dir_name, "%s", $ASCPTR(&runparams.dir));
+	client_sock = atoi(argv[0]);	
 
 	/*
 	 * Free buffer pool preinitialization
@@ -809,7 +690,7 @@ $TRACE("Client request:\n%.*s\n", buf_len, &buf[0]);
 	/*
 	 * Start dir scanning thread
 	 */
-	if ( pthread_create(&scan_tid, NULL, scan_dir, (void*)dir_name) )
+	if ( pthread_create(&scan_tid, NULL, scan_dir, (void*)$ASCPTR(&runparams.dir)) )
 	{
 		close(client_sock);
 		return $LOG(STS$K_ERROR, "%d (cid %s) : Creation streaming thread was failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
