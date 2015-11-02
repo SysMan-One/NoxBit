@@ -30,6 +30,7 @@
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <list>
+#include <iterator>
 
 /*
  * Defines and icnludes for enable extend trace and logging
@@ -124,7 +125,7 @@ typedef struct proc_info
     int fd;							/* store descriptor of named pipe for Downloader or
 								socket descriptor for Agents					*/
     char content_id[STMS_K_MAXCIDLEN],				/* content_id							*/
-	mbz;							/* Must Be Zero							*/
+	 mbz;							/* Must Be Zero							*/
 } PROC_INFO;
 
 PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
@@ -334,7 +335,7 @@ int status;
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */
 	remove($ASCPTR(&runparams.pipe_name));
-	$TRACE(__TFAC__ "Named pipe '%.*s' is removed : %s", $ASC(&runparams.pipe_name), strerror(errno));
+	$TRACE(__TFAC__ "Named pipe '%.*s' removing status : %s", $ASC(&runparams.pipe_name), strerror(errno));
 
 	if ( (status = mkfifo($ASCPTR(&runparams.pipe_name), 0777)) && status != EEXIST )
 		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %s",
@@ -371,8 +372,8 @@ int status;
 			sprintf(args[7], "-port_max=%d", runparams.port_max);
 			sprintf(args[8], "-time_update=%d", runparams.time_update);
 
-			//if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
-			if ( execlp("./STM-Downloader",
+			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+			//if ( execlp("./STM-Downloader",
 				   args[0], args[1], args[2], args[3], args[4],
 				   args[5], args[6], args[7], args[8], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
@@ -437,7 +438,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 		 */
 		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
 		{
-			status = $LOG(STS$K_ERROR, "Monitor clock_gettime -> %d", status);
+			exit_flag = $LOG(STS$K_ERROR, "Monitor clock_gettime -> %d", status);
 			break;
 		}
 
@@ -445,7 +446,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 
 		pthread_mutex_lock(&rest_mutex);
 		if ( (status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime)) && (status != ETIMEDOUT) )
-			exit_flag = status = $LOG(STS$K_ERROR, "Monitor pthread_cond_timedwait() -> %d", status);
+			exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_timedwait() -> %d", status);
 		else
 		{
 			/*
@@ -455,33 +456,41 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 			{
 				close(downloader.fd);
 				remove($ASCPTR(&runparams.pipe_name));
+				$TRACE(__TFAC__ "Named pipe '%.*s' removing status : %s", $ASC(&runparams.pipe_name), strerror(errno));
 
 				if ( (status = start_downloader_process()) != STS$K_SUCCESS )
-					$LOG(STS$K_FATAL, "Failed to restart STM-Downloader");
-				else $TRACE(__TFAC__ "Downloader was restarted");
-
-				/*
-				 * Send all requested content_ids (existing Agents)
-				 */
-				for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 				{
-					if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
-					{
-						$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %s",
-								$ASC(&runparams.pipe_name), strerror(errno));
-						break;
-					}
-					$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-					       (*it)->content_id, $ASC(&runparams.pipe_name));
+
+					$LOG(STS$K_FATAL, "Failed to restart STM-Downloader");
+					i++;
 				}
-				i++;
+				else
+				{
+					$TRACE(__TFAC__ "Downloader was restarted");
+					i = 0;				
+
+					/*
+					* Send all requested content_ids (existing Agents)
+					*/
+					for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+					{
+						if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
+						{
+							$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %s",
+									$ASC(&runparams.pipe_name), strerror(errno));
+							break;
+						}
+						$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
+						       (*it)->content_id, $ASC(&runparams.pipe_name));
+					}
+				}
 			}
 		}
 		pthread_mutex_unlock(&rest_mutex);
 	}
 
 	if ( i == RSTCOUNT )
-		$LOG(status = STS$K_ERROR, "Cannot start Downloader %d times", RSTCOUNT);
+		exit_flag = $LOG(status = STS$K_ERROR, "Cannot start Downloader %d times, aborting", RSTCOUNT);
 
 	$LOG(status, "Downloader monitor was stopped, exit_flag = %d", exit_flag);
 	return NULL;
@@ -552,9 +561,9 @@ PROC_INFO *agent;
 			sprintf(args[2], "-dir=%.*s", $ASC(&runparams.dir));
 			sprintf(args[3], "-trace=%d", runparams.trace);
 
-			//if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-			if ( execlp("./STM-Agent", args[0], args[1],
-				    args[2], args[3],/* &args[4][0],*/ NULL) == -1 )
+			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+			//if ( execlp("./STM-Agent", args[0], args[1],
+				    args[2], args[3], NULL) == -1 )
 			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 
 			/* Main branch */
@@ -586,7 +595,7 @@ PROC_INFO *agent;
  */
 int main(int argc, char* argv[])
 {
-int sock, client_sock = 0, i, port = 0, status = 0;
+int sock, client_sock = 0, i, status = 0;
 struct sigaction act;			/* struct for redefine signal handler   */
 struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len = sizeof(remote);		/* length of adress structure           */
@@ -607,14 +616,14 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 
 	/*
 	 * Check for presence mandatory parameters, validate & compute run params
-	 */
-/*	if ( ! (1 & (status = chkparams())) )
+	 *
+	if ( ! (1 & (status = chkparams())) )
 		return	status;
-*/
+
 	/*
 	 * Print out run params to the sys$output
-	 */
-//	outparams ();
+	 *
+	outparams ();*/
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
@@ -653,7 +662,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
-	for ( ; ; )
+	for ( ; !exit_flag ; )
 	{
 		/*
 		 * Wait and accept incoming connections requests
@@ -661,7 +670,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %s", strerror(errno));
 
-		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", port,
+		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", runparams.port,
 				inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 
 		/*
@@ -685,7 +694,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 			}
 		}
 
-		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, buf);
+		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
 		/*
 		 * Any error while reading header - it is not fatal, skip request
