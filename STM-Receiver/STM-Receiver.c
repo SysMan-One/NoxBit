@@ -63,9 +63,6 @@
 *	14-OCT-2015	RRL	Changed receiver() to implement a reconnection to stream source in case of communication error.
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *	26-OCT-2015	RRL	Implemented autoreconnection after lossing incoming stream.
-*	27-OCT-2015	RRL	Impoving diagnostic in case of "signal lost" situation: timeout getting data.
-*	30-OCT-2015	RRL	Changed filename pattern from <cid>-<tstamp_in_hex>.dat to <cid>---<sequence>.dat to help "out of sequence"
-*				chacning at client side.
 *
 *
 *--
@@ -154,7 +151,7 @@ RUNPARAMS runparams = {
 		"",
 		80,
 		{$ASCINI("/")},
-		{$ASCINI("udp://217.12.199.132:2710/announce")},
+		{$ASCINI("udp://217.12.199.132/announce")},
 		13
 
 };
@@ -378,29 +375,29 @@ char	port[16];
 
 void	outparams	(void)
 {
-	$LOG(STS$K_INFO, "spool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
-	$LOG(STS$K_INFO, "chname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
-	$LOG(STS$K_INFO, "cid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
-	$LOG(STS$K_INFO, "source[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
+	$LOG(STS$K_INFO, "PARAM, spool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
+	$LOG(STS$K_INFO, "PARAM, chname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
+	$LOG(STS$K_INFO, "PARAM, cid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
+	$LOG(STS$K_INFO, "PARAM, source[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
 
-	$LOG(STS$K_INFO, "chunkdt\t= %u sec", runparams.chunkdt);
-	$LOG(STS$K_INFO, "filedt\t= %u sec", runparams.filedt);
-	$LOG(STS$K_INFO, "keep\t= %u sec", runparams.keep);
-
-
-	$LOG(STS$K_INFO, "bitrate\t= %u bytes per sec", runparams.bitrate);
-	$LOG(STS$K_INFO, "chunksz\t= %u octets", runparams.chunksz);
-	$LOG(STS$K_INFO, "filesz\t= %u octets", runparams.filesz);
-
-	$LOG(STS$K_INFO, "%u piece per file", runparams.filesz / runparams.chunksz );
-
-	$LOG(STS$K_INFO, "trace\t= %u", 1 == runparams.trace);
+	$LOG(STS$K_INFO, "PARAM, chunkdt\t= %u sec", runparams.chunkdt);
+	$LOG(STS$K_INFO, "PARAM, filedt\t= %u sec", runparams.filedt);
+	$LOG(STS$K_INFO, "PARAM, keep\t= %u sec", runparams.keep);
 
 
-	$LOG(STS$K_INFO, "hostname\t= %s:%u", runparams.hostname, runparams.port);
-	$LOG(STS$K_INFO, "URI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
-	$LOG(STS$K_INFO, "LTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
-	$LOG(STS$K_INFO, "RTT = %u secs", runparams.rtt);
+	$LOG(STS$K_INFO, "PARAM, bitrate\t= %u bytes per sec", runparams.bitrate);
+	$LOG(STS$K_INFO, "PARAM, chunksz\t= %u octets", runparams.chunksz);
+	$LOG(STS$K_INFO, "PARAM, filesz\t= %u octets", runparams.filesz);
+
+	$LOG(STS$K_INFO, "PARAM, %u piece per file", runparams.filesz / runparams.chunksz );
+
+	$LOG(STS$K_INFO, "PARAM, trace\t= %u", 1 == runparams.trace);
+
+
+	$LOG(STS$K_INFO, "PARAM, hostname\t= %s:%u", runparams.hostname, runparams.port);
+	$LOG(STS$K_INFO, "PARAM, URI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
+	$LOG(STS$K_INFO, "PARAM, LTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
+	$LOG(STS$K_INFO, "PARAM, RTT = %u secs", runparams.rtt);
 
 }
 
@@ -642,7 +639,6 @@ static	struct timespec stime = {0,0}, etime = {0,0};
 unsigned restbytes = 0, status;
 static	SHA_CTX sha1;
 char	sfspec[256];
-static unsigned	fseq = 0;
 
 
 	if ( !fout )
@@ -656,20 +652,13 @@ static unsigned	fseq = 0;
 					/* Save a start time of mediastream capturing	*/
 		clock_gettime(CLOCK_MONOTONIC, &stime);
 
-		//sprintf(sfspec, "%.*s%.*s---%08x.dat", $ASC(&runparams.spool), $ASC(&runparams.cid), stime.tv_sec);
-		//sprintf(tfspec, "%.*s%.*s---%08x.torrent", $ASC(&runparams.spool), $ASC(&runparams.cid), stime.tv_sec);
-
-
-		sprintf(sfspec, "%.*s%.*s---%08u.dat", $ASC(&runparams.spool), $ASC(&runparams.cid), fseq);
-		sprintf(tfspec, "%.*s%.*s---%08u.torrent", $ASC(&runparams.spool), $ASC(&runparams.cid), fseq);
+		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
+		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		//sprintf(sfname, "%.*s---%08x.dat", $ASC(&runparams.cid), stime.tv_sec);
-		sprintf(sfname, "%.*s---%08u.dat", $ASC(&runparams.cid), fseq);
-
-		fseq++;
+		sprintf(sfname, "%.*s-%08x.dat", $ASC(&runparams.cid), stime.tv_sec);
 
 		hashidx = 0;
 
@@ -740,7 +729,7 @@ static unsigned	fseq = 0;
 
 
 	/*
-	 * Write a next videoshit portion into the file
+	 * Write a next videshit portion into the file
 	 */
 	filelen += srclen;
 
@@ -784,7 +773,7 @@ static unsigned	fseq = 0;
 
 /*
  * Description: a main thread performs receiving multimedia stream over HTTP, create a pool of files
- *		based on chunk size parameter.
+ *		basing on chunk size parameter. We allway align a file size to chunk's size boundary.
  *
  * Imlicit input:
  *
@@ -831,13 +820,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 				break;
 				}
 			else if ( !pfd.revents )
-				{
-				$LOG(STS$K_ERROR, "Signal lost! Did not get any data in %u seconds!", tmo.tv_sec);
 				continue;
-				}
 			else if( !(pfd.revents & POLLIN) )
 				{
-				$LOG(STS$K_ERROR, "pool() -> revents = %08x, expected events = %08x!", pfd.revents, pfd.events);
+				$LOG(STS$K_ERROR, "pool() -> revents = %08x", pfd.revents);
 				continue;
 				}
 
@@ -867,7 +853,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			}
 
 		if ( idleloops )
-			$LOG(STS$K_ERROR, "Signal lost! Did not get any data after %u reading loops!", idleloops);
+			$LOG(STS$K_ERROR, "Did not get any data after %u reading loops", idleloops);
 
 		if ( close(pfd.fd) )
 			$LOG(STS$K_ERROR, "close(%d) -> %d", pfd.fd, errno);

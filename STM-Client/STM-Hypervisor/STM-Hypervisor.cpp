@@ -124,7 +124,7 @@ typedef struct proc_info
     pid_t pid, ppid;						/* pid of process and parent pid				*/
     int fd;							/* store descriptor of named pipe for Downloader or
 								socket descriptor for Agents					*/
-    char content_id[STMS_K_MAXCIDLEN + 1];				/* content_id							*/
+    char content_id[STMS_K_MAXCIDLEN + 1];			/* content_id							*/
 } PROC_INFO;
 
 PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
@@ -268,10 +268,12 @@ int on = 1;
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *sock, strerror(errno));
+	else $TRACE(__TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
 
 #ifdef SO_REUSEPORT
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEPORT) : %s", *sock, strerror(errno));
+	else $TRACE(__TFAC__  "setsockopt(%d, SO_REUSEPORT) :  SUCCESS", *sock);
 #endif
 
 	/*
@@ -288,6 +290,8 @@ int on = 1;
 	 */
 	if ( bind(*sock, (sockaddr*)&local, sizeof(local)) == -1 )
 		return $LOG(STS$K_FATAL,"bind(%d, port = %d) : %s", *sock, port , strerror(errno));
+
+	$TRACE(__TFAC__ "Socket %d was bound to port %d, start listening ...", *sock, port);
 
 	/*
 	 * Switching socket to listening mode
@@ -332,6 +336,7 @@ int status;
 	 */
 	close(downloader.fd);
 	remove($ASCPTR(&runparams.pipe_name));
+	$TRACE(__TFAC__ "Named pipe '%.*s' removing status : %s", $ASC(&runparams.pipe_name), strerror(errno));
 
 	if ( (status = mkfifo($ASCPTR(&runparams.pipe_name), 0777)) && status != EEXIST )
 		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %s",
@@ -368,8 +373,8 @@ int status;
 			sprintf(args[7], "-port_max=%d", runparams.port_max);
 			sprintf(args[8], "-time_update=%d", runparams.time_update);
 
-			//if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
-			if ( execlp("./STM-Downloader",
+			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
+			//if ( execlp("./STM-Downloader",
 				   args[0], args[1], args[2], args[3], args[4],
 				   args[5], args[6], args[7], args[8], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
@@ -415,7 +420,7 @@ int status = STS$K_SUCCESS;
 pthread_condattr_t condattr;	/* Attributes for monitor condition */
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 
-	$LOG(STS$K_INFO, "Downloader monitor being started");
+	$LOG(STS$K_SUCCESS, "Downloader monitor was started");
 
 	/*
 	 * Set condition attributes
@@ -428,9 +433,11 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_init() -> %d", status);
 	else $TRACE(__TFAC__ "Monitor condition attributes were set");
 
-	for ( int i = 0; !exit_flag; i++)
-		{
-		/* It's first start ? */
+	for (int i = 0; !exit_flag && (i < RSTCOUNT); i++)
+	{
+		/*
+		 * It's first start ?
+		 */
 		if ( !i && ((status = start_downloader_process()) != STS$K_SUCCESS) )
 			$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in %d seconds", delta.tv_sec);
 
@@ -438,51 +445,52 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 		 * Waiting timeout or signal for stopping
 		 */
 		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
-			{
+		{
 			status = $LOG(STS$K_FATAL, "Monitor clock_gettime -> %d", status);
 			break;
-			}
+		}
 
 		__starlet$add_time (&stime, &delta, &etime);
 
 		pthread_mutex_lock(&rest_mutex);
-		status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime);
-		pthread_mutex_unlock(&rest_mutex);
+		status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime);		
 
 		if ( status  && (status != ETIMEDOUT) )
-			{
 			exit_flag = status = $LOG(STS$K_FATAL, "Monitor pthread_cond_timedwait() -> %d", status);
-			continue;
-			}
-
-		/* Check downloader pid and restart if nessesary */
-		if ( downloader.pid )
-			continue;
-
-		if ( (status = start_downloader_process()) != STS$K_SUCCESS )
-			{
-			$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in %d seconds", delta.tv_sec);
-			continue;
-			}
 
 		/*
-		 * Send all requested content_ids (existing Agents)
+		 * Check downloader pid and restart if nessesary
 		 */
-		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+		else if ( !downloader.pid )
+		{
+			if ( (status = start_downloader_process()) != STS$K_SUCCESS )
 			{
-			if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
+				$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in %d seconds", delta.tv_sec);
+				continue;
+			}
+			else
+			{
+				/*
+				 * Send all requested content_ids (existing Agents)
+				 */
+				for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
 				{
-				$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %s",
-						$ASC(&runparams.pipe_name), strerror(errno));
-				break;
-				}
+					if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
+					{
+						$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %s",
+								$ASC(&runparams.pipe_name), strerror(errno));
+						break;
+					}
 
-			$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-			       (*it)->content_id, $ASC(&runparams.pipe_name));
+					$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
+					       (*it)->content_id, $ASC(&runparams.pipe_name));
+				}
 			}
 		}
+		pthread_mutex_unlock(&rest_mutex);
+	}
 
-	$LOG(STS$K_INFO, "Stop Downloader monitor, exit_flag = %d", exit_flag);
+	$LOG(exit_flag, "Downloader monitor was stopped");
 	return NULL;
 }
 
@@ -551,10 +559,10 @@ PROC_INFO *agent;
 			sprintf(args[2], "-dir=%.*s", $ASC(&runparams.dir));
 			sprintf(args[3], "-trace=%d", runparams.trace);
 
-			//if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-			if ( execlp("./STM-Agent", args[0], args[1],
-				    args[2], args[3],/* &args[4][0],*/ NULL) == -1 )
-				return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
+			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
+			//if ( execlp("./STM-Agent", args[0], args[1],
+				    args[2], args[3], NULL) == -1 )
+			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
 
 			/* Main branch */
 			default:
@@ -564,6 +572,7 @@ PROC_INFO *agent;
 
 	return STS$K_SUCCESS;
 }
+
 
 /*
  *++
@@ -590,6 +599,12 @@ struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len = sizeof(remote);		/* length of adress structure           */
 char buf[1024];
 pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
+
+	/*
+	 * Parse arguments
+	 */
+	if ( argc < 2 )
+		return usage();
 
 	/*
 	 * Process command line arguments
@@ -624,7 +639,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
-	for ( ; ; )
+	for ( ; !exit_flag ; )
 	{
 		/*
 		 * Wait and accept incoming connections requests
@@ -639,22 +654,22 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
 		for (i = 0; i < sizeof(buf); i++ )
-			{
+		{
 			if ( (status = recv(client_sock, &buf[i], 1, 0)) != 1 )
-				{
+			{
 				close(client_sock);
 				status = $LOG(STS$K_ERROR, "Receiving header from client %s:%d failure : %s",
 					    inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), strerror(errno));
 				break;
-				}
+			}
 
 			if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
 					&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
-				{
+			{
 				buf[i] = '\0';
 				break;
-				}
 			}
+		}
 
 		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
@@ -676,18 +691,19 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		 *	2. Find param r_h and get it value
 		 *	3. Get content_id
 		 */
-		if ( status = sscanf(buf, "GET /%63[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runparams.cid), $ASCPTR(&runparams.host)))
-			{
+		if ( status = sscanf(buf, "GET /%64[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runparams.cid), $ASCPTR(&runparams.host)))
+		{
 			$ASCLEN(&runparams.cid) = (unsigned char) strnlen($ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN);
 
 			if ( status == 2 )
 				$ASCLEN(&runparams.host) = (unsigned char) strnlen($ASCPTR(&runparams.host), ASC$K_SZ);
-			}
-		else	{
+		}
+		else
+		{
 			$LOG(STS$K_ERROR, "Illformed request URL '%s'", buf);
 			close(client_sock);
 			continue;
-			}
+		}
 
 		$TRACE(__TFAC__ "Requested CID = '%.*s', host = '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.host));
 
