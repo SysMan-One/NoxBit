@@ -29,9 +29,16 @@
 **				$MIN/$MAX is recoded by using inline routines.
 **	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
 **	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
+**	29-OCT-2015	RRL	Adopted for Windows.
 **
 **
 */
+
+#if WIN32
+#include	<WinBase.h>
+
+#define _CRT_SECURE_NO_WARNINGS	1
+#endif
 
 #ifndef	__STARLET$UTILS__
 #define __STARLET$UTILS__	1
@@ -40,15 +47,57 @@
 extern "C" {
 #endif
 
+
 #include	<time.h>
 #include	"ssdef.h"
 #include	"libdef.h"
 
+#ifndef	WIN32
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored  "-Wparentheses"
+#endif
 
 #pragma	pack	(push)
 #pragma	pack	()
+
+
+
+
+#if WIN32
+#define inline	__inline
+#endif
+
+
+
+#ifdef WIN32
+struct	timespec {
+	time_t	tv_sec;
+	long	tv_nsec;
+};
+
+inline static	int	____time(struct timespec *tv)
+{
+struct _timeb timebuffer;
+
+	_ftime( &timebuffer );
+
+	tv->tv_sec = timebuffer.time;
+	tv->tv_nsec = timebuffer.millitm;
+	tv->tv_nsec *= 1000;
+
+	return	0;
+}
+
+#else
+
+inline static int	____time(struct timespec *tv)
+{
+	clock_gettime(CLOCK_REALTIME, tv);
+
+	return	0;
+}
+
+#endif
 
 
 #ifndef	__PATH_SEPARATOR
@@ -90,12 +139,23 @@ typedef	struct	__entry	{
 
 typedef	struct	__queue	{
 	ENTRY		*head, *tail;
+
+#if WIN32
+	SRWLOCK		lock;
+#else
 	int		lock;
+#endif
+
 	unsigned	count;
 } QUEUE;
 
 /* Conditional variable handling.  */
-#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
+#if WIN32
+	#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
+#else
+	#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
+#endif
+
 
 
 #pragma	pack	(pop)
@@ -105,7 +165,7 @@ typedef	struct	__queue	{
 
 /* Logging facility	*/
 #ifndef	__FAC__
-	#define	__FAC__	"%UNDEF"
+	#define	__FAC__	"UTILS"
 #endif
 
 #define STS$K_WARN	0
@@ -117,7 +177,6 @@ typedef	struct	__queue	{
 
 unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
 unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *func, unsigned line, ...);
-
 
 
 #ifdef	_DEBUG
@@ -138,12 +197,18 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
  *	SS$_NORMAL
  *	SS$_ABORT
  */
-inline	static int __starlet$lockspin (int * lock)
+
+inline	static int __starlet$lockspin (void * lock)
 {
 unsigned i = 0xffffffffU;
 
-	for ( ; i && __sync_lock_test_and_set(lock, 1); i--)
-		for (; i && (*lock); i--);
+#if WIN32
+	for ( ; i && TryAcquireSRWLockExclusive((SRWLOCK *) lock); i--);
+
+#else
+	for ( ; i && __sync_lock_test_and_set(((int *) lock), 1); i--)
+		for (; i && (* ((int *)lock)); i--);
+#endif
 
 	return	i ? SS$_NORMAL : SS$_ABORT;
 }
@@ -157,9 +222,14 @@ unsigned i = 0xffffffffU;
  * Return:
  *	SS$_NORMAL
  */
-inline	static	int __starlet$unlockspin (int * lock)
+inline	static	int __starlet$unlockspin (void * lock)
 {
-	__sync_lock_release(lock);
+
+#if WIN32
+	ReleaseSRWLockExclusive( (SRWLOCK *) lock);
+#else
+	__sync_lock_release((int *)  lock);
+#endif
 
 	return	SS$_NORMAL;
 }
@@ -657,11 +727,15 @@ void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
 
 
 /* Counted (length-byte-prefixed) ASCII string, see VMS's ASCIC */
+
+#define	ASC$K_SZ	255
+
 typedef	struct _asc
 {
 	unsigned char	len;
-	char	sts[255];
+	char	sts[ASC$K_SZ];
 } ASC;
+
 
 /* Initialize an ASCIC structure by given string	*/
 #define	$ASCDECL(a,sts)	ASC a = {(unsigned char)sizeof(sts)-1,(sts)}
@@ -714,7 +788,10 @@ typedef struct _opts	{
 int	__starlet$getparams	(int, char *[], OPTS *);
 
 
+#ifndef	WIN32
 #pragma GCC diagnostic pop
+#endif
+
 #pragma	pack (pop)
 
 #ifdef __cplusplus

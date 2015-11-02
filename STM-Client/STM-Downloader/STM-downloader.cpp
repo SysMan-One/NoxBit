@@ -33,6 +33,8 @@
  *	24-SEP-2015	ARL	Added run params and its parsing
  *	 9-OCT-2015	RRL	Changed read_from_pipe () to return a length of the gottent content_id;
  *				some changes in diagnostic outputs;
+ *	27-OCT-2015	RRL	Moved RPC Initialization from main() to downloader ();
+ *				some other cosmetic changes.
  *
  *
  *
@@ -55,9 +57,9 @@
 /*
  * libTorrent
  */
-#include "libtorrent/session.hpp"
-#include "libtorrent/error_code.hpp"
-#include "libtorrent/peer_info.hpp"
+#include	"libtorrent/session.hpp"
+#include	"libtorrent/error_code.hpp"
+#include	"libtorrent/peer_info.hpp"
 
 
 /*
@@ -85,6 +87,7 @@ struct	_runparams			/* Configuration vector */
 			time_update;	/* Interval for update torrent files on RPC		*/
 
 }
+
 runparams =
 {
 		{$ASCINI("185.74.220.78")},
@@ -97,24 +100,18 @@ runparams =
 		10,
 };
 
-#define OPTS$K_INT	0		/* Integer parameter type		*/
-#define OPTS$K_STR	1		/* Parameter is string			*/
-#define OPTS$K_OPT	2		/* Presence - is ON, missing - OFF	*/
-
 OPTS optstbl [] =
 {
 		{$ASCINI("host"),	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
 		{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
 		{$ASCINI("pipe_name"),	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
 		{$ASCINI("keep"),	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_INT},
+		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_OPT},
 		{$ASCINI("port_min"),	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
 		{$ASCINI("port_max"),	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
 		{$ASCINI("time_update"),&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
-
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 const char _usage [] =
 {
@@ -141,16 +138,16 @@ const char tor_states[][24] =
 	"allocating",
 	"checking_resume_data"
 };
-
+int tor_states_sz = sizeof(tor_states)/sizeof(tor_states[0]);
 
 /*
  * Globals
  */
 using namespace libtorrent;		/* For except libTorrent::<some_class/method>	*/
 int pipe_fd;				/* descriptor of named pipe			*/
-CLIENT *clnt;				/* PRC context					*/
-std::list<char*> ids;			/* List of content_ids				*/
-session s;				/* libTorrent Engine				*/
+CLIENT *clnt = NULL;				/* RPC context					*/
+std::list<char*> cids;			/* List of content_ids				*/
+session s;				/* Torrent Engine Session			*/
 error_code ec;				/* Store errors of working Engine		*/
 int	exit_flag = 0;			/* Downloader working flag			*/
 pthread_cond_t	start_purge_sign;	/* Used to performs signal for purger thread	*/
@@ -175,7 +172,7 @@ int usage ()
  */
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
-	exit_flag = 1;
+	exit_flag = $LOG(STS$K_SUCCESS, "Recevied signal, set exit_flag!");
 	pthread_cond_broadcast(&start_purge_sign);
 }
 
@@ -205,53 +202,30 @@ int tmo = iotmo * 1000;
 
 	*retlen = 0;
 
-	if ( !ids.empty() )
-		tmo = 100;
-
 	/*
-	 * Check if new content_id exist in pipe
+	 * If CID's list is not empty we set a poll() timeout interval to short time
 	 */
-	if ( (status = poll(&pfd, 1, tmo)) > 0 )
-	{
-		/*
-		 * if Hypervisor was broken - poll will returned immediately
-		 */
-		if ( !(pfd.revents & POLLIN) )
-			return $LOG(STS$K_FATAL, "Hypervisor was broken");
+	if ( !cids.empty() )
+		tmo = 100; //Milliseconds!!!
 
-		/*
-		 * Read available data
-		 */
-		if ( (bytes = read(pipe_fd, content_id, STMS_K_MAXCIDLEN)) == -1 )
+	/* Check if new content_id exist in pipe */
+	if ( (status = poll(&pfd, 1, tmo)) > 0 )
 		{
-			/*
-			 * Close named pipe and remove it
-			 */
-			close(pipe_fd);
-			remove($ASCPTR(&runparams.pipe_name));
-			return $LOG(STS$K_FATAL, "read ('%s') : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
-		}
-		else if ( bytes )
-		{
-			/*
-			 * Got content id, store a length of the string, and add a NUL byte
-			 */
-			$TRACE(__TFAC__ "Received new content_id[0:%u] = '%.*s'", bytes, bytes, content_id);
+		if ( (pfd.revents & POLLIN) )
+			{
+			if ( (bytes = read(pipe_fd, content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
+				return $LOG(STS$K_FATAL, "read ('%.*s') -> %d : %s", $ASC(&runparams.pipe_name), bytes, strerror(errno));
+
 			*retlen = bytes;
 			return STS$K_SUCCESS;
+			}
+		else if ( !pfd.revents )
+			return	STS$K_WARN;
 		}
-	}
-	else if ( status == -1 )
-	{
-		close(pipe_fd);
-		remove($ASCPTR(&runparams.pipe_name));
-		return $LOG(STS$K_FATAL, "poll ('%s') : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
-	}
+	else if ( status )
+		return $LOG(STS$K_FATAL, "poll ('%.*s') -> %d : %s", $ASC(&runparams.pipe_name), status, strerror(errno));
 
-	/*
-	 * No data available but all good, return status - Warning
-	 */
-	return STS$K_WARN;
+	return	STS$K_SUCCESS;
 }
 
 
@@ -278,30 +252,25 @@ struct stat	sb;
 time_t	now, past;
 char	buf[NAME_MAX];
 int	status;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta;
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {iotmo, 0};
 pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-	$LOG(STS$K_SUCCESS, "Purger for '%s' was started", $ASCPTR(&runparams.dir));
+	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was started", $ASC(&runparams.dir));
 
 	while ( !exit_flag )
 	{
-		/*
-		 * Try to open a spool's directory structure to reading
-		 */
 		if ( (dir = opendir($ASCPTR(&runparams.dir))) )
 		{
 			time(&now);
-			past = now - runparams.keep + 1;
+			past = now - (13*runparams.keep);
 
 			while ( (dent = readdir(dir)) && !exit_flag )
 			{
 				if ( !strstr(dent->d_name, ".dat") )
 					continue;
 
-				/*
-				 * Construct a full file specification
-				 */
-				sprintf(buf, "%s/%s", $ASCPTR(&runparams.dir), dent->d_name);
+				/* Construct a full file specification */
+				sprintf(buf, "%.*s/%s", $ASC(&runparams.dir), dent->d_name);
 
 				if ( stat(buf, &sb) )
 					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
@@ -318,7 +287,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 			closedir (dir);
 		}
-		else $LOG(STS$K_ERROR, "opendir ('%s') : %s", $ASCPTR(&runparams.dir), strerror(errno));
+		else $LOG(STS$K_ERROR, "opendir ('%.*s') : %s", $ASC(&runparams.dir), strerror(errno));
 
 		/*
 		 * Waiting timeout or signal for stopping
@@ -326,23 +295,17 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
 			$LOG(STS$K_ERROR, "clock_gettime -> %d", status );
 
-		delta = {iotmo, 0};
-
 		__starlet$add_time (&stime, &delta, &etime);
 
-		$TRACE(__TFAC__ "Purger for '%s' start sleeping", $ASCPTR(&runparams.dir));
-
 		pthread_mutex_lock(&sleep_mutex);
-			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
+		status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
 		pthread_mutex_unlock(&sleep_mutex);
 
 		if ( status && (status != ETIMEDOUT) )
-			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
-
-		$TRACE(__TFAC__ "Purger for '%s' waked up", $ASCPTR(&runparams.dir));
+			$LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 	}
 
-	$LOG(STS$K_SUCCESS, "Purger for '%s' was stopped", $ASCPTR(&runparams.dir));
+	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was stopped, status = %d, exit_flag = %d", $ASC(&runparams.dir), status, exit_flag);
 
 	return	NULL;
 }
@@ -368,7 +331,7 @@ void* tor_monitor(void *arg)
 {
 std::vector<torrent_handle> ths;
 torrent_status st;
-int	status, i = 1;
+int	status, tot, rem, act;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta;
 pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 time_t	now, past;
@@ -376,42 +339,40 @@ struct tm *tor_add_ptr, *tor_compl_ptr;
 char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
 unsigned a_olen, c_olen;
 
-	$LOG(STS$K_SUCCESS, "%s", "Torrents monitor was started");
+	$LOG(STS$K_SUCCESS, "Starting torrents statistic monitor ... ");
 
 	/*
 	 * Check for expired torrents/dat files
 	 */
 	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
 	{
-		/*
-		 * Waiting timeout or signal for stopping
-		 */
+		/* Waiting timeout or signal for stopping */
 		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
-			$LOG(STS$K_ERROR, "clock_gettime -> %d", status );
+			{
+			status = $LOG(STS$K_ERROR, "clock_gettime -> %d", status );
+			break;
+			}
 
 		delta = {iotmo, 0};
 
 		__starlet$add_time (&stime, &delta, &etime);
 
-		$TRACE(__TFAC__ "Monitor start sleeping");
-
 		pthread_mutex_lock(&sleep_mutex);
-			status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
+		status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
 		pthread_mutex_unlock(&sleep_mutex);
 
 		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 
-		$TRACE(__TFAC__ "Monitor waked up");
-
 		if ( ths.empty() )
 			continue;
 
-		pthread_mutex_lock(&sleep_mutex);
-$TRACE(__TFAC__ "\nNo | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
-		i = 1;
-		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it)
-		{
+//		$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" \
+//			"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
+
+		tot = rem  = 0;
+		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
+			{
 			st = it->status();
 
 			tor_add_ptr = localtime((const time_t*)&st.added_time);
@@ -420,39 +381,40 @@ $TRACE(__TFAC__ "\nNo | Name | Size | Added time | Completed time | Status | Dow
 					tor_add_ptr->tm_hour, tor_add_ptr->tm_min, tor_add_ptr->tm_sec);
 
 			if ( st.completed_time )
-			{
+				{
 				tor_compl_ptr = localtime((const time_t*)&st.completed_time);
 				c_olen = sprintf(c_out, lfmt,
 						tor_compl_ptr->tm_mday, tor_compl_ptr->tm_mon + 1, 1900+tor_compl_ptr->tm_year,
 						tor_compl_ptr->tm_hour, tor_compl_ptr->tm_min, tor_compl_ptr->tm_sec);
-			}
-			else c_olen = sprintf(c_out, "%s", "not yet");
+				}
+			else c_olen = sprintf(c_out, "not yet");
 
 			/*
 			 * Output statistic of torrent
 			 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
 			 */
-			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
-				i++, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-				st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
+//			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
+//					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
+//					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 
 			/*
 			 * Remove old torrent
 			 */
 			time(&now);
-			past = now - runparams.keep;
+			past = now - (13 * runparams.keep);
 
-			if ( (past >= st.added_time) ) /* && st.is_finished && torrent does_not_seeding */
-			{
-				( st.completed_time > 0) ? s.remove_torrent(*it) : s.remove_torrent(*it, session::delete_files);
+			if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
+				{
+				s.remove_torrent(*it);
+				//( st.completed_time > 0) ? s.remove_torrent(*it) : s.remove_torrent(*it, session::delete_files);
+				rem++;
+				}
 
-				$TRACE(__TFAC__ "Removed torrent '%s'", st.name.c_str());
 			}
-		}
-		pthread_mutex_unlock(&sleep_mutex);
+//		$TRACE(__TFAC__ "Total torrents %d, removed(old) = %d, active = %d\n\n", tot, rem, tot - rem);
 	}
 
-	$LOG(STS$K_SUCCESS, "%s", "Torrents monitor was stopped");
+	$LOG(STS$K_SUCCESS,  "Stop torrents statistic monitor.");
 	return NULL;
 }
 
@@ -475,7 +437,7 @@ $TRACE(__TFAC__ "\nNo | Name | Size | Added time | Completed time | Status | Dow
 void* downloader(void *arg)
 {
 int status = 0, retlen = 0;
-char *tmp, path[PATH_MAX];
+char *tmp;
 
 /*
  * Declarations for use ONC RPC
@@ -489,13 +451,35 @@ torrent_handle th;
 struct sockaddr_in remhost = {0};
 int	netchan = RPC_ANYSOCK;
 
-	$LOG(STS$K_SUCCESS, "%s", "Downloader was started");
+	inet_aton($ASCPTR(&runparams.host), &remhost.sin_addr);
+	remhost.sin_family = AF_INET;
+	remhost.sin_port = 0;
+
+	$LOG(STS$K_SUCCESS, "Downloader was started");
 
 	/*
-	 * Main cycle of waiting new content_ids and requesting new/updating exist torrents
+	 * Main loop of waiting new content_ids and requesting new/updating exist torrents
 	 */
 	while ( !exit_flag )
 	{
+		/* Is the RPC session need to be initialize/reinitialized */
+		if ( !clnt )
+			{
+			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
+				{
+				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
+
+				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
+					{
+					/* RPC stuff/session problem - set global exit_flag */
+					$LOG(STS$K_FATAL, "clnttcp_create() : %s", clnt_spcreateerror("TCP"));
+					continue;
+					}
+				}
+
+			$TRACE(__TFAC__ "RPC client context was reinitialized, clnt = %08x, %s", clnt, clnt_spcreateerror(""));
+			}
+
 		/*
 		 * Check new content_id on pipe
 		 */
@@ -504,42 +488,37 @@ int	netchan = RPC_ANYSOCK;
 			break;
 		else if ( status == STS$K_SUCCESS )
 		{
-			/*
-			 * If recieved content_id already exist - remove it or add to list
-			 */
+			/* If received content_id already exist - remove it or add to list */
 			status = 0;
-			for (std::list<char*>::iterator itf = ids.begin(); (itf != ids.end()) && !exit_flag; ++itf)
+			for (std::list<char*>::iterator itf = cids.begin(); (itf != cids.end()) && !exit_flag; ++itf)
 			{
-				if ( !strcmp((*itf), cid) )
+				if ( status = !strncmp((*itf), cid, STMS_K_MAXCIDLEN) )
 				{
-					status = 1;
 					free(*itf);
-					ids.remove(*itf);
+					cids.remove(*itf);
 					$TRACE(__TFAC__ "Content_id '%s' removed", cid);
 					break;
 				}
 			}
 
-			/*
-			 * Add new content_id
-			 */
-			if ( !status )
+			/* Add new content_id */
+			if ( !status && retlen )
 			{
-				if ( (tmp = (char*)malloc(retlen + 1)) == NULL )
-					$LOG(STS$K_ERROR, "malloc() error : %s", strerror(errno));
+				if ( !(tmp = (char*) malloc(retlen + 1)) )
+					$LOG(STS$K_ERROR, "malloc(%d) error : %s", retlen + 1, strerror(errno));
 				else
 				{
-					strncpy(tmp, cid, retlen);
-					ids.push_back(tmp);
-					$TRACE(__TFAC__ "Content_id '%s' added", cid);
+					strncpy(tmp, cid, STMS_K_MAXCIDLEN);
+					cids.push_back(tmp);
+					$TRACE(__TFAC__ "Content_id '%.*s' added", retlen, cid);
 				}
 			}
 		}
 
-		if ( ids.empty() )
+		if ( cids.empty() )
 		{
-			$TRACE(__TFAC__ "Waiting content_id...");
 			iotmo = IOWAIT;
+			$TRACE(__TFAC__ "Waiting content_id, iotmo = %d", iotmo);
 			continue;
 		}
 		else iotmo = IOTMO;
@@ -547,87 +526,51 @@ int	netchan = RPC_ANYSOCK;
 		/*
 		 * Updating torrent files
 		 */
-		for (std::list<char*>::iterator it = ids.begin(); (it != ids.end()) && !exit_flag; ++it)
+		for (std::list<char*>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 		{
-			/*
-			 * Request torrent info, corresponding 'content_id'
-			 */
+			/* Request torrent info, corresponding 'content_id' */
 			memset(&req, 0, sizeof(req));
 			memset(&ans, 0, sizeof(ans));
 			req.cid.CID_len = strlen(*it);
 			req.cid.CID_val = *it;
 
-			/*
-			 * Trying to get update torrent
-			 */
-			for (int i = 0; (i < 13) && !exit_flag; i++)
-			{
-				/*
-				 * Torrent received SUCCESS
-				 */
-				if ( (status = stms_get_ti_1(&req, &ans, clnt)) == RPC_SUCCESS )
+			/*  Try to get Torrent Info */
+			for (int i = status = 0; (i < 13) && !exit_flag; i++)
 				{
-					status = STS$K_SUCCESS;
+				if ( ((status = stms_get_ti_1(&req, &ans, clnt)) == RPC_SUCCESS) )
 					break;
+				else if ( status != RPC_TIMEDOUT )
+					break;
+
+				$LOG(STS$K_ERROR, "Get Torrent Info : %s, retry %u/%u ...", clnt_sperror(clnt, ""), i, 13);
 				}
 
-				$LOG(STS$K_ERROR, "%s", clnt_sperror(clnt, ""));
-
-				/*
-				 * Retry on timeout
-				 */
-				if ( status == RPC_TIMEDOUT )
-					continue;
-
-				status = inet_aton($ASCPTR(&runparams.host), &remhost.sin_addr);
-				remhost.sin_family = AF_INET;
-				remhost.sin_port = 0;
-
-				if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
+			/* In case of RPC error - destroy current RPC session */
+			if ( status != RPC_SUCCESS )
 				{
-					$LOG(STS$K_ERROR, "%s. Trying to use TCP, clnt = %08x", clnt_spcreateerror("UDP"), clnt);
-					if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
-					{
-						close(pipe_fd);
-						status = $LOG(STS$K_FATAL, "%s", clnt_spcreateerror("TCP"));
-						break;
-					}
-				}
-				$TRACE(__TFAC__ "RPC client context was reinitialized, clnt = %08x, %s", clnt, clnt_spcreateerror($ASCPTR(&runparams.host)));
-			}
-
-			/*
-			 * If creation context failed
-			 */
-			if ( status == STS$K_FATAL )
+				clnt_destroy(clnt);
+				clnt = NULL;
 				break;
-
-			/*
-			 * If no torrent/updated torrent on server side
-			 */
-			if ( ans.status == STS$K_WARN )
-			{
+				}
+			else if ( ans.status == STS$K_WARN )
+				{
 				$TRACE(__TFAC__ "RPC : No actual torrent '%s' on server", *it);
 				continue;
-			}
+				}
 
-			$TRACE(__TFAC__ "Torrent '%s' updated, received %d bytes..., status %d", *it, ans.ti.TI_len, ans.status);
+			//$TRACE(__TFAC__ "Torrent '%s' updated, received %d bytes..., status %d", *it, ans.ti.TI_len, ans.status);
 
-			/*
-			 * Construct torrent params and add it to session
-			 */
-			sprintf(path, "%s", $ASCPTR(&runparams.dir));
-
-			tp.save_path = path;
-			tp.flags |= add_torrent_params::flag_sequential_download;
+			/* Construct torrent params and add it to session */
+			tp.save_path = $ASCPTR(&runparams.dir);
+			tp.flags = add_torrent_params::flag_sequential_download;
+			//tp.flags |= add_torrent_params::flag_duplicate_is_error;
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
-			/*
-			 * Trying to add new torrent to libTorrent session
-			 */
+			/* Trying to add new torrent to libTorrent session */
 			th = s.add_torrent(tp, ec);
 			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
+
 			/*else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
 			std::vector<peer_info> peers;
 			th.get_peer_info(peers);
@@ -644,17 +587,14 @@ int	netchan = RPC_ANYSOCK;
 			*/
 		}
 
-		/*
-		 * If any fatal error while updating torrents - stop all threads
-		 */
-		if ( status == STS$K_FATAL )
-			break;
-
-		::sleep(runparams.time_update);
+		/* Nothing to do - sleep ... */
+		for ( status = runparams.time_update; status = ::sleep(status); );
 	}
 
-	$LOG(status, "Downloader  was stopped");
-	exit_flag = 1;
+	clnt_destroy (clnt);
+
+	exit_flag = $LOG(status, "Downloader is unexpectely stopped, exit_flag = %d, status = %d", exit_flag, status);
+
 	pthread_cond_broadcast(&start_purge_sign);
 	return NULL;
 }
@@ -670,38 +610,13 @@ pthread_t	purge_tid,	/* Remove old *.dat files		*/
 		dwnldr_tid,	/* Downloader thread			*/
 		stats_tid;	/* Output statistic thread		*/
 pthread_condattr_t condattr;	/* Attributes for purger condition	*/
-struct sockaddr_in remhost = {0};
-int status, netchan = RPC_ANYSOCK;
-
-	/*
-	* Is there a minimum arguments?
-	*/
-	if ( argc < 2 )
-		return usage();
+int status;
 
 	/*
 	 * Process command line arguments
 	 */
-	memset(&runparams, 0, sizeof(runparams));
 	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return status;
-
-	/*
-	 * Create RPC context
-	 */
-	status = inet_aton($ASCPTR(&runparams.host), &remhost.sin_addr);
-	remhost.sin_family = AF_INET;
-	remhost.sin_port = 0;
-
-	if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
-		{
-		$LOG(STS$K_ERROR, "%s. Trying to use TCP, clnt = %08x", clnt_spcreateerror("UDP"), clnt);
-
-		if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
-			return	$LOG(STS$K_ERROR, "%s. Trying to use TCP, clnt = %08x", clnt_spcreateerror("UDP"), clnt);
-		}
-
-	$TRACE(__TFAC__ "RPC client context was initialized, clnt = %08x, %s", clnt, clnt_spcreateerror($ASCPTR(&runparams.host)));
 
 	/*
 	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor
@@ -729,22 +644,19 @@ int status, netchan = RPC_ANYSOCK;
 	if ( status = pthread_cond_init(&start_purge_sign, &condattr) )
 		return $LOG(STS$K_FATAL, "pthread_cond_init() -> %d", status);
 
-	$TRACE(__TFAC__ "Condition attributes were set");	
-
 	/*
 	 * Create torrent folder
 	 */
 	status = mkdir($ASCPTR(&runparams.dir), 0777);
 	if ( status && (errno != EEXIST) )
 		return $LOG(STS$K_FATAL, "Cannot create directory '%s' : %s", $ASCPTR(&runparams.dir), strerror(errno));
-
-	$TRACE(__TFAC__ "Directory '%s' was created", $ASCPTR(&runparams.dir));
+	else	$LOG(STS$K_SUCCESS, "Directory '%.*s' was created", $ASC(&runparams.dir));
 
 	/*
 	 * Open named pipe for get new content_ids
 	 */
 	if ( (pipe_fd = open($ASCPTR(&runparams.pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %s", $ASCPTR(&runparams.pipe_name), strerror(errno));
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %s", $ASC(&runparams.pipe_name), strerror(errno));
 
 	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runparams.pipe_name));
 
@@ -755,6 +667,16 @@ int status, netchan = RPC_ANYSOCK;
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 
+
+	session_settings settings = s.settings();
+	settings.allow_multiple_connections_per_ip = true;
+	settings.ignore_limits_on_local_network = true;
+	s.set_settings(settings);
+
+	//s.settings.allow_multiple_connections_per_ip = true;
+
+
+
 	$TRACE(__TFAC__ "libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
 
 	/*
@@ -764,7 +686,7 @@ int status, netchan = RPC_ANYSOCK;
 		return $LOG(STS$K_FATAL, "Starting downloader failure : %s", strerror(errno));
 
 	/*
-	 * Launch monitor for torrents (displya statistic and remove old torrents)
+	 * Launch monitor for torrents (display statistic and remove old torrents)
 	 */
 	if ( pthread_create(&stats_tid, NULL, tor_monitor, NULL) )
 		return $LOG(STS$K_FATAL, "Starting torrents monitor failure : %s", strerror(errno));
@@ -785,14 +707,13 @@ int status, netchan = RPC_ANYSOCK;
 	/*
 	 * Clean all resources
 	 */
-	close(pipe_fd);
-	rmdir($ASCPTR(&runparams.dir));
-	clnt_destroy (clnt);
 	s.abort();
+
+	close(pipe_fd);
+	remove($ASCPTR(&runparams.pipe_name));
+
+	rmdir($ASCPTR(&runparams.dir));
+
 
 	return STS$K_SUCCESS;
 }
-
-
-
-

@@ -13,9 +13,21 @@
 **	16-SEP-2015	RRL	Fixed incorrect severity status validation in the starlet$log[d]() routines.
 **	 7-OCT-2015	RRL	Added miliseconds in the timestamp, replace time() with clock_gettime ().
 **	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
+**	27-OCT-2015	RRL	Added additional check for length of the string parameters in the __starlet$getparams ();
+**				added NUL byte at end ASC.sts.
+**	29-OCT-2015	RRL	Adopted for Windows.
 **
 **
 */
+
+
+#ifdef	WIN32
+#include	<windows.h>
+#include	<sys/timeb.h>
+
+#define _CRT_SECURE_NO_WARNINGS	1
+
+#endif
 
 #include	<stdio.h>
 #include	<stdarg.h>
@@ -26,8 +38,6 @@
 
 
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-
-
 #include	"StarLet.h"
 
 
@@ -62,7 +72,7 @@ OPTS	*optp;
 	*/
 	for ( i = 1; i < argc; i++ )
 		{
-		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
+//		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
 
 		if ( (*(argp = argv[i]) != '-') && (*(argp = argv[i]) != '/') )
 			{
@@ -86,10 +96,16 @@ OPTS	*optp;
 		*/
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
 			{
-			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
-				$ASCLEN(&optp->name), $ASC(&optp->name) );
+//			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
+//				$ASCLEN(&optp->name), $ASC(&optp->name) );
 
+
+#if WIN32
+			if ( !(strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+#else
 			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+#endif
+
 				break;
 			}
 
@@ -103,24 +119,45 @@ OPTS	*optp;
 			{
 			case OPTS$K_OPT:
 				* ((int *)optp->ptr) = 1;
-				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
+//				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
 				break;
 
 			case	OPTS$K_INT:
 				* ((int *) optp->ptr) = atoi(valp);
-				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
+//				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
 				break;
 
 			case	OPTS$K_STR:
-				((ASC *)optp->ptr)->len  = (unsigned char) strlen(valp);
+				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
 				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
-				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
+				((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
+//				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
 				break;
 
 			default:
 				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
 			}
 		}
+
+
+	for (optp = opts; $ASCLEN(&optp->name); optp++)
+		{
+		switch ( optp->type )
+			{
+			case OPTS$K_OPT:
+				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
+				break;
+
+			case	OPTS$K_INT:
+				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
+				break;
+
+			case	OPTS$K_STR:
+				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
+				break;
+			}
+		}
+
 	return	STS$K_SUCCESS;
 }
 
@@ -159,8 +196,8 @@ struct timespec now;
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
-	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now.tv_sec);
+	____time(&now);
+	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -250,8 +287,8 @@ struct timespec now;
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
-	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now.tv_sec);
+	____time(&now);
+	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -295,10 +332,10 @@ struct timespec now;
 		sev = STS$K_UNDEF;
 
 	/*
-	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
+	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]<FAC>-E:" prefix
 	*/
-	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now.tv_sec);
+	____time(&now);
+	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -341,8 +378,8 @@ struct timespec now;
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
-	clock_gettime(CLOCK_REALTIME, &now);
-	tm_ptr = localtime(&now.tv_sec);
+	____time(&now);
+	tm_ptr = localtime(&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -359,3 +396,24 @@ struct timespec now;
 	return	_sev;
 }
 
+
+
+
+#if 0
+
+
+int	main	(void)
+{
+int	status = STS$K_ERROR;
+QUEUE	que = QUEUE_INITIALIZER;
+
+	$TRACE	("Hello World!");
+	$LOG (STS$K_SUCCESS, "status = %d, Starting ...", status);
+
+	InitializeSRWLock(&que.lock);
+
+
+	return	status;
+}
+
+#endif
