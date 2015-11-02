@@ -199,7 +199,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 				break;
 				}
 
-			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == IOBUFCNT) )
+			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - 1)) )
 				{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
 					{
@@ -433,7 +433,7 @@ unsigned fseq = 0;
 void* send_stream(void *arg)
 {
 int status, count, i, client_sock = *(int*)arg;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {1, 0};
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 struct _stm_buf	*sbuf;
 
@@ -442,17 +442,17 @@ struct _stm_buf	*sbuf;
 	/*
 	 * Set netwotk buffer size
 	 */
-#if 0
+#if 1
 	i = IOBUFSZ * NBUFCNT;
 	if ( setsockopt(client_sock, SOL_SOCKET, SO_SNDBUF, &i, sizeof(i)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_SNDBUF failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 
-	$TRACE(__TFAC__ "Option SO_SNDBUF set");
+	//$TRACE(__TFAC__ "Option SO_SNDBUF set");
 
 	if ( setsockopt(client_sock, SOL_SOCKET, SO_KEEPALIVE, &i, sizeof(i)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_KEEPALIVE failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 
-	$TRACE(__TFAC__ "Option SO_KEEPALIVE set");
+	//$TRACE(__TFAC__ "Option SO_KEEPALIVE set");
 #endif
 	/*
 	 * Send HTTP's header of answer to client

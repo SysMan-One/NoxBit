@@ -150,13 +150,8 @@ typedef	struct	__queue	{
 } QUEUE;
 
 /* Conditional variable handling.  */
-#if WIN32
-	#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
-#else
-	#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
-#endif
 
-
+#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
 
 #pragma	pack	(pop)
 

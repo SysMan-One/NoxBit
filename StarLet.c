@@ -399,13 +399,19 @@ struct timespec now;
 
 
 
-#if 0
+#if __STARLET_DEBUG__
 
 
 int	main	(void)
 {
 int	status = STS$K_ERROR;
-QUEUE	que = QUEUE_INITIALIZER;
+QUEUE	que  = QUEUE_INITIALIZER;
+
+
+	AcquireSRWLockExclusive(&que.lock);
+	ReleaseSRWLockExclusive(&que.lock);
+
+	InitializeSRWLock(&que.lock);
 
 	$TRACE	("Hello World!");
 	$LOG (STS$K_SUCCESS, "status = %d, Starting ...", status);
