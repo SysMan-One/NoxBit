@@ -8,11 +8,16 @@
 
 #include <rpc/rpc.h>
 
-#include <pthread.h>
+#ifdef	WIN32
+	#include <stdint.h>
+#else
+	#include <pthread.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 
 #define STMS_K_MAXCIDLEN 64
 #define STMS_K_MAXTILEN 0xffff

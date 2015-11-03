@@ -30,6 +30,7 @@
 **	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
 **	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
 **	29-OCT-2015	RRL	Adopted for Windows.
+**	 3-NOW-2015	RRL	Added #include	<sys/timeb.h> to help compilation under M$ VC++.
 **
 **
 */
@@ -61,14 +62,9 @@ extern "C" {
 #pragma	pack	(push)
 #pragma	pack	()
 
-
-
-
 #if WIN32
 #define inline	__inline
 #endif
-
-
 
 #ifdef WIN32
 struct	timespec {
@@ -134,24 +130,44 @@ typedef	struct	__ile3	{
 #pragma	pack (push)
 #pragma	pack	(8)
 
+/*
+** Special type is supposed to be used as a part of complex types. Typical usage is:
+** struct my_buffer {
+**	ENTRY	links;	// A part to be used by $INSQ/$REMQ macroses
+**	
+**	unsigned short	buflen,
+**			bufsz;
+**	char	*pbuf;
+**}
+*/
 typedef	struct	__entry	{
-	struct	__entry * left, * right;
+	struct	__entry *left,	/* References (address) to left and right elements in the queue */
+			*right;	/* NULL if the element is first or last in the queue		*/
 } ENTRY;
 
+
+/*
+** Special data type to help organize of duble-linked lists (queues).
+*/
 typedef	struct	__queue	{
-	ENTRY		*head, *tail;
+	ENTRY		*head, *tail;	/* An addresses of first and last element of the queue */
 
 #if WIN32
-	SRWLOCK		lock;
+	SRWLOCK		lock;		/* A spinlock to coordinate an access to the head and tail*/
 #else
 	int		lock;
 #endif
 
-	unsigned	count;
+	unsigned	count;		/* An actual elements/entries count in the queue	*/
 } QUEUE;
 
-/* Conditional variable handling.  */
-
+/* Macro to initialize a QUEUE object with defaults. Typical usage is:
+ * void ZZtop (void)
+ * {
+ * QUEUE que = QUEUE_INITIALIZER;
+ *  ...
+ * }
+ */
 #define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
 
 #pragma	pack	(pop)

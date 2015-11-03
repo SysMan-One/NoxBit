@@ -16,6 +16,7 @@
 **	27-OCT-2015	RRL	Added additional check for length of the string parameters in the __starlet$getparams ();
 **				added NUL byte at end ASC.sts.
 **	29-OCT-2015	RRL	Adopted for Windows.
+**	 3-NOV-2015	RRL	Changes to reduce warnings under M$ VC.
 **
 **
 */
@@ -190,7 +191,7 @@ void	__starlet$dumphex	(
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
 	out[128];
 unsigned char *srcp = (unsigned char *) src, low, high;
-unsigned olen, i, j;
+int olen, i, j;
 struct tm *tm_ptr;
 struct timespec now;
 
@@ -198,7 +199,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime((time_t *)&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -289,7 +290,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime((time_t *) &now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -336,7 +337,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]<FAC>-E:" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime((time_t *)&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
@@ -380,7 +381,7 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime(&now);
+	tm_ptr = localtime((time_t *)&now);
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
