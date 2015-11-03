@@ -132,7 +132,7 @@ pthread_cond_t	rest_dloader_sign = PTHREAD_COND_INITIALIZER;	/* For sent signal 
 pthread_mutex_t rest_mutex = PTHREAD_MUTEX_INITIALIZER;		/* Sinchronize monitor and main thread				*/
 int exit_flag = 0;						/* Flag to allow working Downloader monitor thread		*/
 
-std::list<PROC_INFO*> agents;					/* Contains list of child Agent processes and its content_id	*/
+std::list<PROC_INFO> agents;					/* Contains list of child Agent processes and its content_id	*/
 
 
 /*
@@ -178,29 +178,28 @@ char cid[STMS_K_MAXCIDLEN + 1];
 		/*
 		 * Find process with si_pid in list and delete
 		 */
-		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+		for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 		{
-			if ( (*it)->pid == siginfo->si_pid )
+			if ( it->pid == siginfo->si_pid )
 			{
 				/*
 				 * Destroy zombi process
 				 */
-				waitpid((*it)->pid, &status, WNOHANG);
+				waitpid(it->pid, &status, WNOHANG);
 
 				/*
 				 * Delete process info about agent from list
 				 */
-				strncpy(cid, (*it)->content_id, STMS_K_MAXCIDLEN);
-				agents.remove(*it);
-				free(*it);
+				strncpy(cid, it->content_id, STMS_K_MAXCIDLEN);
+				agents.erase(it);
 
 				/*
 				 * Find another agents with same content_id
 				 */
 				status = 0;
-				for (std::list<PROC_INFO*>::iterator itc = agents.begin(); itc != agents.end(); ++itc)
+				for (std::list<PROC_INFO>::iterator itc = agents.begin(); itc != agents.end(); ++itc)
 				{
-					if ( status = !strncmp((*itc)->content_id, cid, STMS_K_MAXCIDLEN) )
+					if ( status = !strncmp(itc->content_id, cid, STMS_K_MAXCIDLEN) )
 						break;
 				}
 
@@ -213,7 +212,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				/*
 				 * Send content id to Downloader for stop downloading
 				 */
-				if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
+				if ( (status = write(downloader.fd, it->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
 				{
 					close(downloader.fd);
 					remove($ASCPTR(&runparams.pipe_name));
@@ -223,7 +222,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				}
 
 				$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-				       (*it)->content_id, $ASC(&runparams.pipe_name));
+				       it->content_id, $ASC(&runparams.pipe_name));
 
 				break;
 			}
@@ -384,7 +383,7 @@ int status;
 			/*
 			 * Open Named Pipe for sending content_id
 			 */
-			$TRACE(__TFAC__ "Downloader forked with PID=%d", downloader.pid);
+			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
 			downloader.ppid = getpid();
 
 			if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
@@ -392,7 +391,7 @@ int status;
 					    $ASC(&runparams.pipe_name), strerror(errno));
 	}
 
-	return $LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
+	return STS$K_SUCCESS;
 }
 
 
@@ -433,7 +432,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_init() -> %d", status);
 	else $TRACE(__TFAC__ "Monitor condition attributes were set");
 
-	for (int i = 0; !exit_flag && (i < RSTCOUNT); i++)
+	for (int i = 0; !exit_flag && (i < RSTCOUNT); )
 	{
 		/*
 		 * It's first start ?
@@ -466,16 +465,17 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 			if ( (status = start_downloader_process()) != STS$K_SUCCESS )
 			{
 				$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in %d seconds", delta.tv_sec);
+				i++;
 				continue;
 			}
 			else
-			{
+			{				
 				/*
 				 * Send all requested content_ids (existing Agents)
 				 */
-				for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
+				for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 				{
-					if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
+					if ( (status = write(downloader.fd, it->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
 					{
 						$LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %s",
 								$ASC(&runparams.pipe_name), strerror(errno));
@@ -483,7 +483,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 					}
 
 					$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-					       (*it)->content_id, $ASC(&runparams.pipe_name));
+					       it->content_id, $ASC(&runparams.pipe_name));
 				}
 			}
 		}
@@ -516,7 +516,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO *agent;
+PROC_INFO agent;
 
 	/*
 	 *  Is downloader started successfully?
@@ -527,20 +527,20 @@ PROC_INFO *agent;
 	/*
 	 * Allocate amd zeroing memory for process's info area
 	 */
-	if ( !(agent = (PROC_INFO*) malloc(sizeof(PROC_INFO))) )
-		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof(PROC_INFO), strerror(errno));
+	//if ( !(agent = (PROC_INFO*) malloc(sizeof(PROC_INFO))) )
+//		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof(PROC_INFO), strerror(errno));
 
-	memset(agent, 0, sizeof(PROC_INFO));
+	memset(&agent, 0, sizeof(PROC_INFO));
 
 	/*
 	 * Save content_id of Agent
 	 */
-	strncpy(agent->content_id, content_id, STMS_K_MAXCIDLEN);
+	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
 
 	/*
 	 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
 	 */
-	switch ( agent->pid = fork() )
+	switch ( agent.pid = fork() )
 	{
 		/* On any error */
 		case -1:
@@ -566,7 +566,7 @@ PROC_INFO *agent;
 
 			/* Main branch */
 			default:
-				$LOG(STS$K_INFO, "STM-Agent forked with PID = %d", agent->pid);
+				$LOG(STS$K_INFO, "STM-Agent forked with PID = %d", agent.pid);
 				agents.push_back(agent);
 		}
 
@@ -711,8 +711,8 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		 * If this content_id already downloading - just start Agent
 		 */
 		status = 0;
-		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
-			if ( status = !strncmp((*it)->content_id, $ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN) )
+		for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
+			if ( status = !strncmp(it->content_id, $ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN) )
 			{
 				$TRACE(__TFAC__ "CID '%.*s' has been already downloading", $ASC(&runparams.cid));
 			}
