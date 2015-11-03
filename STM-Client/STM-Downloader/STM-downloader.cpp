@@ -613,8 +613,7 @@ int status;
 	/*
 	 * Process command line arguments
 	 */
-	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
-		return status;
+	__starlet$getparams(argc, argv, optstbl);
 
 	/*
 	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor

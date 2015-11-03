@@ -242,7 +242,7 @@ void* scan_dir (void *arg)
 {
 DIR     *dir;
 struct  dirent *dent;
-char    *dirname = (char*)arg, filename[NAME_MAX], fspec2[NAME_MAX] = {0};
+char    *dirname = (char*)arg, fname[NAME_MAX], fspec2[NAME_MAX] = {0};
 FILE    *file;
 struct stat	sb, __sb2 = {0};
 int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
@@ -286,11 +286,11 @@ unsigned fseq = 0;
 		if ( !strstr(dent->d_name, ".dat") || strncasecmp(dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
 			continue;
 
-		sprintf(filename, "%s/%s", dirname, dent->d_name);
+		sprintf(fname, "%s/%s", dirname, dent->d_name);
 
-		if ( stat(filename, &sb) )
+		if ( stat(fname, &sb) )
 		{
-			$LOG(STS$K_ERROR, "[%d/%s] : stat('%s') -> %d", pid, $ASCPTR(&runparams.cid), filename, errno);
+			$LOG(STS$K_ERROR, "[%d/%s] : stat('%s') -> %d", pid, $ASCPTR(&runparams.cid), fname, errno);
 			continue;
 		}
 
@@ -302,7 +302,7 @@ unsigned fseq = 0;
 		 * Store status block of the current file
 		 */
 		__sb2 = sb;
-		strcpy(fspec2, filename);
+		strcpy(fspec2, fname);
 	}
 
 	closedir(dir);
@@ -311,8 +311,7 @@ unsigned fseq = 0;
 	 * Open next file in directory
 	 */
 	if ( fspec2[0] )
-	{
-		char buf [ 32 ], *cp;
+	{		
 
 		if ( cp = strstr(fspec2, "---") )
 		{
@@ -386,22 +385,22 @@ unsigned fseq = 0;
 			/*
 			 * Open next file in directory
 			 */
-			sprintf(filename, "%s/%s", dirname, event->name);
-			if ( !(file = fopen(filename, "rb")) )
+			sprintf(fname, "%s/%s", dirname, event->name);
+			if ( !(file = fopen(fname, "rb")) )
 			{
-				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
+				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fname, strerror(errno));
 				continue;
 			}
 
 			/*
 			 *  Reading file to stream buffer
 			 */
-			$TRACE(__TFAC__ "[%d/%s] : File '%s' is opened.", pid, $ASCPTR(&runparams.cid), filename);
+			$TRACE(__TFAC__ "[%d/%s] : File '%s' is opened.", pid, $ASCPTR(&runparams.cid), fname);
 			if ( read_stream4dat(file) == STS$K_ERROR )
-				$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
+				$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fname, strerror(errno));
 
 			fclose(file);
-			$TRACE(__TFAC__ "[%d/%s] : File '%s' is closed.", pid, $ASCPTR(&runparams.cid), filename);
+			$TRACE(__TFAC__ "[%d/%s] : File '%s' is closed.", pid, $ASCPTR(&runparams.cid), fname);
 		}
 	}
 
@@ -561,8 +560,7 @@ pthread_condattr_t condattr;
 	/*
 	 * Process command line arguments
 	 */
-	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
-		return status;
+	__starlet$getparams(argc, argv, optstbl);
 
 	/*
 	 * Get client socket descriptor, form directory

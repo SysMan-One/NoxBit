@@ -69,7 +69,7 @@ runparams =
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/dwnldr-pipe")},
-		60,
+		120,
 		1,
 		6881,
 		6889,
@@ -424,7 +424,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 	/*
 	 * Set condition attributes
 	 */
-	if ( status = pthread_condattr_init (&condattr) )
+	if ( status = pthread_condattr_init(&condattr) )
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_init() -> %d", status);
 	else if ( status = pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) )
 		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_setclock() -> %d", status);
@@ -516,19 +516,13 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent;
+PROC_INFO agent = {0};
 
 	/*
 	 *  Is downloader started successfully?
 	 */
 	if ( !downloader.pid )
 		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
-
-	/*
-	 * Allocate amd zeroing memory for process's info area
-	 */
-	//if ( !(agent = (PROC_INFO*) malloc(sizeof(PROC_INFO))) )
-//		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof(PROC_INFO), strerror(errno));
 
 	memset(&agent, 0, sizeof(PROC_INFO));
 
@@ -609,8 +603,7 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	/*
 	 * Process command line arguments
 	 */
-	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
-		return status;
+	__starlet$getparams(argc, argv, optstbl);
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents
