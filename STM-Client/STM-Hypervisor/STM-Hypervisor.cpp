@@ -750,5 +750,5 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	}
 
 	close(sock);
-	return status;
+	return EXIT_SUCCESS;
 }
