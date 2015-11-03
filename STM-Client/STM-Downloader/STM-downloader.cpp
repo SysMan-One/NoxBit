@@ -398,15 +398,15 @@ unsigned a_olen, c_olen;
 			 * Output statistic of torrent
 			 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
 			 */
-//			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
-//					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-//					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
+			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
+					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
+					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 
 			/*
 			 * Remove old torrent
 			 */
 			time(&now);
-			past = now - (13 * runparams.keep);
+			past = now - (2 * runparams.keep);
 
 			if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
 			{

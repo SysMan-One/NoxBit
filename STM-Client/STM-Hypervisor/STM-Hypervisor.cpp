@@ -384,7 +384,7 @@ int status;
 			/*
 			 * Open Named Pipe for sending content_id
 			 */
-			$TRACE(__TFAC__ "Downloader forked with PID=%d", downloader.pid);
+			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
 			downloader.ppid = getpid();
 
 			if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
@@ -392,7 +392,7 @@ int status;
 					    $ASC(&runparams.pipe_name), strerror(errno));
 	}
 
-	return $LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
+	return STS$K_SUCCESS;
 }
 
 

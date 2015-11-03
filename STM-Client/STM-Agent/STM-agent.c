@@ -36,8 +36,8 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"STMAGENT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "STMAGENT"		/* Special prefix for $TRACE				*/
+#define		__FAC__	"AGENT"			/* Enable empty FAC prefix				*/
+#define		__TFAC__ "AGENT"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
