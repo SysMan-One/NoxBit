@@ -265,7 +265,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( (dir = opendir($ASCPTR(&runparams.dir))) )
 		{
 			time(&now);
-			past = now - (13*runparams.keep);
+			past = now - runparams.keep;
 
 			while ( (dent = readdir(dir)) && !exit_flag )
 			{
@@ -406,7 +406,7 @@ unsigned a_olen, c_olen;
 			 * Remove old torrent
 			 */
 			time(&now);
-			past = now - (2 * runparams.keep);
+			past = now - runparams.keep;
 
 			if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
 			{

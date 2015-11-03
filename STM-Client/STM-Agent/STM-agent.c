@@ -201,6 +201,9 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 				break;
 			}
 
+			/*
+			 * Number of busy buffers is 12.5% / 25% / 50% / 75% / 100%
+			 */
 			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - 1)) )
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
@@ -243,7 +246,7 @@ char    *dirname = (char*)arg, filename[NAME_MAX], fspec2[NAME_MAX] = {0};
 FILE    *file;
 struct stat	sb, __sb2 = {0};
 int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
-char	n_buf[n_sz + NAME_MAX + 1];
+char	n_buf[n_sz + NAME_MAX + 1], buf [32], *cp;
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
 unsigned fseq = 0;
@@ -304,7 +307,9 @@ unsigned fseq = 0;
 
 	closedir(dir);
 
-	/* Open next file in directory */
+	/*
+	 * Open next file in directory
+	 */
 	if ( fspec2[0] )
 	{
 		char buf [ 32 ], *cp;
@@ -314,7 +319,7 @@ unsigned fseq = 0;
 			if ( sscanf(cp, "---%08[^\n.]", buf) )
 				fseq = atoi(buf);
 
-			$TRACE("[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runparams.cid), fspec2, fseq);
+			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runparams.cid), fspec2, fseq);
 		}
 
 		if ( !(file = fopen(fspec2, "rb"))  )
@@ -330,7 +335,6 @@ unsigned fseq = 0;
 			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runparams.cid), fspec2);
 		}
 	}
-
 
 	/*
 	 * Now we start reading files by using inotify
@@ -364,15 +368,11 @@ unsigned fseq = 0;
 			if ( !strstr(event->name, ".dat") || strncasecmp(event->name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
 				continue;
 
-
-			{
-			char buf [ 32 ], *cp;
-
 			if ( cp = strstr(event->name, "---") )
 			{
 				if ( sscanf(cp, "---%08[^\n.]", buf) )
 				{
-					$TRACE("Current Seq. No = %d, new Seq. No = %s", fseq, buf);
+					$TRACE(__TFAC__ "[%d/%s] : Current Seq. No = %d, new Seq. No = %s", pid, $ASCPTR(&runparams.cid), fseq, buf);
 
 					if ( fseq > atoi(buf) )
 					{
@@ -382,9 +382,6 @@ unsigned fseq = 0;
 					else	fseq = atoi(buf);
 				}
 			}
-		}
-
-
 
 			/*
 			 * Open next file in directory
@@ -395,10 +392,11 @@ unsigned fseq = 0;
 				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 				continue;
 			}
+
 			/*
 			 *  Reading file to stream buffer
 			 */
-
+			$TRACE(__TFAC__ "[%d/%s] : File '%s' is opened.", pid, $ASCPTR(&runparams.cid), filename);
 			if ( read_stream4dat(file) == STS$K_ERROR )
 				$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), filename, strerror(errno));
 
@@ -478,7 +476,7 @@ struct _stm_buf	*sbuf;
 		 */
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
-			//$TRACE(__TFAC__ "[%d/%s] : No ready buffer to send, waiting", pid, $ASCPTR(&runparams.cid));
+			$TRACE(__TFAC__ "[%d/%s] : No buffer to send, waiting...", pid, $ASCPTR(&runparams.cid));
 
 			/*
 			 * Start waiting for <buf_delay> time interval.
@@ -501,7 +499,6 @@ struct _stm_buf	*sbuf;
 				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start sending' signal", pid, $ASCPTR(&runparams.cid));
 		}
 
-
 		/*
 		 * Send portion to terminal
 		 */
@@ -522,9 +519,9 @@ struct _stm_buf	*sbuf;
 		}
 
 		/*
-		 * Number of free bufs more is 50% / 75% / 90% - send signal
+		 * Number of free bufs 100% / 90% / 75% / 50% - send signal
 		 */
-		if ( (count == IOBUFCNT) || (count == IOBUFCNT/2) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == (IOBUFCNT-IOBUFCNT/10)) )
+		if ( (count == (IOBUFCNT - 1)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{

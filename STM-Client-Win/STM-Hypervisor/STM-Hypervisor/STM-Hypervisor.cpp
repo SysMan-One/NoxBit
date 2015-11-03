@@ -29,7 +29,6 @@
  * Defines and includes for enable extend trace and logging
  */
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
-//#define		_DEBUG			/* Turn ON additional debugging output of the $LOG	*/
 #define		__FAC__	"HPVISOR"		/* Faclitity prefix for the $LOG stuff			*/
 #define		__TFAC__ "HPVISOR:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
@@ -120,8 +119,7 @@ typedef struct proc_info
 {
     DWORD	pid;						/* pid of process						*/
     HANDLE	hPipe;						/* store descriptor of named pipe for Downloader/Agents		*/
-    char	content_id[STMS_K_MAXCIDLEN],			/* content_id							*/
-		mbz;						/* Must Be Zero							*/
+    char	content_id[STMS_K_MAXCIDLEN+1];			/* content_id							*/
 } PROC_INFO;
 
 PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
@@ -142,94 +140,6 @@ int usage ()
 	return STS$K_WARN;
 }
 
-
-/*
- * Signal handler for catching finish signal from childes
- *
-void signal_handler(int sig, siginfo_t *siginfo, void *context)
-{
-int status = 0;
-char cid[STMS_K_MAXCIDLEN];
-
-	$TRACE(__TFAC__ "Signal received, sending PID -- %d, processing...", siginfo->si_pid);
-
-	/*
-	 * Check which child process finished
-	 *
-	if ( siginfo->si_pid == downloader.pid )
-	{
-		/*
-		 * Destroy zombie Downloader process and wait until it will be stopped
-		 *
-		downloader.pid = 0;
-		waitpid(siginfo->si_pid, &status, 0);
-
-		/*
-		 * Send signal to downloader monitor
-		 *
-		pthread_cond_signal(&rest_dloader_sign);
-
-	}
-	else /* One of STM-Agents processes finished 
-	{
-		/*
-		 * Find process with si_pid in list and delete
-		 *
-		for (std::list<PROC_INFO*>::iterator it = agents.begin(); it != agents.end(); ++it)
-		{
-			if ( (*it)->pid == siginfo->si_pid )
-			{
-				/*
-				 * Destroy zombi process
-				 *
-				waitpid((*it)->pid, &status, WNOHANG);
-
-				/*
-				 * Delete process info about agent from list
-				 *
-				strncpy(cid, (*it)->content_id, STMS_K_MAXCIDLEN);
-				agents.remove(*it);
-				free(*it);
-
-				/*
-				 * Find another agents with same content_id
-				 *
-				status = 0;
-				for (std::list<PROC_INFO*>::iterator itc = agents.begin(); itc != agents.end(); ++itc)
-				{
-					if ( status = !strncmp((*itc)->content_id, cid, STMS_K_MAXCIDLEN) )
-						break;
-				}
-
-				/*
-				 * Before sending content_id to Downloader check if it was not broken or Agents with the same id exist
-				 *
-				if ( !downloader.pid || status )
-					break;
-
-				/*
-				 * Send content id to Downloader for stop downloading
-				 *
-				if ( (status = write(downloader.fd, (*it)->content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
-				{
-					close(downloader.fd);
-					remove($ASCPTR(&runparams.pipe_name));
-					$LOG(STS$K_ERROR, "Writing %u(%d) octets to Named pipe  '%.*s' : %s",
-								STMS_K_MAXCIDLEN, status, $ASC(&runparams.pipe_name), strerror(errno));
-					break;
-				}
-
-				$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-				       (*it)->content_id, $ASC(&runparams.pipe_name));
-
-				break;
-			}
-		}
-	}
-
-	$TRACE(__TFAC__ "Signal (PID -- %d) processing finished", siginfo->si_pid);
-}
-*/
 		
 /*
  *++
@@ -381,10 +291,12 @@ PROCESS_INFORMATION pi;
 		&pi) )				// pointer to PROCESS_INFORMATION structure
 	{
 		CloseHandle(downloader.hPipe);
-		return $LOG(STS$K_FATAL, "Starting STM-Downloader process failure : %d", GetLastError());	
+		return $LOG(STS$K_FATAL, "CreateProcess('STM-Downloader.exe') : %d", GetLastError());	
 	}
 
 	downloader.pid = pi.dwProcessId;
+
+	$LOG(STS$K_SUCCESS, "Downloader was started with pid=%d", downloader.pid);
 			
 	/*
 	 * Wait until STM-Downloader open Named Pipe
@@ -682,39 +594,19 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 		 *	2. Find param r_h and get it value
 		 *	3. Get content_id
 		 */
-		if ( (tmp = strstr(buf, " HTTP/")) == NULL )
+		if ( status = sscanf(buf, "GET /%64[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runparams.cid), $ASCPTR(&runparams.host)))
 		{
-			$LOG(STS$K_ERROR, "Ill formed request URL '%s'", buf);
+			$ASCLEN(&runparams.cid) = (unsigned char) strnlen($ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN);
+
+			if ( status == 2 )
+				$ASCLEN(&runparams.host) = (unsigned char) strnlen($ASCPTR(&runparams.host), ASC$K_SZ);
+		}
+		else
+		{
+			$LOG(STS$K_ERROR, "Illformed request URL '%s'", buf);
 			closesocket(client_sock);
 			continue;
 		}
-		*tmp = '\0';
-
-		if ( (tmp = strstr(buf, "GET /")) == NULL )
-		{
-			$LOG(STS$K_ERROR, "Non-supported method in the URL '%s'", buf);
-			closesocket(client_sock);
-			continue;
-		}
-
-		/*
-		 * Try to find params section
-		 */
-		if ( tmp = strchr(buf, '?') )
-		{
-			if ( tmp = strstr(buf, RPC_HOST) )
-			{
-				tmp = strstr(tmp, "=");
-				$ASCLEN(&runparams.host) = sprintf($ASCPTR(&runparams.host), "%s", tmp+1);
-			}
-			else $LOG(STS$K_WARN, "Unknown parameter name");
-
-			tmp = strchr(buf, '?');
-			*tmp = '\0';
-		}
-
-		tmp = strchr(buf, '/');
-		$ASCLEN(&runparams.cid) = sprintf($ASCPTR(&runparams.cid), "%s", tmp+1);
 
 		$TRACE(__TFAC__ "Requested CID = '%.*s', host = '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.host));
 

@@ -63,7 +63,8 @@ int	__starlet$getparams	(
 			OPTS *	opts
 			)
 {
-int	i, argslen;
+int	i;
+size_t	argslen;
 char	*argp, *valp;
 OPTS	*optp;
 

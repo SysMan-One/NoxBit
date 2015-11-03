@@ -36,6 +36,7 @@
 
 #if WIN32
 #include	<WinBase.h>
+#include	<sys/timeb.h>
 
 #define _CRT_SECURE_NO_WARNINGS	1
 #endif
