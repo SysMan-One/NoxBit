@@ -1,761 +1,425 @@
-
-
 /*
-
 **  Abstract: Utility routines
-
 **
-
 **  Author: Ruslan R. Laishev
-
 **
-
 **  Creation date: 20-AUG-2015
-
 **
-
 **  Modification history:
-
 **
-
 **	25-AUG-2015	RRL	Restored from memory after deletion.
-
 **	 1-SEP-2015	RRL	Added startlet$dumphex().
-
 **	11-SEP-2015	RRL	Some cosmetic changes, added some piece of routine's description.
-
 **	16-SEP-2015	RRL	Fixed incorrect severity status validation in the starlet$log[d]() routines.
-
 **	 7-OCT-2015	RRL	Added miliseconds in the timestamp, replace time() with clock_gettime ().
-
 **	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
-
 **	27-OCT-2015	RRL	Added additional check for length of the string parameters in the __starlet$getparams ();
-
 **				added NUL byte at end ASC.sts.
-
 **	29-OCT-2015	RRL	Adopted for Windows.
-
 **
-
 **
-
 */
 
 
-
 #ifdef	WIN32
-
 #include	<windows.h>
-
 #include	<sys/timeb.h>
-
 
 #define _CRT_SECURE_NO_WARNINGS	1
 
-
 #endif
 
-
 #include	<stdio.h>
-
 #include	<stdarg.h>
-
 #include	<time.h>
-
 #include	<ctype.h>
-
 #include	<string.h>
-
 #include	<stdlib.h>
 
 
-
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-
 #include	"StarLet.h"
 
 
-
 /*
-
  *
-
  *  Description: processing command line arguments to extract parameters according of options table;
-
  *		performs basic syntax checking, copy options values to local storage for using at run-time.
-
  *  Input:
-
  *	argc:	an argument count
-
  *	argv:	an array of command line options
-
  *	opts:	options' table, address of array terminated by 'NUL' entry
-
  *
-
  *  Output:
-
  *	fills the 'runparams' vector by option
-
  *
-
  *  Return:
-
  *	SS$_NORMAL
-
  *
-
  */
-
 int	__starlet$getparams	(
-
 			int	argc,
-
 			char *	argv[],
-
 			OPTS *	opts
-
 			)
-
 {
-
 int	i, argslen;
-
 char	*argp, *valp;
-
 OPTS	*optp;
 
-
 	/*
-
 	* We expect to see opts in form: -<options_name>=<options_value>
-
 	*/
-
 	for ( i = 1; i < argc; i++ )
-
 		{
-
 //		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
 
-
 		if ( (*(argp = argv[i]) != '-') && (*(argp = argv[i]) != '/') )
-
 			{
-
 			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
-
 			continue;
-
 			}
-
 
 		if ( valp = strchr(++argp, '=') )
-
 			{
-
 			argslen = valp - argp;
-
 			valp++;
-
 			}
-
 		else	{
-
 			argslen = strlen(argp);
-
 			valp = NULL;
-
 			}
-
 
 		/*
-
 		* Compare a given from command line option name against options list,
-
 		* we expect that options list is terminated by zero-length entry
-
 		*/
-
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
-
 			{
-
 //			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
-
 //				$ASCLEN(&optp->name), $ASC(&optp->name) );
 
 
-
 #if WIN32
-
 			if ( !(strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
-
 #else
-
 			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
-
 #endif
 
-
 				break;
-
 			}
-
 
 		if ( !$ASCLEN(&optp->name) )
-
 			{
-
 			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argv[i]);
-
 			continue;
-
 			}
-
 
 		switch ( optp->type )
-
 			{
-
 			case OPTS$K_OPT:
-
 				* ((int *)optp->ptr) = 1;
-
 //				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
-
 				break;
-
 
 			case	OPTS$K_INT:
-
 				* ((int *) optp->ptr) = atoi(valp);
-
 //				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
-
 				break;
-
 
 			case	OPTS$K_STR:
-
 				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
-
 				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
-
 				((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
-
 //				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
-
 				break;
 
-
 			default:
-
 				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
-
 			}
-
 		}
-
 
 
 	for (optp = opts; $ASCLEN(&optp->name); optp++)
-
 		{
-
 		switch ( optp->type )
-
 			{
-
 			case OPTS$K_OPT:
-
 				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
-
 				break;
-
 
 			case	OPTS$K_INT:
-
 				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
-
 				break;
-
 
 			case	OPTS$K_STR:
-
 				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
-
 				break;
-
 			}
-
 		}
 
-
 	return	STS$K_SUCCESS;
-
 }
 
 
-
 /*
-
  *++
-
  *  Description: dump byte array to sys$output in hex, is supposed to be called indirectly by $DUMPHEX macro.
-
  *
-
  * Input:
-
  *	__fi:	A file name or module name string
-
  *	__li:	Line number in the sourve file
-
  *	src:	A pointer to source buffer  do be dumped
-
  *	srclen:	A Length of the source buffer
-
  *
-
  * Output:
-
  *	NONE
-
  * Return:
-
  *	NONE
-
  *
-
  *--
-
  */
-
 void	__starlet$dumphex	(
-
 		char *	__fi,
-
 		unsigned	__li,
-
 		void *	src,
-
 		unsigned short	srclen
-
 			)
-
 {
-
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
-
 	out[128];
-
 unsigned char *srcp = (unsigned char *) src, low, high;
-
 unsigned olen, i, j;
-
 struct tm *tm_ptr;
-
 struct timespec now;
 
-
 	/*
-
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
-
 	*/
-
 	____time(&now);
-
 	tm_ptr = localtime(&now);
 
-
 	olen = sprintf (out, lfmt,
-
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
-
 		__fi, __li);
 
-
 	puts(out);
-
 
 	memset(out, ' ', sizeof(out));
 
-
 	/*
-
 	** Format variable part of string line
-
 	*/
-
 	for (i = 0; i < ((srclen / 16));  i++)
-
 		{
-
 		olen = sprintf(out, "\t+%04x:  ", i * 16);
-
 		memset(out + olen, ' ', sizeof(out) - olen);
-
 
 		for (j = 0; j < 16; j++, srcp++)
-
 			{
-
 			high = (*srcp) >> 4;
-
 			low = (*srcp) & 0x0f;
 
-
 			out[olen + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
-
 			out[olen + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
 
-
 			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
-
 			}
 
-
 		out[sizeof(out) - 1] = '\0';
-
 		puts (out);
-
 		}
-
 
 	if ( srclen % 16 )
-
 		{
-
 		olen = sprintf(out, "\t+%04x  ", i * 16);
-
 		memset(out + olen, ' ', sizeof(out) - olen);
 
-
 		for (j = 0; j < srclen % 16; j++, srcp++)
-
 			{
-
 			high = (*srcp) >> 4;
-
 			low = (*srcp) & 0x0f;
 
-
 			out[olen + j * 3] = high + ((high < 10) ? '0' : 'a' - 10);
-
 			out[olen + j * 3 + 1] = low + ((low < 10) ? '0' : 'a' - 10);
 
-
 			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
-
 			}
 
-
 		out[sizeof(out) - 1] = '\0';
-
 		puts (out);
-
 		}
-
 }
 
 
-
 /*
-
  *++
-
  *  Description: print to sys$output a programm trace information, supposed to be called from
-
  *		$TRACE 	macro.
-
  *
-
  * Input:
-
  *	fmt:	A format string
-
  *	__fi:	A file name or module name string
-
  *	__li:	Line number in the source file
-
  *	...	Format string arguments
-
  * Output:
-
  *	NONE
-
  * Return:
-
  *	NONE
-
  *
-
  *--
-
  */
-
 
 void	starlet$trace	(
-
 		const char *	fmt,
-
 		const char *	__fi,
-
 		unsigned	__li,
-
 			...
-
 			)
-
 {
-
 va_list arglist;
-
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] "}, out[1024];
-
 unsigned olen;
-
 struct tm *tm_ptr;
-
 struct timespec now;
 
-
 	/*
-
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
-
 	*/
-
 	____time(&now);
-
 	tm_ptr = localtime(&now);
 
-
 	olen = sprintf (out, lfmt,
-
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
-
 		__fi, __li);
 
-
 	/*
-
 	** Format variable part of string line
-
 	*/
-
 	va_start (arglist, __li);
-
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
-
 	va_end (arglist);
-
 
 	puts (out);
-
 }
 
-
 /*
-
  *
-
  */
-
 const char severity[STS$K_UNDEF + 1][16] = { "-W:", "-S:", "-E:", "-I:", "-F:", "-?:"};
 
-
 unsigned	starlet$log
-
 			(
-
 		const char *	fac,
-
 		unsigned	sev,
-
 		const char *	fmt,
-
 			...
-
 			)
 
-
 {
-
 va_list arglist;
-
 char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %%%s%3s", out[1024];
-
 unsigned olen, _sev = sev;
-
 struct tm *tm_ptr;
-
 struct timespec now;
 
-
 	/*
-
 	** Some sanity check
-
 	*/
-
 	if ( !($ISINRANGE(sev, STS$K_WARN, STS$K_FATAL)) )
-
 		sev = STS$K_UNDEF;
 
-
 	/*
-
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]<FAC>-E:" prefix
-
 	*/
-
 	____time(&now);
-
 	tm_ptr = localtime(&now);
 
-
 	olen = sprintf (out, lfmt,
-
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
-
 		fac, severity[sev]);
 
-
 	va_start (arglist, fmt);
-
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
-
 	va_end (arglist);
-
 
 	puts(out);
 
-
 	return	_sev;
-
 }
-
 
 
 unsigned	starlet$logd
-
 			(
-
 		const char *	fac,
-
 		unsigned	sev,
-
 		const char *	fmt,
-
 		const char *	__fi,
-
 		unsigned	__li,
-
 			...
-
 			)
 
-
 {
-
 va_list arglist;
-
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] %%%s%3s"}, out[1024];
-
 unsigned olen, _sev = sev;
-
 struct tm *tm_ptr;
-
 struct timespec now;
 
-
 	/*
-
 	** Some sanity check
-
 	*/
-
 	if ( !($ISINRANGE(sev, STS$K_WARN, STS$K_FATAL)) )
-
 		sev = STS$K_UNDEF;
 
-
 	/*
-
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
-
 	*/
-
 	____time(&now);
-
 	tm_ptr = localtime(&now);
 
-
 	olen = sprintf (out, lfmt,
-
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
-
 		__fi, __li, fac, severity[sev]);
 
-
 	va_start (arglist, __li);
-
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
-
 	va_end (arglist);
-
 
 
 	puts(out);
 
-
 	return	_sev;
-
 }
 
 
 
 
-
-#if 0
-
+#if __STARLET_DEBUG__
 
 
 int	main	(void)
-
 {
-
 int	status = STS$K_ERROR;
+QUEUE	que  = QUEUE_INITIALIZER;
 
-QUEUE	que = QUEUE_INITIALIZER;
 
+	AcquireSRWLockExclusive(&que.lock);
+	ReleaseSRWLockExclusive(&que.lock);
+
+	InitializeSRWLock(&que.lock);
 
 	$TRACE	("Hello World!");
-
 	$LOG (STS$K_SUCCESS, "status = %d, Starting ...", status);
-
 
 	InitializeSRWLock(&que.lock);
 
 
-
 	return	status;
-
 }
 
-
 #endif
-

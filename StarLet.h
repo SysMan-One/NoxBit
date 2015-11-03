@@ -1,1433 +1,796 @@
-
-
 #ifdef WIN32
-
 	#pragma once
-
 	#define WIN32_LEAN_AND_MEAN             // Exclude rarely-used stuff from Windows headers
-
 #endif
-
 
 /*
-
 **  Abstract: An API declaration for the StarLet$Utils stuff ...
-
 **
-
 **  Author: Ruslan R. Laishev
-
 **
-
 **  Creation date: 20-AUG-2015
-
 **
-
 **  Modification history:
-
 **
-
 **	21-AUG-2015	RRL	Added $ISINRANGE macro &  routine.
-
 **	 2-SEP-2015	RRL	Added ins/rem[queue]head/tail routines;
-
 **				added Lock/Unlock Spinlock routines based on article at:
-
 **				https://attractivechaos.wordpress.com/2011/10/06/multi-threaded-programming-efficiency-of-locking/
-
 **	 4-SEP-2015	RRL	Added item_list_2 and item_list_3 defs;
-
 **	 7-SEP-2015	RRL	Some cosmetic changes in the $ASC macros.
-
 **	10-SEP-2015	RRL	Added facility prefix into the message is produce by %LOG() stuff.
-
 **	11-SEP-2015	RRL	Turn off annoyng diagnostic by using GCC's pragma.
-
 **	28-SEP-2015	RRL	Added $MOVQTAIL, $MOVQHEAD macros and corresponding routines.
-
 **	 2-OCT-2015	RRL	According the GNUC C docs changed "__VA_ARGS__" to "## __VA_ARGS__"
-
 **	 5-OCT-2015	RRL	Fixed bug with non-zero .head and .tail pointers in the queue in the $REM*() macros.
-
 **	 6-OCT-2015	RRL	Added $ATOMIC_INC(val), $ATOMIC_DEC(val)
-
 **	 7-OCT-2015	RRL	Fixed bug wit nsec addition in the __starlet$add_time();
-
 **	 8-OCT-2015	RRL	Fixed an incorrect min/max computation in case of using expression as input: $MAX(++i, 13);
-
 **				$MIN/$MAX is recoded by using inline routines.
-
 **	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
-
 **	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
-
 **	29-OCT-2015	RRL	Adopted for Windows.
-
 **
-
 **
-
 */
 
-
 #if WIN32
-
 #include	<WinBase.h>
 
-
 #define _CRT_SECURE_NO_WARNINGS	1
-
 #endif
-
 
 #ifndef	__STARLET$UTILS__
-
 #define __STARLET$UTILS__	1
 
-
 #ifdef __cplusplus
-
 extern "C" {
-
 #endif
-
 
 
 #include	<time.h>
-
 #include	"ssdef.h"
-
 #include	"libdef.h"
 
-
 #ifndef	WIN32
-
 #pragma GCC diagnostic push
-
 #pragma GCC diagnostic ignored  "-Wparentheses"
-
 #endif
 
-
 #pragma	pack	(push)
-
 #pragma	pack	()
 
 
 
 
-
 #if WIN32
-
 #define inline	__inline
-
 #endif
-
 
 
 
 #ifdef WIN32
-
 struct	timespec {
-
 	time_t	tv_sec;
-
 	long	tv_nsec;
-
 };
 
-
 inline static	int	____time(struct timespec *tv)
-
 {
-
 struct _timeb timebuffer;
-
 
 	_ftime( &timebuffer );
 
-
 	tv->tv_sec = timebuffer.time;
-
 	tv->tv_nsec = timebuffer.millitm;
-
 	tv->tv_nsec *= 1000;
 
-
 	return	0;
-
 }
-
 
 #else
 
-
 inline static int	____time(struct timespec *tv)
-
 {
-
 	clock_gettime(CLOCK_REALTIME, tv);
 
-
 	return	0;
-
 }
 
-
 #endif
-
 
 
 #ifndef	__PATH_SEPARATOR
-
 #define	__PATH_SEPARATOR	'/'
-
 #endif
 
-
 /*
-
  *
-
  * Item List Element
-
  *
-
  */
-
 typedef	struct	__ile2	{
-
 	unsigned short	code, len;
-
 		char *	ptr;
-
 } ILE2;
 
-
 typedef	struct	__ile3	{
-
 	unsigned short	code, len;
-
 		char *	ptr;
-
 	unsigned short * retlen;
-
 } ILE3;
 
 
-
 /* Macros to initialize Item List with a given values */
-
 #define	$ILE2INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen
-
 #define	$ILE3INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen = retlen
 
-
 /*
-
  *
-
  * Queue & Entry types & macros definitions
-
  *
-
  */
-
 #pragma	pack (push)
-
 #pragma	pack	(8)
 
-
 typedef	struct	__entry	{
-
 	struct	__entry * left, * right;
-
 } ENTRY;
 
-
 typedef	struct	__queue	{
-
 	ENTRY		*head, *tail;
 
-
 #if WIN32
-
 	SRWLOCK		lock;
-
 #else
-
 	int		lock;
-
 #endif
 
-
 	unsigned	count;
-
 } QUEUE;
-
 
 /* Conditional variable handling.  */
 
-#if WIN32
-
-	#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
-
-#else
-
-	#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
-
-#endif
-
-
-
+#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
 
 #pragma	pack	(pop)
 
 
 
 
-
 /* Logging facility	*/
-
 #ifndef	__FAC__
-
 	#define	__FAC__	"UTILS"
-
 #endif
 
-
 #define STS$K_WARN	0
-
 #define STS$K_SUCCESS	1
-
 #define STS$K_ERROR	2
-
 #define STS$K_INFO	3
-
 #define STS$K_FATAL	4
-
 #define STS$K_UNDEF	5
 
-
 unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
-
 unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *func, unsigned line, ...);
 
 
-
 #ifdef	_DEBUG
-
 	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
-
 #else
-
 	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
-
 #endif
 
 
 
-
 /*
-
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
-
  *
-
  * Input:
-
  *	lock:	a pointer to longword, to accept a lock flag
-
  *
-
  * Return:
-
  *	SS$_NORMAL
-
  *	SS$_ABORT
-
  */
-
 
 inline	static int __starlet$lockspin (void * lock)
-
 {
-
 unsigned i = 0xffffffffU;
 
-
 #if WIN32
-
 	for ( ; i && TryAcquireSRWLockExclusive((SRWLOCK *) lock); i--);
 
-
 #else
-
 	for ( ; i && __sync_lock_test_and_set(((int *) lock), 1); i--)
-
 		for (; i && (* ((int *)lock)); i--);
-
 #endif
-
 
 	return	i ? SS$_NORMAL : SS$_ABORT;
-
 }
 
-
 /*
-
  * Description: Release has been set lock flag, set the lock value to 0.
-
  *
-
  * Input:
-
  *	lock:	a pointer to longword, to accept a lock flag
-
  *
-
  * Return:
-
  *	SS$_NORMAL
-
  */
-
 inline	static	int __starlet$unlockspin (void * lock)
-
 {
-
 
 #if WIN32
-
 	ReleaseSRWLockExclusive( (SRWLOCK *) lock);
-
 #else
-
 	__sync_lock_release((int *)  lock);
-
 #endif
 
-
 	return	SS$_NORMAL;
-
 }
 
-
 /*
-
  * Description: Insert a new entry at tail of the queue
-
  *
-
  * Input:
-
  *	que:	A pointer to QUEUE structure
-
  *	ent:	New ENTRY pointer
-
  *
-
  * Output:
-
  *	count:	A count of entries in the QUEUE before inserting
-
  *
-
  * Return:
-
  *	condition code
-
  */
-
 inline static int __starlet$insqtail (void * que, void * ent, unsigned * count)
-
 {
-
 QUEUE * _que = (QUEUE *) que;
-
 ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
-
 	/*
-
 	 * Sanity check
-
 	 */
-
 	if ( !_que || !ent || !count )
-
 		return	SS$_ACCVIO;
 
-
 	/*
-
 	 * Acquire lock
-
 	 */
-
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
-
 		return	SS$_CANCEL;
 
-
 	*count = _que->count;
-
 
 	if ( _entold = _que->tail )
-
 		_entold->right	= _entnew;
-
 	else	_que->head	= _entnew;
 
-
 	_entnew->left	= _entold;
-
 	_entnew->right	= NULL;
-
 	_que->tail	= _entnew;
-
 
 	_que->count++;
 
-
 	/*
-
 	 * Release the spinlock
-
 	 */
-
 	return	__starlet$unlockspin(&_que->lock);
-
 }
 
 
-
 /*
-
  * Description: Insert a new entry at head of the queue
-
  *
-
  * Input:
-
  *	que:	A pointer to QUEUE structure
-
  *	ent:	New ENTRY pointer
-
  *
-
  * Output:
-
  *	count:	A count of entries in the QUEUE before inserting
-
  *
-
  * Return:
-
  *	condition code
-
  */
-
 inline static int __starlet$insqhead (void * que, void * ent, unsigned * count)
-
 {
-
 QUEUE * _que = (QUEUE *) que;
-
 ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
-
 	/*
-
 	 * Sanity check
-
 	 */
-
 	if ( !_que || !ent || !count )
-
 		return	SS$_ACCVIO;
 
-
 	/*
-
 	 * Acquire lock
-
 	 */
-
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
-
 		return	SS$_CANCEL;
-
 
 	*count = _que->count;
 
-
 	if ( _entold = _que->head )
-
 		_entold->left	= (ENTRY *) ent;
-
 	else	_que->head = (ENTRY *) ent;
 
-
 	_entnew->right	= _entold;
-
 	_entnew->left	= NULL;
-
 	_que->head = _entnew;
-
 
 	_que->count++;
 
-
 	/*
-
 	 * Release the spinlock
-
 	 */
-
 	return	__starlet$unlockspin(&_que->lock);
-
 }
 
-
 /*
-
  * Description: Remove an entry from the tail of the queue
-
  *
-
  * Input:
-
  *	que:	A pointer to QUEUE structure
-
  *
-
  * Output:
-
  *	ent:	A removed entry
-
  *	count:	A count of entries in the QUEUE before inserting
-
  *
-
  * Return:
-
  *	condition code
-
  */
-
 inline static int __starlet$remqtail (void * que, void **ent, unsigned * count)
-
 {
-
 QUEUE * _que = (QUEUE *) que;
-
 ENTRY *	_entleft, * _entright = NULL;
 
-
 	/*
-
 	 * Sanity check
-
 	 */
-
 	if ( !_que || !ent || !count )
-
 		return	SS$_ACCVIO;
 
-
 	if ( !(*count = _que->count) )
-
 		return LIB$_QUEWASEMP;
 
-
 	/*
-
 	 * Acquire lock
-
 	 */
-
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
-
 		return	SS$_CANCEL;
 
-
 	if ( _entright = _que->tail )
-
 		{
-
 		if ( _entleft = _entright->left )
-
 			_entleft->right = NULL;
 
-
 		_que->tail = _entleft;
-
 		}
 
-
 	if ( _que->count )
-
 		_que->count--;
 
-
 	/*
-
 	 * Reset head & tail if queue is empty
-
 	 */
-
 	if ( !_que->count )
-
 		_que->head = _que->tail = NULL;
-
 
 	*ent	= _entright;
 
-
 	/*
-
 	 * Release the spinlock
-
 	 */
-
 	return	__starlet$unlockspin(&_que->lock);
-
 }
 
 
-
 /*
-
  * Description: Remove an entry from the head of the queue
-
  *
-
  * Input:
-
  *	que:	A pointer to QUEUE structure
-
  *
-
  * Output:
-
  *	ent:	A removed entry
-
  *	count:	A count of entries in the QUEUE before inserting
-
  *
-
  * Return:
-
  *	condition code
-
  */
-
 inline static int __starlet$remqhead (void * que, void **ent, unsigned * count)
-
 {
-
 QUEUE * _que = (QUEUE *) que;
-
 ENTRY *	_entleft = NULL, * _entright;
 
-
 	/*
-
 	 * Sanity check
-
 	 */
-
 	if ( !_que || !ent || !count )
-
 		return	SS$_ACCVIO;
 
-
 	if ( !(*count = _que->count) )
-
 		return LIB$_QUEWASEMP;
 
-
 	/*
-
 	 * Acquire lock
-
 	 */
-
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
-
 		return	SS$_CANCEL;
 
-
 	if ( _entleft = _que->head )
-
 		{
-
 		if ( _entright = _entleft->right )
-
 			_entright->left = NULL;
 
-
 		_que->head = _entright;
-
 		}
 
-
 	if ( _que->count )
-
 		_que->count--;
 
-
 	/*
-
 	 * Reset head & tail if queue is empty
-
 	 */
-
 	if ( !_que->count )
-
 		_que->head = _que->tail = NULL;
-
 
 
 	*ent	= _entleft;
 
-
 	/*
-
 	 * Release the spinlock
-
 	 */
-
 	return	__starlet$unlockspin(&_que->lock);
-
 }
 
 
-
 /*
-
  * Description: Move an existen entry a top of queue.
-
  *
-
  * Input:
-
  *	que:	A pointer to QUEUE structure
-
  *	ent:	A pointer to ENTRY to be moved at head of queue
-
  *
-
  * Output:
-
  *	NONE
-
  *
-
  * Return:
-
  *	condition code
-
  */
-
 inline static int __starlet$movqhead (void * que, void **ent)
-
 {
-
 unsigned	i;
-
 QUEUE * _que = (QUEUE *) que;
-
 ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 
-
 	/*
-
 	 * Sanity check
-
 	 */
-
 	if ( !_que || !ent )
-
 		return	SS$_ACCVIO;
 
-
 	if ( !(_que->count) )
-
 		return LIB$_QUEWASEMP;
 
-
 	/*
-
 	 * Acquire lock
-
 	 */
-
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
-
 		return	SS$_CANCEL;
 
-
 	/*
-
 	 * Lookup in the queue an entry with a given address
-
 	 */
-
 	for (i = 0, entp = _que->head; i < _que->count; i++, entp = entp->right)
-
 		{
-
 		if ( entp == (ENTRY *) ent )
-
 			break;
-
 		}
 
-
 	/*
-
 	 * Is the entry already at top ?
-
 	 */
-
 	if ( !i )
-
 		return	__starlet$unlockspin(&_que->lock);
 
-
 	/*
-
 	 * Is the entry with a given address live in the queue?
-
 	 */
-
 	if ( !entp )
-
 		{
-
 		__starlet$unlockspin(&_que->lock);
 
-
 		return	STS$K_ERROR;
-
 		}
 
-
 	/*
-
 	 * Exclude has been found entry from the chain
-
 	 */
-
 	if ( _entleft = entp->left )
-
 		_entleft->right = _entright;
 
-
 	if ( _entright= entp->right )
-
 		_entright->left = _entleft;
 
-
 	/*
-
 	 * Put has beend found entry at haed of tail
-
 	 */
-
 	entp->right = _que->head;
-
 	entp->left = NULL;
-
 	_que->head = entp;
 
-
 	/*
-
 	 * Release the spinlock
-
 	 */
-
 	return	__starlet$unlockspin(&_que->lock);
-
 }
 
 
 
-
 /*
-
  * Description: Move an existen entry to end of queue.
-
  *
-
  * Input:
-
  *	que:	A pointer to QUEUE structure
-
  *	ent:	A pointer to ENTRY to be moved at head of queue
-
  *
-
  * Output:
-
  *	NONE
-
  *
-
  * Return:
-
  *	condition code
-
  */
-
 inline static int __starlet$movqtail (void * que, void **ent)
-
 {
-
 unsigned	i;
-
 QUEUE * _que = (QUEUE *) que;
-
 ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 
-
 	/*
-
 	 * Sanity check
-
 	 */
-
 	if ( !_que || !ent )
-
 		return	SS$_ACCVIO;
 
-
 	if ( !(_que->count) )
-
 		return LIB$_QUEWASEMP;
 
-
 	/*
-
 	 * Acquire lock
-
 	 */
-
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
-
 		return	SS$_CANCEL;
 
-
 	/*
-
 	 * Lookup in the queue an entry with a given address
-
 	 */
-
 	for (i = 0, entp = _que->head; i < _que->count; i++, entp = entp->right)
-
 		{
-
 		if ( entp == (ENTRY *) ent )
-
 			break;
-
 		}
 
-
 	/*
-
 	 * Is the entry already at top ?
-
 	 */
-
 	if ( i == _que->count )
-
 		return	__starlet$unlockspin(&_que->lock);
 
-
 	/*
-
 	 * Is the entry with a given address live in the queue?
-
 	 */
-
 	if ( !entp )
-
 		{
-
 		/* Release the spinlock, return WARNING condition status */
-
 		__starlet$unlockspin(&_que->lock);
 
-
 		return	STS$K_ERROR;
-
 		}
 
-
 	/*
-
 	 * Exclude has been found entry from the chain
-
 	 */
-
 	if ( _entleft = entp->left )
-
 		_entleft->right = _entright;
 
-
 	if ( _entright= entp->right )
-
 		_entright->left = _entleft;
 
-
 	/*
-
 	 * Put has beend found entry at tail of queue
-
 	 */
-
 	entp->left = _que->tail;
-
 	entp->right = NULL;
-
 	_que->tail = entp;
 
-
 	/*
-
 	 * Release the spinlock
-
 	 */
-
 	return	__starlet$unlockspin(&_que->lock);
-
 }
 
-
 /*
-
  * A set of macros to implement good old hardcore school ... of VMS-ish double linked lists - queue,
-
  * all queue modifications using interlocking by using GCC spinlocks.
-
  *
-
  * Typical scenario of using:
-
  *
-
  * QUEUE	myqueue = QUEUE_INITIALIZER;
-
  * struct message {
-
  *	ENTRY		entry;	// A space reservation for stuff has been used my the queue's macros
-
  *	unsigned short	len;
-
  *	unsigned char	buf[128];
-
  * } messages [ 32 ];
-
  *
-
  * int	main	(void)
-
  * {
-
  * int status, count;
-
  *
-
  *	// The queue preinitialization, by inserting element from statical allocated array
-
  *	for (int i ; i < sizeof(messages)/sizeof(messages[0)]); i++)
-
  *		$INSQTAIL(&myqueue, &messages[i], &count);
-
  * }
-
  *
-
  */
-
 
 /*	Insert a new entry into the queue at head, return condition status, count - a number of
-
  *	entries in the queue before addition of the new element
-
  */
-
 #define	$INSQHEAD(que, ent, count)	__starlet$insqhead ((QUEUE *) que, (void *) ent, (unsigned *) count)
 
-
 /*	Insert a new entry into the queue at tail, return condition status, count - a number of
-
  *	entries in the queue before addition of the new element
-
  */
-
 #define	$INSQTAIL(que, ent, count)	__starlet$insqtail ((QUEUE *) que, (void *) ent, (unsigned *) count)
 
-
 /*	Get/Remove an entry from head of the queue, return condition status, count - a number of
-
  *	entries in the queue before removing of the element
-
  */
-
 #define	$REMQHEAD(que, ent, count)	__starlet$remqhead ((QUEUE *) que, (void **) ent, (unsigned *) count)
 
-
 /*	Get/Remove an entry from tail of the queue, return condition status, count - a number of
-
  *	entries in the queue before removing of the element
-
  */
-
 #define	$REMQTAIL(que, ent, count)	__starlet$remqtail ((QUEUE *) que, (void **)ent, (unsigned *) count)
 
 
-
 /*	Move an entry with a given address from current position of the queue to head of the queue,
-
  *	return condition status;
-
  */
-
 #define	$MOVQHEAD(que, ent)		__starlet$movqhead ((QUEUE *) que, (void *) ent)
 
-
 /*	Move an entry with a given address from current position of the queue to tail of the queue,
-
  *	return condition status;
-
  */
-
 #define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, (void *) ent)
 
 
-
 /* Macros to return minimal/maximum value from two given integers		*/
-
 inline static int __starlet$min (int x, int y)
-
 {
-
 	return	(x < y) ? x : y;
-
 }
-
 #define	$MIN(x, y)	__starlet$min((int) x, (int) y)
 
 
 
-
 inline static int __starlet$max (int x, int y)
-
 {
-
 	return	(x > y) ? x : y;
-
 }
-
 #define	$MAX(x, y)	__starlet$max((int) x, (int) y)
 
 
 
 
-
 /* Return a result of checking value in the given range, 0 - out of range, 1 - is in range */
-
 inline static int __starlet$isinrange (int x, int __min__, int __max__ )
-
 {
-
 int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
-
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
-
 }
 
-
 /* Return result of checking value betwen two border: min and max	*/
-
 #define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, __min__, __max__)
 
 
-
 /* Return value bound to left or right border	*/
-
 inline static int __starlet$range (int x, int	__min__, int __max__ )
-
 {
-
 int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
-
 	x = $MAX(x, left);
-
 	x = $MIN(x, right);
 
-
 	return	x;
-
 }
 
-
 /* Return value bound to left or right border	*/
-
 #define	$RANGE(x, __min__, __max__)	__starlet$range(x, __min__, __max__)
 
 
-
 /* Tracing facility	*/
-
 void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
 
-
 #ifdef	__TRACE__
-
 	#define $TRACE(fmt, ...)	starlet$trace(fmt, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
-
 #else
-
 	#define $TRACE(fmt, ...)	;
-
 #endif
-
 
 
 /* Counted (length-byte-prefixed) ASCII string, see VMS's ASCIC */
 
-
 #define	ASC$K_SZ	255
 
-
 typedef	struct _asc
-
 {
-
 	unsigned char	len;
-
 	char	sts[ASC$K_SZ];
-
 } ASC;
 
 
-
 /* Initialize an ASCIC structure by given string	*/
-
 #define	$ASCDECL(a,sts)	ASC a = {(unsigned char)sizeof(sts)-1,(sts)}
-
 #define $ASCINI(a)	(unsigned char)sizeof(a)-1,(a)
-
 #define $ASCLEN(a)	(((ASC *) a)->len)
-
 #define $ASCPTR(a)	(((ASC *) a)->sts)
-
 #define	$ASC(a)		(((ASC *) a)->len),(((ASC *) a)->sts)
 
-
 #define	$DUMPHEX(s,l)	__starlet$dumphex(__FUNCTION__, __LINE__ , s, l)
-
 void	__starlet$dumphex	(char *__fi, unsigned __li, void  * src, unsigned short srclen);
 
-
 /*
-
 ** @RRL: Perform an addittion of two times with overflow control and handling.
-
 */
-
 inline static void __starlet$add_time(struct timespec* time1, struct timespec* time2, struct timespec* result_time)
-
 {
-
 time_t sec = time1->tv_sec + time2->tv_sec;
-
 long nsec = time1->tv_nsec + time2->tv_nsec;
 
-
 	sec += nsec / 1000000000L;
-
 	nsec = nsec % 1000000000L;
 
-
 	result_time->tv_sec = sec;
-
 	result_time->tv_nsec = nsec;
-
 }
 
-
 /*
-
  * INCrement , DECrement ...
-
  */
-
 #define	$ATOMIC_INC(val)	__sync_fetch_and_add (&val, 1)
-
 #define	$ATOMIC_DEC(val)	__sync_fetch_and_sub (&val, 1)
 
-
 /*
-
  * Processing command line options stuff
-
  */
-
 #define OPTS$K_INT	0		/* Integer parameter type		*/
-
 #define OPTS$K_STR	1		/* Parameter is string			*/
-
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
 
 
-
 typedef struct _opts	{
-
 		ASC	name;		/* Options name				*/
-
 		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
-
 		size_t	sz;		/* A size of target buffer		*/
-
 		int	type;		/* Value type, see OPTS$K_* constants	*/
-
 	} OPTS;
 
-
 #define	OPTS_NULL { {0, 0}, NULL, 0, 0}
-
 
 int	__starlet$getparams	(int, char *[], OPTS *);
 
 
-
 #ifndef	WIN32
-
 #pragma GCC diagnostic pop
-
 #endif
-
 
 #pragma	pack (pop)
 
-
 #ifdef __cplusplus
-
 }
-
 #endif
 
-
 #endif	/*	__STARLET$UTILS__	*/
-
