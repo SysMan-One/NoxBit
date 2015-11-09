@@ -57,6 +57,9 @@
  */
 /*      @(#)xdr.h 1.19 87/04/22 SMI      */
 
+
+
+
 /*
  * xdr.h, External Data Representation Serialization Routines.
  *
@@ -65,6 +68,15 @@
 
 #ifndef __XDR_HEADER__
 #define __XDR_HEADER__
+
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
 
 /*
  * XDR provides a conventional way for converting between C data
@@ -296,5 +308,12 @@ DllExport void   xdrrec_create();		/* XDR pseudo records for tcp */
 DllExport bool_t xdrrec_endofrecord();	/* make end of xdr record */
 DllExport bool_t xdrrec_skiprecord();	/* move to beginning of next record */
 DllExport bool_t xdrrec_eof();		/* true if no more input */
+
+
+
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* __XDR_HEADER__ */

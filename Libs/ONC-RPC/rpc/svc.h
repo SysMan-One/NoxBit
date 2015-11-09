@@ -65,6 +65,12 @@
 #ifndef __SVC_HEADER__
 #define __SVC_HEADER__
 
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
 /*
  * This interface must manage two items concerning remote procedure calling:
  *
@@ -316,5 +322,10 @@ DllExport SVCXPRT *svcudp_bufcreate();
 DllExport SVCXPRT *svctcp_create();
 
 
+
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* __SVC_HEADER__ */

@@ -65,6 +65,14 @@
 #ifndef _CLNT_
 #define _CLNT_
 
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+
 /*
  * Rpc calls return an enum clnt_stat.  This should be looked at more,
  * since each implementation is required to live with this (implementation
@@ -145,7 +153,7 @@ typedef struct {
 		void		(*cl_abort)();	/* abort a call */
 		void		(*cl_geterr)();	/* get specific error code */
 		bool_t		(*cl_freeres)(); /* frees results */
-		void		(*cl_destroy)();/* destroy this structure */
+		void		(*cl_destroy)(void *);/* destroy this structure */
 		bool_t          (*cl_control)();/* the ioctl() of rpc */
 	} *cl_ops;
 	caddr_t			cl_private;	/* private stuff */
@@ -270,12 +278,13 @@ DllExport CLIENT *clntraw_create();
  * Generic client creation routine. Supported protocols are "udp" and "tcp"
  */
 DllExport CLIENT *
-clnt_create(/*host, prog, vers, prot*/); /*
-	char *host; 	-- hostname
-	u_long prog;	-- program number
-	u_long vers;	-- version number
-	char *prot;	-- protocol
-*/
+clnt_create(
+	char *host,	//; 	-- hostname
+	u_long prog,	//;	-- program number
+	u_long vers,	//;	-- version number
+	char *prot	//;	-- protocol
+	);
+
 
 
 
@@ -320,19 +329,19 @@ DllExport CLIENT *clntudp_bufcreate();
 /*
  * Print why creation failed
  */
-DllExport void clnt_pcreateerror(/* char *msg */);	/* stderr */
-DllExport char *clnt_spcreateerror(/* char *msg */);	/* string */
+DllExport void clnt_pcreateerror( char *msg );	/* stderr */
+DllExport char *clnt_spcreateerror( char *msg );	/* string */
 
 /*
  * Like clnt_perror(), but is more verbose in its output
  */ 
-DllExport void clnt_perrno(/* enum clnt_stat num */);	/* stderr */
+DllExport void clnt_perrno( enum clnt_stat num );	/* stderr */
 
 /*
  * Print an English error message, given the client error code
  */
-DllExport void clnt_perror(/* CLIENT *clnt, char *msg */); 	/* stderr */
-DllExport char *clnt_sperror(/* CLIENT *clnt, char *msg */);	/* string */
+DllExport void clnt_perror(CLIENT *clnt, char *msg ); 	/* stderr */
+DllExport char *clnt_sperror( CLIENT *clnt, char *msg );	/* string */
 
 /* 
  * If a creation fails, the following allows the user to figure out why.
@@ -360,11 +369,18 @@ DllExport struct rpc_createerr rpc_createerr;
 /*
  * Copy error message to buffer.
  */
-DllExport char *clnt_sperrno(/* enum clnt_stat num */);	/* string */
+DllExport char *clnt_sperrno(enum clnt_stat num);	/* string */
 
 
 
 #define UDPMSGSIZE	8800	/* rpc imposed limit on udp msg size */
 #define RPCSMALLMSGSIZE	400	/* a more reasonable packet size */
 
+
+#ifdef __cplusplus
+}
+#endif
+
+
 #endif /*!_CLNT_*/
+

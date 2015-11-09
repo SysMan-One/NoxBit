@@ -63,6 +63,16 @@
  * Copyright (C) 1986, Sun Microsystems, Inc.
  */
 
+#ifndef __RPC_PMAP_RMT__
+#define __RPC_PMAP_RMT__
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
 struct rmtcallargs {
 	u_long prog, vers, proc, arglen;
 	caddr_t args_ptr;
@@ -79,3 +89,13 @@ struct rmtcallres {
 };
 
 bool_t xdr_rmtcallres();
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+
+#endif	/*  __RPC_PMAP_RMT__ */

@@ -67,6 +67,13 @@
 #ifndef __RPC_MSG_HEADER__
 #define __RPC_MSG_HEADER__
 
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+
 #define RPC_MSG_VERSION		((u_long) 2)
 #define RPC_SERVICE_PORT	((u_short) 2048)
 
@@ -216,6 +223,18 @@ DllExport bool_t	xdr_replymsg();
  * 	struct rpc_err *error;
  */
 extern void	_seterr_reply();
+
+
+
+
+
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
 
 #endif	/*  __RPC_MSG_HEADER__ */
 

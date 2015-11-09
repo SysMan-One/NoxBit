@@ -63,7 +63,16 @@
  * Copyright (C) 1984, Sun Microsystems, Inc.
  */
 #ifndef __RPC_HEADER__
-#define __RPC_HEADER__
+#define __RPC_BCOPY__
+
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
 
 #ifdef WIN32
 //#define FD_SETSIZE	128
@@ -126,5 +135,12 @@ DllExport int xdr_opaque_auth();
  */
 /* routines for parsing /etc/rpc */
 #include <rpc/netdb.h>		/* structures and routines to parse /etc/rpc */
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
 
 #endif /* ndef __RPC_HEADER__ */

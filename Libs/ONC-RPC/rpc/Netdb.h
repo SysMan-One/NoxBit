@@ -59,6 +59,19 @@
 
 /* Really belongs in <netdb.h> */
 
+
+
+#ifndef __RPC_NETDB__
+#define __RPC_NETDB__
+
+
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
 #if !defined(_STRUCT_RPCENT)
 struct rpcent {
       char    *r_name;        /* name of server for this rpc program */
@@ -71,3 +84,13 @@ struct rpcent {
 DllExport struct rpcent *getrpcbyname();
 DllExport struct rpcent *getrpcbynumber();
 DllExport struct rpcent *getrpcent();
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+
+
+#endif /* ndef __RPC_NETDB__ */

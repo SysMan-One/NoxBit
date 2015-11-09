@@ -93,6 +93,15 @@
  * The service supports remote procedure calls on udp/ip or tcp/ip socket 111.
  */
 
+#ifndef __RPC_PMAP_PRO__
+#define __RPC_PMAP_PRO__	1
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
 #define PMAPPORT		((u_short)111)
 #define PMAPPROG		((u_long)100000)
 #define PMAPVERS		((u_long)2)
@@ -120,3 +129,12 @@ struct pmaplist {
 };
 
 DllExport bool_t xdr_pmaplist();
+
+
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#endif
