@@ -65,7 +65,7 @@ runparams =
 		{$ASCINI("C:\\torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		60,
+		120,
 		1,
 		6881,
 		6889,
@@ -494,18 +494,7 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
-
-	/*
-	 * Check for presence mandatory parameters, validate & compute run params
-	 */
-/*	if ( ! (1 & (status = chkparams())) )
-		return	status;
-
-	/*
-	 * Print out run params to the sys$output
-	 *
-	outparams ();
-*/
+	
 	/*
 	 * Initialization of STM_Downloader control objects
 	 */
@@ -603,7 +592,7 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 		}
 		else
 		{
-			$LOG(STS$K_ERROR, "Illformed request URL '%s'", buf);
+			$LOG(STS$K_ERROR, "Ill formed request URL '%s'", buf);
 			closesocket(client_sock);
 			continue;
 		}
