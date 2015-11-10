@@ -196,8 +196,8 @@ typedef struct {
  * CLNT_GETERR(rh);
  * 	CLIENT *rh;
  */
-#define	CLNT_GETERR(rh,errp)	((*(rh)->cl_ops->cl_geterr)(rh, errp))
-#define	clnt_geterr(rh,errp)	((*(rh)->cl_ops->cl_geterr)(rh, errp))
+#define	CLNT_GETERR(rh, errp)	((*(rh)->cl_ops->cl_geterr)(rh, errp))
+#define	clnt_geterr(rh, errp)	((*(rh)->cl_ops->cl_geterr)(rh, errp))
 
 
 /*
@@ -217,8 +217,8 @@ typedef struct {
  *      u_int request;
  *      char *info;
  */
-#define	CLNT_CONTROL(cl,rq,in) ((*(cl)->cl_ops->cl_control)(cl,rq,in))
-#define	clnt_control(cl,rq,in) ((*(cl)->cl_ops->cl_control)(cl,rq,in))
+#define	CLNT_CONTROL(cl, rq, in) ((*(cl)->cl_ops->cl_control)(cl,rq,in))
+#define	clnt_control(cl, rq, in) ((*(cl)->cl_ops->cl_control)(cl,rq,in))
 
 /*
  * control operations that apply to both udp and tcp transports
@@ -271,7 +271,7 @@ typedef struct {
  *	u_long prog;
  *	u_long vers;
  */
-DllExport CLIENT *clntraw_create();
+DllExport CLIENT *clntraw_create(u_long, u_long);
 
 
 /*
@@ -300,7 +300,7 @@ clnt_create(
  *	u_int sendsz;
  *	u_int recvsz;
  */
-DllExport CLIENT *clnttcp_create();
+DllExport CLIENT *clnttcp_create(struct sockaddr_in *raddr, u_long program, u_long version, int *sockp, u_int, u_int);
 
 /*
  * UDP based rpc.
@@ -323,8 +323,8 @@ DllExport CLIENT *clnttcp_create();
  *	u_int sendsz;
  *	u_int recvsz;
  */
-DllExport CLIENT *clntudp_create();
-DllExport CLIENT *clntudp_bufcreate();
+DllExport CLIENT *clntudp_create(struct sockaddr_in *raddr, u_long program, u_long version, struct timeval wait, int *sockp);
+DllExport CLIENT *clntudp_bufcreate(struct sockaddr_in *raddr, u_long program, u_long version, struct timeval wait, int *sockp, u_int, u_int);
 
 /*
  * Print why creation failed
