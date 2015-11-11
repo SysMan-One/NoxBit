@@ -278,14 +278,14 @@ DWORD	BytesReturned, dwOffset = 0;
 			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runparams.cid), fname, fseq);
 		}
 
-		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_WRITE_THROUGH | FILE_FLAG_NO_BUFFERING, NULL)) == INVALID_HANDLE_VALUE )
+		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )
 			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
 		else	
 		{
 			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runparams.cid),  fname);
 
-			//if ( read_stream4dat(hFile) == STS$K_ERROR )
-			//	$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %d", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
+			if ( read_stream4dat(hFile) == STS$K_ERROR )
+				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %d", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
 
 			CloseHandle(hFile);
 			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runparams.cid), fname);
@@ -313,6 +313,8 @@ DWORD	BytesReturned, dwOffset = 0;
 
 			if ( pInfo->Action != FILE_ACTION_MODIFIED )
 				continue;
+
+			//$TRACE(__TFAC__ "Notify gotten");
 
 			/*
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
@@ -345,14 +347,14 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, szFileName);
-			if ( (hFile = CreateFile(fname, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_FLAG_WRITE_THROUGH | FILE_FLAG_NO_BUFFERING, NULL)) != INVALID_HANDLE_VALUE )
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{				
 				/*
 				*  Reading file to stream buffer
 				*/
 				$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runparams.cid), fname);
-				//if ( read_stream4dat(hFile) == STS$K_ERROR )
-				//	$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
+				if ( read_stream4dat(hFile) == STS$K_ERROR )
+					$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
 
 				CloseHandle(hFile);
 				$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runparams.cid), fname);

@@ -382,13 +382,14 @@ int status;
 		default:
 			/*
 			 * Open Named Pipe for sending content_id
-			 */
-			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
+			 */			
 			downloader.ppid = getpid();
 
 			if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
 				return $LOG(STS$K_FATAL, "open('%.*s') : %s",
 					    $ASC(&runparams.pipe_name), strerror(errno));
+
+			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
 	}
 
 	return STS$K_SUCCESS;
@@ -560,7 +561,7 @@ PROC_INFO agent = {0};
 
 			/* Main branch */
 			default:
-				$LOG(STS$K_INFO, "STM-Agent forked with PID = %d", agent.pid);
+				$LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
 				agents.push_back(agent);
 		}
 
