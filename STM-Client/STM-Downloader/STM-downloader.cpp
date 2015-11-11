@@ -72,6 +72,12 @@
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
+// only for DEBUGGING
+//#define		__ENABLE_ALERTS			/* Additional enabling of all alerts of libtorrent	*/
+#define		__SAVE_TORRENTS			/* Allow to save torrent files to disk			*/
+//#define		__LIST_PEERS			/* Output peer list of every torrent			*/
+
+
 /*
  * Declarations for use command line arguments
  */
@@ -265,11 +271,11 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( (dir = opendir($ASCPTR(&runparams.dir))) )
 		{
 			time(&now);
-			past = now - 13 * runparams.keep;
+			past = now - runparams.keep;
 
 			while ( (dent = readdir(dir)) && !exit_flag )
 			{
-				if ( !strstr(dent->d_name, ".dat") )
+				if ( !strstr(dent->d_name, ".dat") && !strstr(dent->d_name, ".torrent") )
 					continue;
 
 				/*
@@ -342,47 +348,29 @@ struct tm *tor_add_ptr, *tor_compl_ptr;
 char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
 unsigned a_olen, c_olen;
 
-	$LOG(STS$K_SUCCESS, "Starting torrents statistic monitor ... ");
+	$LOG(STS$K_SUCCESS, "Starting torrents statistic monitor...");
 
 	/*
 	 * Check for expired torrents/dat files
 	 */
 	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
 	{
+
+#ifdef __ENABLE_ALERTS
 		/*
-		 * Waiting timeout or signal for stopping
+		 * Output all alerts of libtorrent
 		 */
-		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
-		{
-			status = $LOG(STS$K_ERROR, "clock_gettime -> %d", status );
-			break;
-		}
-
-		delta = {iotmo, 0};
-
-		__starlet$add_time (&stime, &delta, &etime);
-
-		pthread_mutex_lock(&sleep_mutex);
-		status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
-		pthread_mutex_unlock(&sleep_mutex);
-
-		if ( status && (status != ETIMEDOUT) )
-			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
-
-
-
 		std::deque<alert*> alerts;
 		s.pop_alerts(&alerts);
 		for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)
 			$TRACE(__TFAC__ "ALERT - %d %s", (*alrt)->type(), (*alrt)->message().c_str());
-
-
+#endif
 
 		if ( ths.empty() )
 			continue;
 
-		$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" \
-			"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
+$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n"
+"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers |");
 
 		tot = rem  = 0;
 		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
@@ -407,10 +395,23 @@ unsigned a_olen, c_olen;
 			 * Output statistic of torrent
 			 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
 			 */
-			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d | %s |\n",
+			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
 					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers,
-					st.error.c_str());
+					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
+
+#ifdef __LIST_PEERS
+	/*
+	 * Output list of peers for every torrent
+	 */
+	std::vector<peer_info> peers;
+	it->get_peer_info(peers);
+	printf("List of connected peers:\n");
+	for (std::vector<peer_info>::iterator pit = peers.begin(); pit != peers.end(); ++pit)
+	{
+		tcp::endpoint adr = it->ip;
+		printf("%s\n", adr.address().to_string().c_str());
+	}
+#endif
 
 			/*
 			 * Remove old torrent
@@ -421,11 +422,30 @@ unsigned a_olen, c_olen;
 			if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
 			{
 				s.remove_torrent(*it);
-				//( st.completed_time > 0) ? s.remove_torrent(*it) : s.remove_torrent(*it, session::delete_files);
 				rem++;
 			}
 		}
-//		$TRACE(__TFAC__ "Total torrents %d, removed(old) = %d, active = %d\n\n", tot, rem, tot - rem);
+
+		/*
+		 * Waiting timeout or signal for stopping
+		 */
+		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
+		{
+			status = $LOG(STS$K_ERROR, "clock_gettime -> %d", status );
+			break;
+		}
+
+		delta = {iotmo, 0};
+
+		__starlet$add_time (&stime, &delta, &etime);
+
+		pthread_mutex_lock(&sleep_mutex);
+		status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
+		pthread_mutex_unlock(&sleep_mutex);
+
+		if ( status && (status != ETIMEDOUT) )
+			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+
 	}
 
 	$LOG(STS$K_SUCCESS,  "Stop torrents statistic monitor.");
@@ -583,35 +603,28 @@ int	netchan = RPC_ANYSOCK;
 			th = s.add_torrent(tp, ec);
 			if ( (ec.value() != 0) && (ec.value() != 19) )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
+			//else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
 
-#if 0
+#ifdef __SAVE_TORRENTS
+
 	if ( ec.value() != 19 )
 	{
 		FILE *file;
 		char filename[NAME_MAX];
-		sprintf(filename, "%s.torrent", th.name().substr(0, th.name().length()-4).c_str());
-		$TRACE(__TFAC__ "------------File %s", filename);
+		int bytes;
+		sprintf(filename, "%s/%s.torrent", $ASCPTR(&runparams.dir), th.name().substr(0, th.name().length()-4).c_str());
 		if ( (file = fopen(filename, "wb")) )
-			$TRACE(__TFAC__ "------------Opened %s", filename);
-
-		if ( fwrite(ans.ti.TI_val, ans.ti.TI_len, 1, file) )
-			$TRACE(__TFAC__ "------------Written");
-		fclose(file);
-		$TRACE(__TFAC__ "------------Closed");
+		{
+			$TRACE(__TFAC__ "Created '%s'", filename);
+			if ( bytes = fwrite(ans.ti.TI_val, 1, ans.ti.TI_len, file) )
+				$TRACE(__TFAC__ "Written [0:%d] to '%s'", bytes, filename);
+			else $TRACE(__TFAC__ "Writing to '%s' failure : %s", filename, strerror(errno));
+			fclose(file);
+			$TRACE(__TFAC__ "Closed '%s'", filename);
+		}
+		else $TRACE(__TFAC__ "Creation '%s' failure : %s", filename, strerror(errno));
 	}
 #endif
-
-			/*else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
-			std::vector<peer_info> peers;
-			th.get_peer_info(peers);
-			printf("DOWNLOADER SIZE OF PEERS %d  ", peers.size());
-			for (std::vector<peer_info>::iterator it = peers.begin(); it != peers.end(); ++it)
-			{
-				tcp::endpoint adr = it->ip;
-				printf("ADDRESS %s ", adr.address().to_string().c_str());
-			}
-			printf("\n");
-			*/
 		}
 
 		/* Nothing to do - sleep ... */
@@ -691,14 +704,36 @@ int status;
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 
+	/*
+	 * Set some settings for improve Download Rate of libTorrent (experimental)
+	 */
 	session_settings settings = s.settings();
+	settings.user_agent = "STM-Client_Linux/libtorrent_" LIBTORRENT_VERSION;
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
+	settings.choking_algorithm = session_settings::auto_expand_choker;
+	settings.disk_cache_algorithm = session_settings::avoid_readback;
+	settings.volatile_read_cache = false;
+	settings.mixed_mode_algorithm = session_settings::prefer_tcp;
+	settings.rate_limit_utp = false;
+	settings.upload_rate_limit = settings.download_rate_limit = 0;
+	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
+
+	/*
+	 * Star MPM uPNP and DHT forcibly
+	 */
 	s.start_natpmp ();
 	s.start_upnp();
 	s.start_dht();
 
 	s.set_settings(settings);
+
+#ifdef __ENABLE_ALERTS
+	/*
+	 * Set alerts mask
+	 */
+	s.set_alert_mask(alert::all_categories);
+#endif
 
 	$TRACE(__TFAC__ "libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
 
