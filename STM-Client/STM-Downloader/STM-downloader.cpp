@@ -94,8 +94,8 @@ runparams =
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
 		60,
 		1,
-		7881,
-		7889,
+		6881,
+		6889,
 		10,
 };
 
@@ -265,7 +265,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 		if ( (dir = opendir($ASCPTR(&runparams.dir))) )
 		{
 			time(&now);
-			past = now - runparams.keep;
+			past = now - 13 * runparams.keep;
 
 			while ( (dent = readdir(dir)) && !exit_flag )
 			{
@@ -334,7 +334,7 @@ void* tor_monitor(void *arg)
 {
 std::vector<torrent_handle> ths;
 torrent_status st;
-int	status, tot, rem, act;
+int	status, tot, rem;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta;
 pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 time_t	now, past;
@@ -369,6 +369,15 @@ unsigned a_olen, c_olen;
 		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
 
+
+
+		std::deque<alert*> alerts;
+		s.pop_alerts(&alerts);
+		for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)
+			$TRACE(__TFAC__ "ALERT - %d %s", (*alrt)->type(), (*alrt)->message().c_str());
+
+
+
 		if ( ths.empty() )
 			continue;
 
@@ -398,9 +407,10 @@ unsigned a_olen, c_olen;
 			 * Output statistic of torrent
 			 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
 			 */
-			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
+			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d | %s |\n",
 					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
+					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers,
+					st.error.c_str());
 
 			/*
 			 * Remove old torrent
@@ -566,13 +576,30 @@ int	netchan = RPC_ANYSOCK;
 			/* Construct torrent params and add it to session */
 			tp.save_path = $ASCPTR(&runparams.dir);
 			tp.flags = add_torrent_params::flag_sequential_download;
-			//tp.flags |= add_torrent_params::flag_duplicate_is_error;
+			tp.flags |= add_torrent_params::flag_duplicate_is_error;
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
 			/* Trying to add new torrent to libTorrent session */
 			th = s.add_torrent(tp, ec);
-			if ( ec.value() != 0 )
+			if ( (ec.value() != 0) && (ec.value() != 19) )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
+
+#if 0
+	if ( ec.value() != 19 )
+	{
+		FILE *file;
+		char filename[NAME_MAX];
+		sprintf(filename, "%s.torrent", th.name().substr(0, th.name().length()-4).c_str());
+		$TRACE(__TFAC__ "------------File %s", filename);
+		if ( (file = fopen(filename, "wb")) )
+			$TRACE(__TFAC__ "------------Opened %s", filename);
+
+		if ( fwrite(ans.ti.TI_val, ans.ti.TI_len, 1, file) )
+			$TRACE(__TFAC__ "------------Written");
+		fclose(file);
+		$TRACE(__TFAC__ "------------Closed");
+	}
+#endif
 
 			/*else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
 			std::vector<peer_info> peers;
@@ -667,6 +694,10 @@ int status;
 	session_settings settings = s.settings();
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
+	s.start_natpmp ();
+	s.start_upnp();
+	s.start_dht();
+
 	s.set_settings(settings);
 
 	$TRACE(__TFAC__ "libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);

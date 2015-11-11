@@ -3,8 +3,8 @@
  *
  *  ENVIRONMENT: Linux
  *
- *  ABSTRACT: STM-Downloader module: contains implementation of downloader,
- *		which using libTorrent for download TV stream using bittorrent protocol
+ *  ABSTRACT: STM-Agent module: contains implementation of process,
+ *		which get HTTP-stream form files and send it to terminal
  *
  *  AUTHOR: Artem R. Laishev
  *
@@ -69,7 +69,7 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 const char _usage [] =
 {
-	"STM-Downloader	<options list>\n"
+	"STM-Agent	<options list>\n"
 	"  options:	-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
 	"		-trace		- additional tracing\n"
@@ -211,8 +211,8 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 					status = $LOG( STS$K_ERROR, "[%d/%s] : pthread_cond_signal() error : %d", pid, $ASCPTR(&runparams.cid), status);
 					break;
 				}
-				else $TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count  = %d.",
-							pid, $ASCPTR(&runparams.cid), IOBUFCNT - count);
+				else $TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count  = %d",
+							pid, $ASCPTR(&runparams.cid), count+1);
 			}
 		}
 	}
@@ -475,7 +475,7 @@ struct _stm_buf	*sbuf;
 		 */
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
-			$TRACE(__TFAC__ "[%d/%s] : No buffer to send, waiting...", pid, $ASCPTR(&runparams.cid));
+		//	$TRACE(__TFAC__ "[%d/%s] : No buffer to send, waiting...", pid, $ASCPTR(&runparams.cid));
 
 			/*
 			 * Start waiting for <buf_delay> time interval.
@@ -527,8 +527,8 @@ struct _stm_buf	*sbuf;
 				status = $LOG(STS$K_ERROR, "[%d/%s] : pthread_cond_signal() error : %d", pid, $ASCPTR(&runparams.cid), status);
 				break;
 			}
-			else $TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d.",
-						pid, $ASCPTR(&runparams.cid), count);
+			else $TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d",
+						pid, $ASCPTR(&runparams.cid), count+1);
 		}
 	}
 
