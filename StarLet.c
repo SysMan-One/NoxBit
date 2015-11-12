@@ -17,6 +17,7 @@
 **				added NUL byte at end ASC.sts.
 **	29-OCT-2015	RRL	Adopted for Windows.
 **	 3-NOV-2015	RRL	Changes to reduce warnings under M$ VC.
+**	12-NOV-2015	RRL	Added processingf of OPTS$K_PORT, OPTS$K_IP4 in the __starlet$getparams().
 **
 **
 */
@@ -36,6 +37,7 @@
 #include	<ctype.h>
 #include	<string.h>
 #include	<stdlib.h>
+#include	<arpa/inet.h>
 
 
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
@@ -119,7 +121,19 @@ OPTS	*optp;
 
 		switch ( optp->type )
 			{
-			case OPTS$K_OPT:
+			case	OPTS$K_PORT:
+				* ((unsigned short  *) optp->ptr) = atoi(valp);
+				//* ((unsigned short  *) optp->ptr) = htons(* ((unsigned short  *) optp->ptr));
+//				$TRACE("%.*s=%d (%04.4x)", $ASC(&optp->name), * ((unsigned short *) optp->ptr),
+//						* ((unsigned short *) optp->ptr) );
+				break;
+
+			case	OPTS$K_IP4:
+				if ( !inet_aton(valp, (struct in_addr *) optp->ptr) )
+					$LOG(STS$K_ERROR, "Error conversion '%s' to IP4 address", valp);
+				break;
+
+			case	OPTS$K_OPT:
 				* ((int *)optp->ptr) = 1;
 //				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
 				break;
@@ -146,7 +160,17 @@ OPTS	*optp;
 		{
 		switch ( optp->type )
 			{
-			case OPTS$K_OPT:
+			case	OPTS$K_PORT:
+				$LOG(STS$K_INFO, "%.*s = %d (0x%04.4x)", $ASC(&optp->name),
+					 *((unsigned short *) optp->ptr), *((unsigned short *) optp->ptr));
+				break;
+
+			case	OPTS$K_IP4:
+				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), inet_ntoa( *((struct in_addr *) optp->ptr)) );
+				break;
+
+
+			case	OPTS$K_OPT:
 				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
 				break;
 
@@ -188,8 +212,8 @@ void	__starlet$dumphex	(
 		unsigned short	srclen
 			)
 {
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u [%s\\%06.6u]"},
-	out[128];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] "},
+	out[80];
 unsigned char *srcp = (unsigned char *) src, low, high;
 int olen, i, j;
 struct tm *tm_ptr;
@@ -202,7 +226,7 @@ struct timespec now;
 	tm_ptr = localtime((time_t *)&now);
 
 	olen = sprintf (out, lfmt,
-		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
+		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900 + tm_ptr->tm_year,
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		__fi, __li);
 
@@ -235,7 +259,7 @@ struct timespec now;
 
 	if ( srclen % 16 )
 		{
-		olen = sprintf(out, "\t+%04x  ", i * 16);
+		olen = sprintf(out, "\t+%04x:  ", i * 16);
 		memset(out + olen, ' ', sizeof(out) - olen);
 
 		for (j = 0; j < srclen % 16; j++, srcp++)

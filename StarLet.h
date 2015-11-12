@@ -31,6 +31,7 @@
 **	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
 **	29-OCT-2015	RRL	Adopted for Windows.
 **	 3-NOW-2015	RRL	Added #include	<sys/timeb.h> to help compilation under M$ VC++.
+**	10-NOV-2015	RRL	Added defs of the OPTS$K_PORT and OPTS$K_IP4.
 **
 **
 */
@@ -134,7 +135,7 @@ typedef	struct	__ile3	{
 ** Special type is supposed to be used as a part of complex types. Typical usage is:
 ** struct my_buffer {
 **	ENTRY	links;	// A part to be used by $INSQ/$REMQ macroses
-**	
+**
 **	unsigned short	buflen,
 **			bufsz;
 **	char	*pbuf;
@@ -786,6 +787,8 @@ long nsec = time1->tv_nsec + time2->tv_nsec;
 #define OPTS$K_INT	0		/* Integer parameter type		*/
 #define OPTS$K_STR	1		/* Parameter is string			*/
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
+#define	OPTS$K_PORT	3		/* A TCP/IP port number, NBO		*/
+#define	OPTS$K_IP4	4		/* A TCP/IP IP adddres , NBO		*/
 
 
 typedef struct _opts	{
