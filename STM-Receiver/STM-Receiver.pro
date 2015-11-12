@@ -19,4 +19,6 @@ SOURCES += \
 HEADERS += \
     ../ssdef.h \
     ../libdef.h \
-    ../StarLet.h
+    ../StarLet.h \
+    ../ipdef.h \
+    ../tordef.h

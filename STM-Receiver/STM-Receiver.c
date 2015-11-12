@@ -63,6 +63,8 @@
 *	14-OCT-2015	RRL	Changed receiver() to implement a reconnection to stream source in case of communication error.
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *	26-OCT-2015	RRL	Implemented autoreconnection after lossing incoming stream.
+*	12-NOV-2015	RRL	Some code cleanuping from unused stuff, moved purger() from thread to a main loop
+*				to reduce process's quantum slicing.
 *
 *
 *--
@@ -123,8 +125,6 @@ typedef struct	_runparams	{ /* A global configuration vector */
 						/* single  file.				*/
 			filedt;			/* A stream duration keed in the single file	*/
 
-	int		iochan;			/* A network I/O channel			*/
-
 	char		hostname[128];		/* A host name and TCP-port number of the HTTP	*/
 						/* stream source				*/
 	unsigned short	port;
@@ -135,7 +135,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 						  to the 'source' after drop of connection	*/
 	} RUNPARAMS;
 
-RUNPARAMS runparams = {
+RUNPARAMS runp = {
 		{$ASCINI("/tmp")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
@@ -147,28 +147,27 @@ RUNPARAMS runparams = {
 
 		STMS$K_MINDELTA*13, STMS$K_MINDELTA, STMS$K_MINDELTA*5,
 
-		0,
 		"",
 		80,
 		{$ASCINI("/")},
-		{$ASCINI("udp://217.12.199.132/announce")},
+		{$ASCINI("http://217.12.199.132:2710/announce")},
 		13
 
 };
 
 OPTS	optstbl [] = {
-	{$ASCINI("source"),	&runparams.source, sizeof(runparams.source.sts),	OPTS$K_STR},
-	{$ASCINI("spool"),	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-	{$ASCINI("chname"),	&runparams.chname, sizeof(runparams.chname.sts),	OPTS$K_STR},
-	{$ASCINI("cid"),	&runparams.cid, sizeof(runparams.cid.sts),		OPTS$K_STR},
-	{$ASCINI("bitrate"),	&runparams.bitrate, sizeof(runparams.bitrate),		OPTS$K_INT},
-	{$ASCINI("chunkdt"),	&runparams.chunkdt, sizeof(runparams.chunkdt),		OPTS$K_INT},
-	{$ASCINI("chunksz"),	&runparams.chunksz, sizeof(runparams.chunksz),		OPTS$K_INT},
-	{$ASCINI("keep"),	&runparams.keep, sizeof(runparams.keep),		OPTS$K_INT},
-	{$ASCINI("trace"),	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
-	{$ASCINI("filedt"),	&runparams.filedt, sizeof(runparams.filedt),		OPTS$K_INT},
-	{$ASCINI("ltt"),	&runparams.ltt, sizeof(runparams.ltt.sts),		OPTS$K_STR},
-	{$ASCINI("rtt"),	&runparams.rtt, sizeof(runparams.rtt),			OPTS$K_INT},
+	{$ASCINI("source"),	&runp.source, sizeof(runp.source.sts),		OPTS$K_STR},
+	{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),		OPTS$K_STR},
+	{$ASCINI("chname"),	&runp.chname, sizeof(runp.chname.sts),		OPTS$K_STR},
+	{$ASCINI("cid"),	&runp.cid, sizeof(runp.cid.sts),		OPTS$K_STR},
+	{$ASCINI("bitrate"),	&runp.bitrate, sizeof(runp.bitrate),		OPTS$K_INT},
+	{$ASCINI("chunkdt"),	&runp.chunkdt, sizeof(runp.chunkdt),		OPTS$K_INT},
+	{$ASCINI("chunksz"),	&runp.chunksz, sizeof(runp.chunksz),		OPTS$K_INT},
+	{$ASCINI("keep"),	&runp.keep, sizeof(runp.keep),			OPTS$K_INT},
+	{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),		OPTS$K_OPT},
+	{$ASCINI("filedt"),	&runp.filedt, sizeof(runp.filedt),		OPTS$K_INT},
+	{$ASCINI("ltt"),	&runp.ltt, sizeof(runp.ltt.sts),		OPTS$K_STR},
+	{$ASCINI("rtt"),	&runp.rtt, sizeof(runp.rtt),			OPTS$K_INT},
 	OPTS_NULL
 };
 
@@ -209,7 +208,7 @@ int	retlen = 0, fout, hlen;
 	/*
 	* First announcer
 	*/
-	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt) );
+	retlen = sprintf(dst, "d8:announce%u:%.*s", $ASCLEN(&runp.ltt), $ASC(&runp.ltt) );
 
 	/*
 	 * Optional list of announcers
@@ -217,11 +216,15 @@ int	retlen = 0, fout, hlen;
 	retlen += sprintf(dst + retlen, "13:announce-list");
 	retlen += sprintf(dst + retlen, "l");
 
-	//retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
-//	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
 
-//	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
+	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
 	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710/announce"));
+
+//	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://185.74.220.78:2710/announce"));
+//	retlen += sprintf(dst + retlen, "l%u:%se", $ASCINI("udp://192.168.2.171:2710/announce"));
+
 
 /*
 	while (announce_list++)
@@ -243,9 +246,9 @@ int	retlen = 0, fout, hlen;
 	/*
 	 * bitrate, chunkdt, filedt ...
 	 */
-	retlen += sprintf(dst + retlen, "7:bitratei%ue", runparams.bitrate);
-	retlen += sprintf(dst + retlen, "7:chunkdti%ue", runparams.chunkdt);
-	retlen += sprintf(dst + retlen, "6:filedti%ue", runparams.filedt);
+	retlen += sprintf(dst + retlen, "7:bitratei%ue", runp.bitrate);
+	retlen += sprintf(dst + retlen, "7:chunkdti%ue", runp.chunkdt);
+	retlen += sprintf(dst + retlen, "6:filedti%ue", runp.filedt);
 
 	/*
 	 *
@@ -267,7 +270,7 @@ int	retlen = 0, fout, hlen;
 	/*
 	 *
 	 */
-	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", runparams.chunksz);
+	retlen += sprintf(dst + retlen, "12:piece lengthi%ue", runp.chunksz);
 
 	/*
 	 *
@@ -319,7 +322,7 @@ char	port[16];
 	/*
 	 * Stream URL cannot be empty!
 	 */
-	if ( !$ASCLEN(&runparams.source) )
+	if ( !$ASCLEN(&runp.source) )
 		return	$LOG(STS$K_ERROR, "Stream URL must be provided by -source=<URL> option!", 1);
 
 	/*
@@ -327,47 +330,47 @@ char	port[16];
 	 *	http://<host:port>/<URI>
 	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
 	 */
-	 if ( !sscanf($ASCPTR(&runparams.source), "http://%[^:]:%[^/]/%[^\n]", runparams.hostname, port, $ASCPTR(&runparams.uri)) )
-		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runparams.source) );
-	$ASCLEN(&runparams.uri) = strlen($ASCPTR(&runparams.uri));
+	 if ( !sscanf($ASCPTR(&runp.source), "http://%[^:]:%[^/]/%[^\n]", runp.hostname, port, $ASCPTR(&runp.uri)) )
+		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runp.source) );
+	$ASCLEN(&runp.uri) = strlen($ASCPTR(&runp.uri));
 
-	if ( !(runparams.port = atoi(port)) )
+	if ( !(runp.port = atoi(port)) )
 		return	$LOG(STS$K_ERROR, "Error conversion '%s'", port);
 
 	/*
 	 *
 	 */
-	if ( !$ASCLEN(&runparams.chname) )
+	if ( !$ASCLEN(&runp.chname) )
 		return	$LOG(STS$K_ERROR, "Channel name is missing, use -chname=<chname>!", 1);
 
-	if ( !$ASCLEN(&runparams.cid) )
+	if ( !$ASCLEN(&runp.cid) )
 		return	$LOG(STS$K_ERROR, "Channel Id is missing, use -cid=<cid>!", 1);
 
 	/*
 	 * Validate : keep > filedt > chunkdt
 	 */
-	runparams.chunkdt	= $RANGE(runparams.chunkdt, STMS$K_MINDELTA, STMS$K_MINDELTA * 13);
-	runparams.filedt	= runparams.chunkdt * ((runparams.filedt / runparams.chunkdt) + 1);
-	runparams.filedt	= runparams.chunkdt * $MIN(STMS$K_MAXCHUNKS, runparams.filedt/runparams.chunkdt);
-	runparams.keep		= runparams.filedt + $MAX(STMS$K_MINDELTA, runparams.keep);
-	runparams.keep		= runparams.filedt + runparams.keep;
+	runp.chunkdt	= $RANGE(runp.chunkdt, STMS$K_MINDELTA, STMS$K_MINDELTA * 13);
+	runp.filedt	= runp.chunkdt * ((runp.filedt / runp.chunkdt) + 1);
+	runp.filedt	= runp.chunkdt * $MIN(STMS$K_MAXCHUNKS, runp.filedt/runp.chunkdt);
+	runp.keep		= runp.filedt + $MAX(STMS$K_MINDELTA, runp.keep);
+	runp.keep		= runp.filedt + runp.keep;
 
 	/*
 	 * Compute a size of the videofragment by using fragment's chunk duration and bitrate,
 	 * be advised that file size must be
 	 */
-	runparams.bitrate	/= 8;
-	if ( !(runparams.chunksz = runparams.chunkdt * runparams.bitrate) )
-		return	$LOG(STS$K_ERROR, "Chunk size iz zero, check inputs: -bitrate (%u) & -chunkdt (%u)", runparams.bitrate, runparams.chunkdt);
+	runp.bitrate	/= 8;
+	if ( !(runp.chunksz = runp.chunkdt * runp.bitrate) )
+		return	$LOG(STS$K_ERROR, "Chunk size iz zero, check inputs: -bitrate (%u) & -chunkdt (%u)", runp.bitrate, runp.chunkdt);
 
-	if ( !(runparams.filesz = runparams.filedt * runparams.bitrate) )
-		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runparams.bitrate, runparams.filedt);
+	if ( !(runp.filesz = runp.filedt * runp.bitrate) )
+		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", runp.bitrate, runp.filedt);
 
 	/*
 	 * Check and add path separator at end of directory specification
 	 */
-	if ( runparams.spool.sts[runparams.spool.len - 1] != __PATH_SEPARATOR )
-		runparams.spool.sts[runparams.spool.len++] = __PATH_SEPARATOR;
+	if ( runp.spool.sts[runp.spool.len - 1] != __PATH_SEPARATOR )
+		runp.spool.sts[runp.spool.len++] = __PATH_SEPARATOR;
 
 	return	STS$K_SUCCESS;
 }
@@ -375,29 +378,29 @@ char	port[16];
 
 void	outparams	(void)
 {
-	$LOG(STS$K_INFO, "PARAM, spool[0:%u]\t= '%.*s'", $ASCLEN(&runparams.spool), $ASC(&runparams.spool));
-	$LOG(STS$K_INFO, "PARAM, chname[0:%u]\t= '%.*s'", $ASCLEN(&runparams.chname), $ASC(&runparams.chname));
-	$LOG(STS$K_INFO, "PARAM, cid[0:%u]\t= '%.*s'", $ASCLEN(&runparams.cid), $ASC(&runparams.cid));
-	$LOG(STS$K_INFO, "PARAM, source[0:%u]\t= '%.*s'", $ASCLEN(&runparams.source), $ASC(&runparams.source));
+	$LOG(STS$K_INFO, "spool[0:%u]\t= '%.*s'", $ASCLEN(&runp.spool), $ASC(&runp.spool));
+	$LOG(STS$K_INFO, "chname[0:%u]\t= '%.*s'", $ASCLEN(&runp.chname), $ASC(&runp.chname));
+	$LOG(STS$K_INFO, "cid[0:%u]\t= '%.*s'", $ASCLEN(&runp.cid), $ASC(&runp.cid));
+	$LOG(STS$K_INFO, "source[0:%u]\t= '%.*s'", $ASCLEN(&runp.source), $ASC(&runp.source));
 
-	$LOG(STS$K_INFO, "PARAM, chunkdt\t= %u sec", runparams.chunkdt);
-	$LOG(STS$K_INFO, "PARAM, filedt\t= %u sec", runparams.filedt);
-	$LOG(STS$K_INFO, "PARAM, keep\t= %u sec", runparams.keep);
-
-
-	$LOG(STS$K_INFO, "PARAM, bitrate\t= %u bytes per sec", runparams.bitrate);
-	$LOG(STS$K_INFO, "PARAM, chunksz\t= %u octets", runparams.chunksz);
-	$LOG(STS$K_INFO, "PARAM, filesz\t= %u octets", runparams.filesz);
-
-	$LOG(STS$K_INFO, "PARAM, %u piece per file", runparams.filesz / runparams.chunksz );
-
-	$LOG(STS$K_INFO, "PARAM, trace\t= %u", 1 == runparams.trace);
+	$LOG(STS$K_INFO, "chunkdt\t= %u sec", runp.chunkdt);
+	$LOG(STS$K_INFO, "filedt\t= %u sec", runp.filedt);
+	$LOG(STS$K_INFO, "keep\t= %u sec", runp.keep);
 
 
-	$LOG(STS$K_INFO, "PARAM, hostname\t= %s:%u", runparams.hostname, runparams.port);
-	$LOG(STS$K_INFO, "PARAM, URI[0:%u]\t='%.*s'", $ASCLEN(&runparams.uri), $ASC(&runparams.uri));
-	$LOG(STS$K_INFO, "PARAM, LTT[0:%u]\t='%.*s'", $ASCLEN(&runparams.ltt), $ASC(&runparams.ltt));
-	$LOG(STS$K_INFO, "PARAM, RTT = %u secs", runparams.rtt);
+	$LOG(STS$K_INFO, "bitrate\t= %u bytes per sec", runp.bitrate);
+	$LOG(STS$K_INFO, "chunksz\t= %u octets", runp.chunksz);
+	$LOG(STS$K_INFO, "filesz\t= %u octets", runp.filesz);
+
+	$LOG(STS$K_INFO, "\t%u pieces per file", runp.filesz / runp.chunksz );
+
+	$LOG(STS$K_INFO, "trace\t= %u", 1 == runp.trace);
+
+
+	$LOG(STS$K_INFO, "hostname\t= %s:%u", runp.hostname, runp.port);
+	$LOG(STS$K_INFO, "URI[0:%u]\t='%.*s'", $ASCLEN(&runp.uri), $ASC(&runp.uri));
+	$LOG(STS$K_INFO, "LTT[0:%u]\t='%.*s'", $ASCLEN(&runp.ltt), $ASC(&runp.ltt));
+	$LOG(STS$K_INFO, "RTT\t= %u secs", runp.rtt);
 
 }
 
@@ -440,20 +443,20 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 */
 	memset( &host, 0, sizeof(host) );
 	host.sin_family = AF_INET;
-	host.sin_port   = htons(runparams.port);
+	host.sin_port   = htons(runp.port);
 
-	if ( -1 !=  (status = inet_addr(runparams.hostname)) )
+	if ( -1 !=  (status = inet_addr(runp.hostname)) )
 		host.sin_addr.s_addr = status;
-	else if ( (hp = gethostbyname(runparams.hostname)) )
+	else if ( (hp = gethostbyname(runp.hostname)) )
 		host.sin_addr.s_addr = *(int *)hp->h_addr;
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", runparams.hostname);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", runp.hostname);
 
 	/*
 	 * Try to connect a remote host
 	 */
 	for (i = 1; i < 13; i++)
 		{
-		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
+		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(host.sin_addr), runp.port);
 
 		if ( !(status = connect( *sock,(struct sockaddr *) &host, sizeof(struct sockaddr_in))) )
 			break;
@@ -472,7 +475,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Check result of establishing of TCP-connection
 	 */
 	if ( !status )
-		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(host.sin_addr), runparams.port);
+		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(host.sin_addr), runp.port);
 	else	return STS$K_ERROR;
 
 	/*
@@ -492,7 +495,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		Server: udpxy 1.0-23.9 (prod) standard [Linux 3.13.11-ckt13-ses x86_64]
 		Content-Type:application/octet-stream
 	*/
-	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(&runparams.uri), inet_ntoa(host.sin_addr), runparams.port);
+	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(&runp.uri), inet_ntoa(host.sin_addr), runp.port);
 	if ( i != (status = send(*sock, buf, i, 0)) )
 		return	$LOG(STS$K_ERROR, "send() -> %d", errno);
 
@@ -553,7 +556,7 @@ struct pollfd pfd = {0, POLLIN, 0};
  *  Description:  Performs scan a spool' directory for old files to be deleted.
  *--
  */
-void *	purger		(void)
+void	purger		(void)
 {
 int	status;
 DIR	*dir;
@@ -562,55 +565,43 @@ struct stat	sb;
 time_t	now, past;
 char	buf[256];
 
-	while ( !exit_flag )
+	/*
+	 * Try to open a spool's directory structure to reading
+	 */
+	if ( (dir = opendir ($ASCPTR(&runp.spool))) )
 		{
-		/*
-		 * Try to open a spool's directory structure to reading
-		 */
-		if ( (dir = opendir ($ASCPTR(&runparams.spool))) )
-			{
-			time(&now);
-			past	= now - runparams.keep;
+		time(&now);
+		past	= now - runp.keep;
 
-			while ( dent = readdir (dir) )
-				{
+		while ( dent = readdir (dir) )
+			{
 //				$TRACE("file: '%s'", dent->d_name);
 
-				if ( strncasecmp (dent->d_name, $ASCPTR(&runparams.cid), $ASCLEN(&runparams.cid)) )
-					continue;
+			if ( strncasecmp (dent->d_name, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
+				continue;
 
-				/*
-				 * Construct a full file specification
-				 */
-				sprintf(buf, "%.*s%s", $ASC(&runparams.spool), dent->d_name);
+			/*
+			 * Construct a full file specification
+			 */
+			sprintf(buf, "%.*s%s", $ASC(&runp.spool), dent->d_name);
 
-				if ( stat(buf, &sb) )
-					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
-				else	{
+			if ( stat(buf, &sb) )
+				$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
+			else	{
 //					$TRACE("Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
 
-					if ( (sb.st_mtime < past) )
-						{
-						if ( unlink(buf) )
-							$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-						else	$TRACE ("Deleted '%s'", buf);
-						}
+				if ( (sb.st_mtime < past) )
+					{
+					if ( unlink(buf) )
+						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
+					else	$TRACE ("Deleted '%s'", buf);
 					}
 				}
-
-			closedir (dir);
 			}
-		else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runparams.spool), errno);
 
-		/*
-		 * Sleep for chunk delta time
-		 */
-		for (status = runparams.filedt + 3; status = sleep(status); );
+		closedir (dir);
 		}
-
-	exit_flag = exit_flag ? exit_flag : status;
-
-	return	NULL;
+	else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&runp.spool), errno);
 }
 
 /*
@@ -652,13 +643,13 @@ char	sfspec[256];
 					/* Save a start time of mediastream capturing	*/
 		clock_gettime(CLOCK_MONOTONIC, &stime);
 
-		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
-		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runparams.spool),$ASC(&runparams.cid), stime.tv_sec);
+		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runp.spool),$ASC(&runp.cid), stime.tv_sec);
+		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runp.spool),$ASC(&runp.cid), stime.tv_sec);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		sprintf(sfname, "%.*s-%08x.dat", $ASC(&runparams.cid), stime.tv_sec);
+		sprintf(sfname, "%.*s-%08x.dat", $ASC(&runp.cid), stime.tv_sec);
 
 		hashidx = 0;
 
@@ -681,7 +672,7 @@ char	sfspec[256];
 	/*
 	 * Do we need to switch to a next chunk/piece ?
 	 */
-	restbytes = ((chunklen + srclen) < runparams.chunksz) ? 0 : (chunklen + srclen) % runparams.chunksz;
+	restbytes = ((chunklen + srclen) < runp.chunksz) ? 0 : (chunklen + srclen) % runp.chunksz;
 	if ( restbytes )
 		{
 		/*
@@ -700,7 +691,7 @@ char	sfspec[256];
 		 *  Expiremental feature: making torrent info with every new piece/chunk filled.
 		 *  Disabled  ...
 		 */
-		 //status = make_torrinfo	(runparams.chunksz * (hashidx + 1));
+		 //status = make_torrinfo	(runp.chunksz * (hashidx + 1));
 
 		/*
 		 * Switch to a next piece
@@ -740,11 +731,11 @@ char	sfspec[256];
 	 * Do we need to switch output file?
 	 */
 	clock_gettime(CLOCK_MONOTONIC_COARSE, &etime);
-	if ( (etime.tv_sec - stime.tv_sec) < runparams.filedt )
+	if ( (etime.tv_sec - stime.tv_sec) < runp.filedt )
 		return	STS$K_SUCCESS;
 
 	/*
-	if ( filelen < runparams.filesz )
+	if ( filelen < runp.filesz )
 		return	STS$K_SUCCESS;
 	*/
 
@@ -764,9 +755,9 @@ char	sfspec[256];
 
 	status = make_torrinfo	(filelen);
 
-	$TRACE("Set/Change chunksz = %u - > %u octets", runparams.chunksz, filelen / runparams.chunkdt);
+	$TRACE("Set/Change chunksz = %u - > %u octets", runp.chunksz, filelen / runp.chunkdt);
 
-	runparams.chunksz = filelen / runparams.chunkdt;
+	runp.chunksz = filelen / runp.chunkdt;
 
 	return	status;
 }
@@ -798,8 +789,8 @@ struct pollfd pfd = {0, POLLIN, 0};
 			/*
 			 * In case of communication error, sleep for some time and retry to connect again ...
 			 */
-			$LOG(status, "open_http_stream() -> %d, retry for %u seconds", status, runparams.rtt);
-			for (status = runparams.rtt; status = sleep(status); );
+			$LOG(status, "open_http_stream() -> %d, retry for %u seconds", status, runp.rtt);
+			for (status = runp.rtt; status = sleep(status); );
 
 			continue;
 			}
@@ -892,14 +883,13 @@ int	main	(int argc, char *argv[])
 int	status;
 pthread_t rtid, ptid;
 
-	$LOG(STS$K_INFO, "Starting ... (build  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
-
 	/*
 	 * Is there a minimum arguments?
 	 */
 	if ( argc < 2)
 		return	usage();
 
+	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process command line arguments
@@ -912,11 +902,7 @@ pthread_t rtid, ptid;
 	 */
 	if ( ! (1 & (status = chkparams())) )
 		return	status;
-
-	/*
-	 * Print out run params to the sys$output
-	 */
-	outparams ();
+	else	outparams ();
 
 	/*
 	 * Start HTTP/TCP stream receiver receiver thread
@@ -924,27 +910,20 @@ pthread_t rtid, ptid;
 	 if ( status = pthread_create(&rtid, 0, receiver, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
-	/*
-	 * Start old files deletion thread
-	 */
-	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
-		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	while ( !exit_flag )
 		{
+		purger();
 		/*
-		 * Do something ...
+		 * Sleep for chunk delta time
 		 */
-		sleep(5);
+		for (status = 2 * runp.keep; status = sleep(status); );
 		}
 
 	/*
 	 * Wait for exiting threads ...
 	 */
 	if ( status = pthread_join (rtid, NULL ))
-		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
-
-	if ( status = pthread_join (ptid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
 	return	STS$K_SUCCESS;
