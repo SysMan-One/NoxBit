@@ -32,11 +32,14 @@
 *	16-SEP-2015	RRL	Added processing of command line options;
 *				added checking of torrent data file status and purging torrents with missing files.
 *	24-SEP-2015	RRL	Replaced select() with poll(), some code cleanuping from unused stuff.
-*	29-SEP-2015	RRL	Changed scanner () to get new file information from inotify's event;
-*				moved old torrents deletion from scanner() to purger().
+*	29-SEP-2015	RRL	Changed loader () to get new file information from inotify's event;
+*				moved old torrents deletion from loader() to unloader().
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *	15-OCT-2015	RRL	Fixed a bug with incorrect processing of events.
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
+*	12-NOV-2015	RRL	Improving performance by using initial session setting, disabled DHT and LSD,
+*				added internal libtorrent's diagnostincs (alerting);
+*				moved unloader() from thread to main loop to reduce a process quant slicing.
 *
 *--
 */
@@ -130,7 +133,7 @@ bool yes(libtorrent::torrent_status const&) { return true; }
  * Return:
  *	NONE
  */
-void	*	scanner	(void *)
+void	*	loader	(void *)
 {
 int	status, wd, i;
 DIR	*dir;
@@ -267,7 +270,6 @@ struct pollfd pfd = {0, POLLIN, 0};
 				tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
 				//tp.flags |= add_torrent_params::flag_duplicate_is_error;
-				tp.flags |= add_torrent_params::flag_super_seeding;
 
 				/*
 				* Load torrent's intormation from a given file
@@ -301,14 +303,21 @@ int	show_peers(torrent_handle &h)
 {
 std::vector<libtorrent::peer_info> peers;
 error_code ec;
+int	i = 0;
 
 	h.get_peer_info(peers);
 
-	for (std::vector<peer_info>::const_iterator i = peers.begin(); i != peers.end(); ++i)
+
+	for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
 		{
-		$TRACE("PEER: %s:%u", i->ip.address().to_string(ec).c_str (), i->ip.port());
-//		$TRACE("PEER: %s:%u", addr.to_string(ec).c_str (), i->ip.port());
+		if ( !i)
+			$TRACE("Begin dump of peer table -------------------------------------------------------------");
+
+		$TRACE("\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+			i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
 		}
+	if ( i )
+		$TRACE("------------------------------------------- End of dump of peer table");
 
 
 	return	STS$K_SUCCESS;
@@ -327,60 +336,70 @@ error_code ec;
  * Return:
  *	NONE
  */
-void	*	purger	(void *)
+void	unloader	(void)
 {
-int	status;
+int	i = 0;
 error_code ec;
-std::vector<torrent_handle> ths;
+std::vector<torrent_handle> ths = s.get_torrents();
 struct stat sb;
 char	fspec[NAME_MAX];
+
+	$TRACE("Starting purging of old .DAT files ...");
 
 	/*
 	 * Check for expired and non-existent torrents
 	 */
-	for ( ths = s.get_torrents(); !exit_flag; ths = s.get_torrents() )
+	ths = s.get_torrents();
+
+	if ( !i )
+		$TRACE("Torrent list -----------------------------------------------------------");
+
+	for (std::vector<torrent_handle>::iterator th = ths.begin(); th != ths.end(); th++, i++)
 		{
-		for (std::vector<torrent_handle>::iterator i = ths.begin(); i != ths.end(); ++i)
-			{
-			torrent_status st = i->status(torrent_handle::query_save_path | torrent_handle::query_name);
+		/*
+		 * Dump peer table for torrent
+		 */
+		std::vector<libtorrent::peer_info> peers;
 
-			show_peers (*i);
+		(*th).get_peer_info(peers);
+
+		$TRACE("Begin dump of peer table >>>>>>>>>>>>>>>>>>>>>>>>>>>");
+
+		for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
+			$TRACE("\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+				i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
+
+		$TRACE("<<<<<<<<<<<<<<<<<<<<<<<<<<< End of dump of peer table");
 
 
-			sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
-			/*
-			 * Query 'stat block' for the data file othe torrent
-			 */
-			if ( stat(fspec, &sb) )
-				{
-				/*
-				 * In case of any error - remove this torrent, assume that it has been deleted,
-				 * we request to delete torrent's files also
-				 */
-				$TRACE("\tstat('%s') -> %d,\nst_size = %u, total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
-						"num_peers = %u, num_uploads = %u, num_connections = %u, upload_rate = %u",
-						fspec, errno,
-						sb.st_size,
-						st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
-						st.num_peers, st.num_uploads, st.num_connections,
-						st.upload_rate);
+		torrent_status st = th->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
-				s.remove_torrent(*i);
-				$TRACE("Removed '%s'", fspec);
-				}
-			}
+		$TRACE("[#%03.3u]: name = '%s', total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
+			"num_peers = %u, num_uploads = %u, num_connections = %u, upload_rate = %u, error = '%s'",
+			i,
+			st.name.c_str (),
+			st.total_upload, st.all_time_upload, st.num_connections, st.num_seeds,
+			st.num_peers, st.num_uploads, st.num_connections,
+			st.upload_rate,
+			st.error.c_str ());
 
 		/*
-		 * Sleep for chunk delta time
+		 * Query 'stat block' for the data file othe torrent
 		 */
-		for (status = runparams.rescan + 3; status = ::sleep(status); );
+		sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
+		if ( stat(fspec, &sb) )
+			{
+			/*
+			 * In case of any error - remove this torrent, assume that it has been deleted,
+			 * we request to delete torrent's files also
+			 */
+			s.remove_torrent(*th);
+			$TRACE("Removed '%s', stat('%s') -> %d", fspec, fspec, errno);
+			}
 		}
 
-	/*
-	 * Something went wrong ... set global exit_flag !!!
-	 */
-	exit_flag = status;
-	return	NULL;
+	if ( i )
+		$TRACE("------------------------------------------------------- End of torrent list");
 }
 
 
@@ -414,14 +433,10 @@ int	chkparams	(void)
 int main(int argc, char* argv[])
 {
 int	status;
-pthread_t	stid, ptid;
+pthread_t	stid;
+error_code ec;
 
-
-//	if (argc != 2)
-//		return	$LOG(STS$K_INFO, "Usage: %s <options-list>\n" \
-//			"t\t\to stop the client, press return ...\n", argv[0]);
-
-	$LOG(STS$K_INFO, "Starting ... (build  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Starting ... (built at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process command line arguments
@@ -433,31 +448,58 @@ pthread_t	stid, ptid;
 		return	status;
 
 	/*
-	 * Initalize session
+	 * Initalize BitTorrent session
 	 */
-	error_code ec;
+	s.set_alert_mask (alert::all_categories & (~alert::progress_notification));
 
+	s.stop_dht ();	/* Stop unsued features to reduce resources usage	*/
+	s.stop_lsd ();
+
+	/* Initalize and start network listener	*/
 	s.listen_on(std::make_pair(STMS$K_PORTMIN, STMS$K_PORTMAX), ec);
 	if (ec)
 		return $LOG(STS$K_FATAL, "Failed to open listen socket (in %u-%u range): %s\n",
 			STMS$K_PORTMIN, STMS$K_PORTMAX, ec.message().c_str());
 	else	$LOG(STS$K_SUCCESS, "Start listening on port = %u", s.listen_port ());
 
+	/* Set session level parameters for optimal quality */
+	session_settings settings = high_performance_seed();
+	settings.allow_multiple_connections_per_ip = true;
+	settings.ignore_limits_on_local_network = true;
+	settings.announce_to_all_trackers = true;
+
+	settings.upload_rate_limit = settings.download_rate_limit = 0;
+	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
+	settings.rate_limit_utp = 0;
+
+	settings.always_send_user_agent = true;
+	settings.user_agent = "StarLet TV Pusher/X.01/built at " __DATE__ " " __TIME__ ;
+
+	s.set_settings(settings);
+
 	/*
 	 * Start
 	 */
-	 if ( status = pthread_create(&stid, 0, scanner, 0 ))
+	 if ( status = pthread_create(&stid, 0, loader, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
-	 if ( status = pthread_create(&ptid, 0, purger, 0 ))
-		 return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
-
+	 /*
+	  * Eat, sleep, ...
+	  */
 	 while ( !exit_flag )
 		 {
-		 /*
-		  * Do something ...
-		  */
-		 ::sleep (13);
+		 for (status = runparams.rescan + 3; status = ::sleep(status); );
+
+		 /* Display alerts ... */
+		 std::deque<alert*> alerts;
+		 s.pop_alerts(&alerts);
+
+		 for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)
+			 $TRACE("ALERT - %d %s", (*alrt)->type(),  (*alrt)->message().c_str());
+
+
+		 /* Purge/unload has been expiried torrents, dump some statistics */
+		 unloader();
 		 }
 
 	 /*
@@ -466,8 +508,6 @@ pthread_t	stid, ptid;
 	 if ( status = pthread_join (stid, NULL ))
 		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	 if ( status = pthread_join (ptid, NULL ))
-		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	 return	STS$K_SUCCESS;
+	 return	$LOG(STS$K_INFO, "Stop, exit_flag = %d", exit_flag);
 }
