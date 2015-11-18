@@ -15,8 +15,8 @@
  * MODIFICATION HISTORY:
  *	27-OCT-2015	RRL	Some cosmetic changes.
  *	30-OCT-2015	RRL	Added kee-alive checking for VT-client TCP-connection.
+ *	18-NOV-2015	ARL	Added closing client socket after receiving signal form STM-agent
  *
- *	NONE
  *
  * --
  */

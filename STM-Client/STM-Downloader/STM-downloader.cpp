@@ -8,7 +8,7 @@
  * DESCRIPTION: STM-Downloader module: contains implementation of downloader,
  *              which using libTorrent for download TV stream using bittorrent protocol
  *
- * AUTHOR: Ruslan R. Laishev
+ * AUTHOR: Artem R. Laishev
  *
  * CREATION DATE: 31-AUG-2015
  *
@@ -35,6 +35,7 @@
  *				some changes in diagnostic outputs;
  *	27-OCT-2015	RRL	Moved RPC Initialization from main() to downloader ();
  *				some other cosmetic changes.
+ *	18-NOV-2015	ARL	Added DEBUG functions: show_peers, show_alerts and save_torrent
  *
  *
  *

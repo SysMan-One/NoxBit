@@ -12,8 +12,8 @@
  *
  *  MODIFICATION HISTORY:
  *	 8-OCT-2015	RRL	Some cosmetic changes.
+ *	18-NOV-2015	ARL	Added global exit timeout if no stream data in folder after 300 seconds
  *
- *	NONE
  *
  * --
  */
