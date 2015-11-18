@@ -69,10 +69,10 @@ runparams =
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("/tmp/dwnldr-pipe")},
-		180,
+		120,
 		1,
-		3881,
-		3882,
+		6881,
+		6882,
 		5,
 };
 

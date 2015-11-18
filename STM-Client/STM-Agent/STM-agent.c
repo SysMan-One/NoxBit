@@ -44,11 +44,11 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runparams			/* Configuration vector */
+struct	_runparams				/* Configuration vector					*/
 {
-	ASC		cid,		/* A channel id string, used internaly			*/
-			dir;		/* A directory root to keep accumulated files		*/
-	unsigned int	trace;		/* Produce extensible diagnostic output			*/
+	ASC		cid,			/* A channel id string, used internaly			*/
+			dir;			/* A directory root to keep accumulated files		*/
+	unsigned int	trace;			/* Produce extensible diagnostic output			*/
 }
 runparams =
 {
@@ -97,7 +97,7 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 #define	IOBUFCNT	4096		/* A total number of buffers			*/
 #define NBUFCNT		128		/* A total number of network output buffers	*/
 #define	IOTMO		1		/* I/O timeout in seconds			*/
-#define VTTMO		15		/* Timeout for Video Terminal			*/
+#define NOTIFY_TMO	300		/* Timeout if no data in folder			*/
 
 
 struct _stm_buf				/* One item of Stream buffer			*/
@@ -151,12 +151,10 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 	while ( !exit_flag )
 	{
 		/*
-		* Wait and get any free buffer
-		*/
+		 * Wait and get any free buffer
+		 */
 		while ( $REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL )
 		{			
-			//$TRACE(__TFAC__ "%d (cid %s) : No free buffer to read, waiting", pid, $ASCPTR(&runparams.cid));
-
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -193,7 +191,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			status = STS$K_SUCCESS;
 			break;
 		}
-		else /* Data read, copy to busy buffers pool */
+		else /* Data was read, copy to busy buffers pool */
 		{
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
 			{
@@ -204,7 +202,8 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 			/*
 			 * Number of busy buffers is 12.5% / 25% / 50% / 75% / 100%
 			 */
-			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - 1)) )
+			count++;
+			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == IOBUFCNT) )
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
 				{
@@ -212,7 +211,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 					break;
 				}
 				else $TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count  = %d",
-							pid, $ASCPTR(&runparams.cid), count+1);
+							pid, $ASCPTR(&runparams.cid), count);
 			}
 		}
 	}
@@ -242,10 +241,10 @@ void* scan_dir (void *arg)
 {
 DIR     *dir;
 struct  dirent *dent;
-char    *dirname = (char*)arg, fname[NAME_MAX], fspec2[NAME_MAX] = {0};
+char    *dirname = (char*)arg, fname[NAME_MAX], fname2[NAME_MAX] = {0};
 FILE    *file;
 struct stat	sb, __sb2 = {0};
-int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
+int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event), wait_tmo = 0;
 char	n_buf[n_sz + NAME_MAX + 1], buf [32], *cp;
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
@@ -272,14 +271,18 @@ unsigned fseq = 0;
 	pfd.fd = fd;
 	$TRACE(__TFAC__ "[%d/%s] : Inotify registered, pfd.fd = %d", pid, $ASCPTR(&runparams.cid), pfd.fd);
 
-	/* Save path to the directory with torrent files with specified content_id and open it */
+	/*
+	 * Save path to the directory with torrent files with specified content_id and open it
+	 */
 	if ( !(dir = opendir(dirname))  )
 	{
 		$LOG(exit_flag = STS$K_ERROR, "[%d/%s] : Opening directory '%s' failure : %s", pid, $ASCPTR(&runparams.cid), dirname, strerror(errno));
 		return NULL;
 	}
 
-	/* Looking for a late stream file for the <CID> */
+	/*
+	 * Looking for a late stream file for the <CID>
+	 */
 	while ( dent = readdir(dir) )
 	{
 		/* Looking for <cid>*.dat files */
@@ -294,7 +297,9 @@ unsigned fseq = 0;
 			continue;
 		}
 
-		/* * Is the current file oldest then previous ? */
+		/*
+		 *  Is the current file oldest then previous ?
+		 */
 		if (  sb.st_mtime < __sb2.st_mtime )
 			continue;
 
@@ -302,7 +307,7 @@ unsigned fseq = 0;
 		 * Store status block of the current file
 		 */
 		__sb2 = sb;
-		strcpy(fspec2, fname);
+		strcpy(fname2, fname);
 	}
 
 	closedir(dir);
@@ -310,28 +315,28 @@ unsigned fseq = 0;
 	/*
 	 * Open next file in directory
 	 */
-	if ( fspec2[0] )
+	if ( fname2[0] )
 	{		
 
-		if ( cp = strstr(fspec2, "---") )
+		if ( cp = strstr(fname2, "---") )
 		{
 			if ( sscanf(cp, "---%08[^\n.]", buf) )
 				fseq = atoi(buf);
 
-			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runparams.cid), fspec2, fseq);
+			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runparams.cid), fname2, fseq);
 		}
 
-		if ( !(file = fopen(fspec2, "rb"))  )
-			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fspec2, strerror(errno));
+		if ( !(file = fopen(fname2, "rb"))  )
+			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fname2, strerror(errno));
 		else	
 		{
-			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runparams.cid),  fspec2);
+			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runparams.cid),  fname2);
 
 			if ( read_stream4dat(file) == STS$K_ERROR )
-				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %s", pid, $ASCPTR(&runparams.cid), fspec2, strerror(errno));
+				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %s", pid, $ASCPTR(&runparams.cid), fname2, strerror(errno));
 
 			fclose(file);
-			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runparams.cid), fspec2);
+			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runparams.cid), fname2);
 		}
 	}
 
@@ -340,19 +345,19 @@ unsigned fseq = 0;
 	 */
 	while ( !exit_flag )
 	{
-		/* Wait for file event ... */
-//		$TRACE(__TFAC__ "[%d/%s] : Waiting notify about new downloaded file...", pid, $ASCPTR(&runparams.cid));
-		if( (status = poll(&pfd, 1, 13 * 1000)) <= 0 )
+		/*
+		 * Wait for file event ...
+		 *  Exit on timeout if no data in folder long time
+		 */
+		if( (status = poll(&pfd, 1, NOTIFY_TMO * 1000)) <= 0 )
 		{
 			if ( status < 0 )
 				$LOG(STS$K_ERROR, "[%d/%s] : poll() error : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
-
+			else exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Waiting stream data in '%s' timeout, aborting", pid, $ASCPTR(&runparams.cid), dirname);
 			continue;
-		}
+		}		
 
 		length = read(fd, &n_buf[0], sizeof(n_buf));
-
-//		$TRACE(__TFAC__ "[%d/%s] : Notify gotten, length %d, status = %d", pid, $ASCPTR(&runparams.cid), length, status);
 
 		/*
 		 * If cought few notifies
@@ -449,12 +454,9 @@ struct _stm_buf	*sbuf;
 	if ( setsockopt(client_sock, SOL_SOCKET, SO_SNDBUF, &i, sizeof(i)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_SNDBUF failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 
-	//$TRACE(__TFAC__ "Option SO_SNDBUF set");
-
 	if ( setsockopt(client_sock, SOL_SOCKET, SO_KEEPALIVE, &i, sizeof(i)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_KEEPALIVE failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 
-	//$TRACE(__TFAC__ "Option SO_KEEPALIVE set");
 #endif
 	/*
 	 * Send HTTP's header of answer to client
@@ -475,8 +477,6 @@ struct _stm_buf	*sbuf;
 		 */
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
-		//	$TRACE(__TFAC__ "[%d/%s] : No buffer to send, waiting...", pid, $ASCPTR(&runparams.cid));
-
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -498,6 +498,9 @@ struct _stm_buf	*sbuf;
 				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start sending' signal", pid, $ASCPTR(&runparams.cid));
 		}
 
+		if ( exit_flag )
+			break;
+
 		/*
 		 * Send portion to terminal
 		 */
@@ -518,9 +521,10 @@ struct _stm_buf	*sbuf;
 		}
 
 		/*
-		 * Number of free bufs 100% / 90% / 75% / 50% - send signal
+		 * Number of free bufs 50% / 75% / 90% / 100% - send signal
 		 */
-		if ( (count == (IOBUFCNT - 1)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
+		count++;
+		if ( (count == IOBUFCNT/2) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == IOBUFCNT) )
 		{
 			if ( (status = pthread_cond_signal(&start_reading_sign)) )
 			{
@@ -528,7 +532,7 @@ struct _stm_buf	*sbuf;
 				break;
 			}
 			else $TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d",
-						pid, $ASCPTR(&runparams.cid), count+1);
+						pid, $ASCPTR(&runparams.cid), count);
 		}
 	}
 
@@ -540,7 +544,7 @@ struct _stm_buf	*sbuf;
 
 
 /*
- *
+ * Main function
  */
 int main (int argc, char *argv[])
 {

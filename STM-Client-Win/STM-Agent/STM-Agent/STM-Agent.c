@@ -538,13 +538,13 @@ HANDLE scan_tid, strm_tid;
 	/*
 	 * Start streaming thread
 	 */
-/*	if ( (strm_tid = CreateThread(NULL, 0, send_stream, (void*)&client_sock, 0, NULL)) == NULL )
+	if ( (strm_tid = CreateThread(NULL, 0, send_stream, (void*)&client_sock, 0, NULL)) == NULL )
 	{
 		closesocket(client_sock);
 		return $LOG(STS$K_ERROR, "[%d/%s] : Creation streaming thread was failed : %d", pid, $ASCPTR(&runparams.cid), GetLastError());
-	}*/
+	}
 
-	//WaitForSingleObject(strm_tid, INFINITE);
+	WaitForSingleObject(strm_tid, INFINITE);
 	WaitForSingleObject(scan_tid, INFINITE);
 
 	closesocket(client_sock);
