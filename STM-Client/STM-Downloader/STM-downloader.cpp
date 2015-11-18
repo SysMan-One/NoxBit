@@ -214,9 +214,9 @@ int i = 0;
 
 
 /*
- * DEBUG function - save torrent files to disk
+ * DEBUG function - save torrent file to disk
  */
-int save_torrents(torrent_handle &th, ans_get_ti ans)
+int save_torrent(torrent_handle &th, ans_get_ti ans)
 {
 #ifdef __SAVE_TORRENTS
 
@@ -227,9 +227,10 @@ int bytes;
 
 	sprintf(filename, "%s/%s.torrent", $ASCPTR(&runparams.dir), th.name().substr(0, th.name().length()-4).c_str());
 
-	if ( stat(filename, &sb) || (errno == EEXIST) )
+	if ( !stat(filename, &sb) )
 		return STS$K_SUCCESS;
-	else return $LOG(STS$K_ERROR, "stat('%s') error : %s", filename, strerror(errno));
+	else if ( errno != ENOENT )
+		return $LOG(STS$K_ERROR, "stat('%s') error : %s", filename, strerror(errno));
 
 	if ( (file = fopen(filename, "wb")) )
 	{
@@ -366,7 +367,7 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 				sprintf(buf, "%.*s/%s", $ASC(&runparams.dir), dent->d_name);
 
 				if ( stat(buf, &sb) )
-					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
+					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, strerror(errno));
 				else
 				{
 					if ( (sb.st_mtime < past) )
@@ -654,8 +655,6 @@ int	netchan = RPC_ANYSOCK;
 				continue;
 			}
 
-			//$TRACE(__TFAC__ "Torrent '%s' updated, received %d bytes..., status %d", *it, ans.ti.TI_len, ans.status);
-
 			/* Construct torrent params and add it to session */
 			tp.save_path = $ASCPTR(&runparams.dir);
 			tp.flags = add_torrent_params::flag_sequential_download;
@@ -666,6 +665,9 @@ int	netchan = RPC_ANYSOCK;
 			th = s.add_torrent(tp, ec);
 			if ( (ec.value() != 0) && (ec.value() != 19) )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
+
+			save_torrent(th, ans);
+
 		}
 
 		/* Nothing to do - sleep ... */

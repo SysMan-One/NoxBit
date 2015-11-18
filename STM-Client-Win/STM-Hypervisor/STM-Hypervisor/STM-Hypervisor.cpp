@@ -643,11 +643,11 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
-		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
+/*		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
 		{
 			exit_flag = status = STS$K_FATAL;
 			break;
-		}
+		}*/
 	}
 
 //	WaitForSingleObject(monitor_tid, INFINITE);
