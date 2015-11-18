@@ -65,7 +65,6 @@
 #define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* ONC RPC						*/
-#define PIPE_EVENT "Global\\ReadEvent"		/* Name of Event for allow Downloader read from pipe	*/
 
 /*
  * Declarations for use command line arguments
@@ -575,15 +574,12 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Open named pipe for get new content_ids
 	 */
-//	if ( (hPipe = CreateFileA($ASCPTR(&runparams.pipe_name), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
-//		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
+	if ( (hPipe = CreateFileA($ASCPTR(&runparams.pipe_name), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
 
 	InitializeCriticalSection(&pipe_crsec);
 	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runparams.pipe_name));
 
-	//TEMP
-	//cids.push_back(argv[1]);
-	
 	/*
 	 * Create libTorent session and start listen
 	 */
@@ -627,8 +623,8 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Launch thread which receive content_ids from pipe
 	 */
-//	if ( (pipe_tid = CreateThread(NULL, 0, read_from_pipe, NULL, 0 , NULL)) == NULL )
-//		return $LOG(STS$K_FATAL, "Starting pipe thread failure : %d", GetLastError());
+	if ( (pipe_tid = CreateThread(NULL, 0, read_from_pipe, NULL, 0 , NULL)) == NULL )
+		return $LOG(STS$K_FATAL, "Starting pipe thread failure : %d", GetLastError());
 
 	/*
 	 * Launch downloader main function thread
