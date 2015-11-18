@@ -44,6 +44,14 @@
 #include	"StarLet.h"
 
 
+
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#endif
+
+
+
 /*
  *
  *  Description: processing command line arguments to extract parameters according of options table;
@@ -422,6 +430,11 @@ struct timespec now;
 	return	_sev;
 }
 
+
+
+#ifndef	WIN32
+#pragma GCC diagnostic pop
+#endif
 
 
 

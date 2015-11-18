@@ -65,6 +65,7 @@
 *	26-OCT-2015	RRL	Implemented autoreconnection after lossing incoming stream.
 *	12-NOV-2015	RRL	Some code cleanuping from unused stuff, moved purger() from thread to a main loop
 *				to reduce process's quantum slicing.
+*	17-NOV-2015	RRL	Added support of receiving stream by capturing multicast traffic.
 *
 *
 *--
@@ -98,6 +99,7 @@
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #define		__FAC__	"STMRCV"
+#define		__TFAC__	__FAC__ ":"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"bencode.h"
 
@@ -108,6 +110,9 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
 #define	STMS$K_MAXCHUNKS	8192
+
+#define	STMS$K_SRCHTTP		0	/* Source is the HTTP Stream		*/
+#define	STMS$K_SRCMCAST		1	/* Source is UDP Multicast		*/
 
 typedef struct	_runparams	{ /* A global configuration vector */
 	ASC		spool,			/* A directory root to keep accumulated files	*/
@@ -125,7 +130,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 						/* single  file.				*/
 			filedt;			/* A stream duration keed in the single file	*/
 
-	char		hostname[128];		/* A host name and TCP-port number of the HTTP	*/
+	char		hostname[128];		/* A host name/addr and TCP-port number of the HTTP*/
 						/* stream source				*/
 	unsigned short	port;
 
@@ -133,6 +138,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 			ltt;			/* Local Torrent Trecker to be as first announcer*/
 	time_t		rtt;			/* ReTry Time - an interval in second to reconnect
 						  to the 'source' after drop of connection	*/
+	int		stype;			/* HTTP - 0, UDP Multicast - 1			*/
 	} RUNPARAMS;
 
 RUNPARAMS runp = {
@@ -329,9 +335,16 @@ char	port[16];
 	 * Extract host and port from the URL, server's URI, we expect to see something like:
 	 *	http://<host:port>/<URI>
 	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
+	 *	udp://235.11.0.33:1234
 	 */
-	 if ( !sscanf($ASCPTR(&runp.source), "http://%[^:]:%[^/]/%[^\n]", runp.hostname, port, $ASCPTR(&runp.uri)) )
-		return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runp.source) );
+	if ( !sscanf($ASCPTR(&runp.source), "udp://%[^:]:%[^/]/%[^\n]", runp.hostname, port) )
+		{
+		 if ( !sscanf($ASCPTR(&runp.source), "http://%[^:]:%[^/]/%[^\n]", runp.hostname, port, $ASCPTR(&runp.uri)) )
+			return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&runp.source) );
+		 else	runp.stype = STMS$K_SRCHTTP;
+		}
+	else runp.stype = STMS$K_SRCMCAST;
+
 	$ASCLEN(&runp.uri) = strlen($ASCPTR(&runp.uri));
 
 	if ( !(runp.port = atoi(port)) )
@@ -397,7 +410,9 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "trace\t= %u", 1 == runp.trace);
 
 
-	$LOG(STS$K_INFO, "hostname\t= %s:%u", runp.hostname, runp.port);
+	$LOG(STS$K_INFO, "hostname\t= %s:%u, source = %s", runp.hostname, runp.port,
+		runp.stype == 0 ? "HTTP" : "Multicast");
+
 	$LOG(STS$K_INFO, "URI[0:%u]\t='%.*s'", $ASCLEN(&runp.uri), $ASC(&runp.uri));
 	$LOG(STS$K_INFO, "LTT[0:%u]\t='%.*s'", $ASCLEN(&runp.ltt), $ASC(&runp.ltt));
 	$LOG(STS$K_INFO, "RTT\t= %u secs", runp.rtt);
@@ -436,7 +451,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Create handle of socket
 	 */
 	if ( 0 > (pfd.fd = *sock = socket(AF_INET, SOCK_STREAM, 0)) )
-		return	$LOG(STS$K_ERROR, "socket() -> %d", errno);
+		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
 
 	/*
 	 * Initialize socket structure
@@ -550,6 +565,80 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 	return	$LOG(STS$K_INFO, "Recvd: '%.*s'", i, buf);
 }
+
+
+
+
+
+
+/*
+ *
+ *  Description: Initalize a socket  and binding it to a given multicast group.
+ *
+ *  Imlicit input:
+ *	runparams:	configuration vector
+ *
+ *  Output:
+ *	sock:		A socket descriptor
+ *
+ *  Return:
+ *	condition code
+ *
+ */
+int	open_mcast_stream(
+			int *	sock
+			)
+{
+int	status, on = 1;
+struct sockaddr_in maddr;
+struct ip_mreq	mreq;
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM, 0)) )
+		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_DGRAM) -> %d", errno);
+
+	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
+		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *sock, strerror(errno));
+	else $TRACE(__TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
+
+	/*
+	 * Initialize socket structure
+	 */
+	memset( &maddr, 0, sizeof(maddr) );
+	maddr.sin_family = AF_INET;
+	maddr.sin_port   = htons(runp.port);
+
+	maddr.sin_addr.s_addr = htonl(INADDR_ANY);
+
+	if ( -1 !=  (status = inet_addr(runp.hostname)) )
+		maddr.sin_addr.s_addr = mreq.imr_multiaddr.s_addr = status;
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", runp.hostname);
+
+	if ( bind(*sock, (struct sockaddr *)&maddr, sizeof(maddr)) )
+		return	$LOG(STS$K_ERROR, "bind(%s:%d) -> %d", inet_ntoa(maddr.sin_addr), runp.port);
+
+	/*
+	 * Bind to multicast grop
+	 */
+	if ( -1 !=  (status = inet_addr(runp.hostname)) )
+		mreq.imr_multiaddr.s_addr = status;
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", runp.hostname);
+
+	if ( setsockopt( *sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) )
+		return	$LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
+
+	/*
+	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
+	 */
+	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
+		return	$LOG(STS$K_FATAL, "fcntl(O_NONBLOCK) -> %d", errno);
+
+
+	return	$LOG(STS$K_INFO, "Bound to multicast group  %s:%d", inet_ntoa(mreq.imr_multiaddr), runp.port);
+}
+
 
 /*
  *++
@@ -784,12 +873,15 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 */
 		$TRACE("Try to connect ...");
 
-		if ( !(1 & (status = open_http_stream(&pfd.fd))) )
+		status = runp.stype == STMS$K_SRCHTTP ?
+			open_http_stream(&pfd.fd) : open_mcast_stream(&pfd.fd);
+
+		if ( !(1 & status) )
 			{
 			/*
 			 * In case of communication error, sleep for some time and retry to connect again ...
 			 */
-			$LOG(status, "open_http_stream() -> %d, retry for %u seconds", status, runp.rtt);
+			$LOG(status, "open_xxx_stream() -> %d, retry for %u seconds", status, runp.rtt);
 			for (status = runp.rtt; status = sleep(status); );
 
 			continue;
@@ -828,7 +920,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				}
 			else if ( !status )
 				continue;
-	//		else	$TRACE("Got %u bytes", status);
+//			else	$TRACE("Got %u bytes", status);
 
 
 			if ( !(1 & stream2file(buf, status)))

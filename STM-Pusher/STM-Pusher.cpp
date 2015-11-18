@@ -75,6 +75,7 @@
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #define		__FAC__	"STMPUSH"
+#define		__TFAC__ __FAC__ ":"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 
 /*
@@ -186,11 +187,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 		tp.save_path = $ASCPTR(&runparams.spool);
 		tp.name = $ASCPTR(&runparams.spool);
 		tp.name += dent->d_name;
-		tp.flags |= add_torrent_params::flag_seed_mode;
-		tp.flags |= add_torrent_params::flag_super_seeding;
-		tp.flags |= add_torrent_params::flag_upload_mode;
+		tp.flags = add_torrent_params::flag_seed_mode;
+		//tp.flags |= add_torrent_params::flag_super_seeding;
+		//tp.flags |= add_torrent_params::flag_upload_mode;
 //		tp.flags |= add_torrent_params::flag_duplicate_is_error;
-		tp.flags |= add_torrent_params::flag_super_seeding;
 
 		/*
 		* Load torrent's intormation from a given file
@@ -266,10 +266,16 @@ struct pollfd pfd = {0, POLLIN, 0};
 				tp.save_path = $ASCPTR(&runparams.spool);
 				tp.name = $ASCPTR(&runparams.spool);
 				tp.name += event->name;
-				tp.flags |= add_torrent_params::flag_seed_mode;
-				tp.flags |= add_torrent_params::flag_super_seeding;
+
+				tp.flags = 0;
+
+				//tp.flags = add_torrent_params::flag_update_subscribe | add_torrent_params::flag_auto_managed;
+				//tp.flags |= add_torrent_params::flag_auto_managed;
+				tp.flags != add_torrent_params::flag_seed_mode;
+				//tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
 				//tp.flags |= add_torrent_params::flag_duplicate_is_error;
+
 
 				/*
 				* Load torrent's intormation from a given file
@@ -286,7 +292,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				s.add_torrent(tp, ec);
 				if ( ec )
 					$LOG(STS$K_FATAL, "add_torrent('%s') -> %s", tp.name.c_str (), ec.message().c_str());
-				else	$TRACE("Loaded '%s'", tp.name.c_str ());
+				else	$TRACE(__TFAC__ "Loaded '%s'", tp.name.c_str ());
 				}
 			}
 		}
@@ -294,7 +300,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Something went wrong ... set global exit_flag !!!
 	 */
-	$TRACE("status = %d, exit_flag = %d", status, exit_flag);
+	$TRACE(__TFAC__  "status = %d, exit_flag = %d", status, exit_flag);
 	exit_flag = status;
 	return	NULL;
 }
@@ -311,13 +317,13 @@ int	i = 0;
 	for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
 		{
 		if ( !i)
-			$TRACE("Begin dump of peer table -------------------------------------------------------------");
+			$TRACE(__TFAC__  "Begin dump of peer table -------------------------------------------------------------");
 
-		$TRACE("\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+		$TRACE(__TFAC__  "\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
 			i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
 		}
 	if ( i )
-		$TRACE("------------------------------------------- End of dump of peer table");
+		$TRACE(__TFAC__  "------------------------------------------- End of dump of peer table");
 
 
 	return	STS$K_SUCCESS;
@@ -351,11 +357,10 @@ char	fspec[NAME_MAX];
 	 */
 	ths = s.get_torrents();
 
-	if ( !i )
-		$TRACE("Torrent list -----------------------------------------------------------");
-
 	for (std::vector<torrent_handle>::iterator th = ths.begin(); th != ths.end(); th++, i++)
 		{
+
+#if 0
 		/*
 		 * Dump peer table for torrent
 		 */
@@ -363,16 +368,21 @@ char	fspec[NAME_MAX];
 
 		(*th).get_peer_info(peers);
 
-		$TRACE("Begin dump of peer table >>>>>>>>>>>>>>>>>>>>>>>>>>>");
+		$TRACE(__TFAC__  "Start dump of peer table >>>>>>>>>>>>>>>>>>>>>>>>>>>");
 
 		for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
-			$TRACE("\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+			{
+			$TRACE(__TFAC__  "\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
 				i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
+			}
 
-		$TRACE("<<<<<<<<<<<<<<<<<<<<<<<<<<< End of dump of peer table");
 
+		$TRACE(__TFAC__  "<<<<<<<<<<<<<<<<<<<<<<<<<<< End of dump of peer table");
+#endif
 
 		torrent_status st = th->status(torrent_handle::query_save_path | torrent_handle::query_name);
+
+#if	0
 
 		$TRACE("[#%03.3u]: name = '%s', total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
 			"num_peers = %u, num_uploads = %u, num_connections = %u, upload_rate = %u, error = '%s'",
@@ -382,6 +392,7 @@ char	fspec[NAME_MAX];
 			st.num_peers, st.num_uploads, st.num_connections,
 			st.upload_rate,
 			st.error.c_str ());
+#endif
 
 		/*
 		 * Query 'stat block' for the data file othe torrent
@@ -394,12 +405,9 @@ char	fspec[NAME_MAX];
 			 * we request to delete torrent's files also
 			 */
 			s.remove_torrent(*th);
-			$TRACE("Removed '%s', stat('%s') -> %d", fspec, fspec, errno);
+			$TRACE(__TFAC__  "Removed '%s', stat('%s') -> %d", fspec, fspec, errno);
 			}
 		}
-
-	if ( i )
-		$TRACE("------------------------------------------------------- End of torrent list");
 }
 
 
@@ -435,6 +443,8 @@ int main(int argc, char* argv[])
 int	status;
 pthread_t	stid;
 error_code ec;
+std::deque<alert*> alerts;
+
 
 	$LOG(STS$K_INFO, "Starting ... (built at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
@@ -450,7 +460,19 @@ error_code ec;
 	/*
 	 * Initalize BitTorrent session
 	 */
-	s.set_alert_mask (alert::all_categories & (~alert::progress_notification));
+	s.set_alert_mask (alert::error_notification
+		| alert::peer_notification
+		//| alert::port_mapping_notification
+		//| alert::storage_notification
+		| alert::tracker_notification
+		| alert::debug_notification
+		| alert::status_notification
+		| alert::progress_notification
+		| alert::ip_block_notification
+		//| alert::performance_warning
+		//| alert::dht_notification
+		| alert::stats_notification
+		);
 
 	s.stop_dht ();	/* Stop unsued features to reduce resources usage	*/
 	s.stop_lsd ();
@@ -462,19 +484,39 @@ error_code ec;
 			STMS$K_PORTMIN, STMS$K_PORTMAX, ec.message().c_str());
 	else	$LOG(STS$K_SUCCESS, "Start listening on port = %u", s.listen_port ());
 
+	s.set_max_uploads (8192);
+
+
 	/* Set session level parameters for optimal quality */
-	session_settings settings = high_performance_seed();
+	session_settings settings (high_performance_seed());
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
 	settings.announce_to_all_trackers = true;
+	settings.announce_to_all_tiers = true;
 
 	settings.upload_rate_limit = settings.download_rate_limit = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = 0;
+	settings.listen_queue_size = 512;
+	settings.seeding_outgoing_connections = false;
+	settings.smooth_connects = false;
+	settings.connection_speed = 0;
+
 
 	settings.always_send_user_agent = true;
 	settings.user_agent = "StarLet TV Pusher/X.01/built at " __DATE__ " " __TIME__ ;
 
+
+	//settings.active_downloads = -1;
+	settings.active_seeds = -1;
+
+
+#if 0
+	settings.enable_outgoing_utp = false;
+	settings.enable_incoming_utp = false;
+	settings.enable_outgoing_tcp = false;
+	settings.enable_incoming_tcp = false;
+#endif
 	s.set_settings(settings);
 
 	/*
@@ -490,13 +532,20 @@ error_code ec;
 		 {
 		 for (status = runparams.rescan + 3; status = ::sleep(status); );
 
-		 /* Display alerts ... */
-		 std::deque<alert*> alerts;
+		 /*
+		  * Display alerts ...
+		  */
 		 s.pop_alerts(&alerts);
 
-		 for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)
-			 $TRACE("ALERT - %d %s", (*alrt)->type(),  (*alrt)->message().c_str());
-
+		 for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
+			 switch( (*a)->type() )
+				 {
+				 case	717:
+				 case	733:
+					 break;
+				 default:
+					 $TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+				 }
 
 		 /* Purge/unload has been expiried torrents, dump some statistics */
 		 unloader();
