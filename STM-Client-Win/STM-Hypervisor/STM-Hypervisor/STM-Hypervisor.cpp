@@ -499,12 +499,13 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 
 	/*
 	 * Create Event for Named Pipe, set inherit attributes
-	 */
+	 *
 	pipe_attrs.nLength = sizeof(SECURITY_ATTRIBUTES);
 	pipe_attrs.lpSecurityDescriptor = NULL;
 	pipe_attrs.bInheritHandle = true;
 	if ( (hPipeEvent = CreateEventA(&pipe_attrs, true, false, PIPE_EVENT)) == NULL )
 		return $LOG(STS$K_FATAL, "CreateEvent() failure : %d", GetLastError());
+	*/
 	
 	/*
 	 * Initialization of STM_Downloader control objects

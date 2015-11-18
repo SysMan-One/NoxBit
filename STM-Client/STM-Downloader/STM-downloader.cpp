@@ -221,16 +221,23 @@ int save_torrents(torrent_handle &th, ans_get_ti ans)
 #ifdef __SAVE_TORRENTS
 
 FILE *file;
+struct stat sb;
 char filename[NAME_MAX];
 int bytes;
 
 	sprintf(filename, "%s/%s.torrent", $ASCPTR(&runparams.dir), th.name().substr(0, th.name().length()-4).c_str());
+
+	if ( stat(filename, &sb) || (errno == EEXIST) )
+		return STS$K_SUCCESS;
+	else return $LOG(STS$K_ERROR, "stat('%s') error : %s", filename, strerror(errno));
+
 	if ( (file = fopen(filename, "wb")) )
 	{
 		$TRACE(__TFAC__ "Created '%s'", filename);
 		if ( bytes = fwrite(ans.ti.TI_val, 1, ans.ti.TI_len, file) )
 			$TRACE(__TFAC__ "Written [0:%d] to '%s'", bytes, filename);
 		else $TRACE(__TFAC__ "Writing to '%s' failure : %s", filename, strerror(errno));
+
 		fclose(file);
 		$TRACE(__TFAC__ "Closed '%s'", filename);
 	}

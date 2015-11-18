@@ -43,7 +43,7 @@
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="			/* Name of param that contains address of rpc host	*/
-#define RSTCOUNT	5			/* Count of trying of restarting Downloader		*/
+#define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -67,13 +67,13 @@ runparams =
 		6689,
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
-		{$ASCINI("mtv1hd")},
+		{$ASCINI("StarLet")},
 		{$ASCINI("/tmp/dwnldr-pipe")},
-		120,
+		180,
 		1,
 		6881,
-		6882,
-		5,
+		6889,
+		10,
 };
 
 OPTS optstbl [] =
