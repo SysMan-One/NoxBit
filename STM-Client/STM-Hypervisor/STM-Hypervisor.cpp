@@ -92,6 +92,7 @@ OPTS optstbl [] =
 };
 
 const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
+
 /*
  * Array for send params to child processes
  */
@@ -191,6 +192,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				 * Delete process info about agent from list
 				 */
 				strncpy(cid, it->content_id, STMS_K_MAXCIDLEN);
+				close(it->fd);
 				agents.erase(it);
 
 				/*
@@ -531,6 +533,7 @@ PROC_INFO agent = {0};
 	 * Save content_id of Agent
 	 */
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
+	agent.fd = client_sock;
 
 	/*
 	 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
