@@ -474,9 +474,7 @@ $TRACE(__TFAC__ "Statistic for torrents ----------------------------------------
 					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
 					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 
-			#ifdef __SHOW_PEERS
-				show_peers(*it);
-			#endif
+			show_peers(*it);
 
 			/*
 			 * Remove old torrent
@@ -666,8 +664,7 @@ int	netchan = RPC_ANYSOCK;
 			th = s.add_torrent(tp, ec);
 			if ( (ec.value() != 0) && (ec.value() != 19) )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
-
-			save_torrent(th, ans);
+			else save_torrent(th, ans);
 
 		}
 

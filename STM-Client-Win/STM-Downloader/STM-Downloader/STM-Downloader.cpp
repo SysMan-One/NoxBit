@@ -35,8 +35,9 @@
  *				some changes in diagnostic outputs;
  *	27-OCT-2015	RRL	Moved RPC Initialization from main() to downloader ();
  *				some other cosmetic changes.
- *
- *
+ *	19-NOV-2015	ARL	Added DENUG functions show_peers, save_torrent and show_alerts
+ *				Fully adopted for WIN32 platform
+ *				Added conversion of time_t to FileTime for compare current time with LastWriteFileTime in purger thread
  *
  *--
  */
@@ -53,9 +54,6 @@
 #include	"libtorrent/session.hpp"
 #include	"libtorrent/error_code.hpp"
 #include	"libtorrent/peer_info.hpp"
-//#include	"libtorrent/torrent_info.hpp"
-//#include	"libtorrent/torrent_status.hpp"
-
 
 /*
  * Defines and includes for enable extend trace and logging
@@ -65,6 +63,11 @@
 #define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* ONC RPC						*/
+
+// only for DEBUGGING
+#define		__ENABLE_ALERTS			/* Additional enabling of all alerts of libtorrent	*/
+#define		__SAVE_TORRENTS			/* Allow to save torrent files to disk			*/
+#define		__SHOW_PEERS			/* Output peer list of every torrent			*/
 
 /*
  * Declarations for use command line arguments
@@ -167,6 +170,101 @@ int usage ()
 
 
 /*
+ * Converts UNIX time_t to WIN FileTime
+ */
+void UnixTimeToFileTime(time_t t, LPFILETIME pft)
+{
+// Note that LONGLONG is a 64-bit value
+LONGLONG ll;
+
+	ll = Int32x32To64(t, 10000000) + 116444736000000000;
+	pft->dwLowDateTime = (DWORD)ll;
+	pft->dwHighDateTime = ll >> 32;
+}
+
+
+/*
+ * DEBUG function - output list of peers for every torrents
+ */
+int show_peers(torrent_handle &th)
+{
+#ifdef __SHOW_PEERS
+
+std::vector<libtorrent::peer_info> peers;
+error_code ec;
+int i = 0;
+
+	th.get_peer_info(peers);
+	for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
+	{
+		if ( !i)
+			$TRACE("Begin dump of peer table -------------------------------------------------------------");
+
+		$TRACE("\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+		i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
+	}
+		if ( i )
+			$TRACE("------------------------------------------- End of dump of peer table");
+
+#endif
+	return STS$K_SUCCESS;
+}
+
+
+/*
+ * DEBUG function - save torrent file to disk
+ */
+int save_torrent(torrent_handle &th, ans_get_ti ans)
+{
+#ifdef __SAVE_TORRENTS
+
+HANDLE hFile;
+char filename[MAX_PATH];
+DWORD bytes;
+int status = STS$K_SUCCESS;
+
+	sprintf(filename, "%s\\%s.torrent", $ASCPTR(&runparams.dir), th.name().substr(0, th.name().length()-4).c_str());
+
+	hFile = CreateFileA(filename, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+
+	if ( (hFile == INVALID_HANDLE_VALUE) && (GetLastError() == ERROR_FILE_EXISTS) ) 
+		return status;
+	else if ( hFile == INVALID_HANDLE_VALUE )
+		return $LOG(STS$K_ERROR, "CreateFile('%s') -> %d", filename, GetLastError());
+
+	$TRACE(__TFAC__ "Created '%s'", filename);
+	
+	if ( WriteFile(hFile, ans.ti.TI_val, ans.ti.TI_len, &bytes, NULL) )
+		$TRACE(__TFAC__ "Written [0:%d] to '%s'", bytes, filename);	
+	else status = $LOG(STS$K_ERROR, "WriteFile('%s') -> %d", filename, GetLastError());
+	
+	CloseHandle(hFile);
+	$TRACE(__TFAC__ "Closed '%s'", filename);
+
+#endif
+	return status;
+}
+
+
+/*
+ * DEBUG function - output all alerts of libtorrent
+ */
+int show_alerts()
+{
+#ifdef __ENABLE_ALERTS
+
+std::deque<alert*> alerts;
+
+	s.pop_alerts(&alerts);
+	for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)
+		$TRACE(__TFAC__ "ALERT - %d-%s : %s", (*alrt)->type(), (*alrt)->what(), (*alrt)->message().c_str());
+
+#endif
+	return STS$K_SUCCESS;
+}
+
+
+/*
  *
  *  DESCRIPTION:
  *      Check if any new data available on named pipe and read it
@@ -258,8 +356,8 @@ DWORD	dTimeout = iotmo * 1000;
 CRITICAL_SECTION sleep_crsec;
 WIN32_FIND_DATAA fspec;
 HANDLE hFind;
+time_t now;
 FILETIME ft;
-SYSTEMTIME st;
 
 	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was started", $ASC(&runparams.dir));
 
@@ -274,10 +372,6 @@ SYSTEMTIME st;
 	{
 		if ( (hFind = FindFirstFileA((LPCSTR)DirSpec, &fspec)) != INVALID_HANDLE_VALUE ) 
 		{
-			GetSystemTime(&st);              // Gets the current system time
-			st.wSecond -= runparams.keep;
-			SystemTimeToFileTime(&st, &ft);  // Converts the current system time to file time format
-
 			do
 			{
 				/*
@@ -288,13 +382,15 @@ SYSTEMTIME st;
 				if ( !strstr(fspec.cFileName, ".dat") && !strstr(fspec.cFileName, ".torrent") )
 					continue;
 
+				time(&now);				
+				UnixTimeToFileTime(now - runparams.keep, &ft);
+
 				if ( CompareFileTime(&ft, &fspec.ftLastWriteTime) >= 0 )
 				{
 					if ( !DeleteFileA((LPCSTR)buf) )
 						$LOG (STS$K_ERROR, "DeleteFile('%s') : %d", buf, status = GetLastError());
 					else	$TRACE(__TFAC__ "Deleted '%s'", buf);
 				}
-				else $TRACE(__TFAC__ "CompareFileTime() error : %d", status = GetLastError());
 			}
 			while ( FindNextFileA(hFind, &fspec) && !exit_flag );
 		}
@@ -338,8 +434,8 @@ DWORD WINAPI tor_monitor(void *arg)
 {
 std::vector<torrent_handle> ths;
 torrent_status st;
-int	status, tot, rem;
-time_t now, past;
+int	status, tot;
+time_t now;
 CRITICAL_SECTION sleep_crsec;
 struct tm *tor_add_ptr, *tor_compl_ptr;
 char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
@@ -354,18 +450,15 @@ DWORD dTimeout = iotmo * 1000;
 	 */
 	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
 	{
-/*		std::deque<alert*> alerts;
-		s.pop_alerts(&alerts);
-		for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)			
-			$TRACE(__TFAC__ "ALERT - %d, %s", (*alrt)->type(), (*alrt)->what());			
-*/
+		show_alerts();
+
 		if ( ths.empty() )
 			continue;
 
 		$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
 			"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 
-		tot = rem  = 0;
+		tot = 0;
 		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
 		{
 			st = it->status();
@@ -392,17 +485,15 @@ DWORD dTimeout = iotmo * 1000;
 					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
 					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 
+			show_peers(*it);
+
 			/*
 			 * Remove old torrent
 			 */
 			time(&now);
-			past = now - runparams.keep;
 
-			if ( past >= st.added_time ) // && st.is_finished && torrent does_not_seeding
-			{
+			if ( (now - runparams.keep) >= st.added_time ) // && st.is_finished && torrent does_not_seeding
 				s.remove_torrent(*it);
-				rem++;
-			}
 		}
 
 		/*
@@ -538,6 +629,7 @@ int	netchan = RPC_ANYSOCK;
 			th = s.add_torrent(tp, ec);
 			if ( (ec.value() != 0) && (ec.value() != 19) )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
+			else save_torrent(th, ans);
 		}
 		LeaveCriticalSection(&pipe_crsec);
 
@@ -579,6 +671,13 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 
 	InitializeCriticalSection(&pipe_crsec);
 	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runparams.pipe_name));
+
+	/*
+	 * Set alerts mask
+	 */
+	#ifdef __ENABLE_ALERTS
+		 s.set_alert_mask (alert::all_categories & (~alert::progress_notification));
+	#endif
 
 	/*
 	 * Create libTorent session and start listen
