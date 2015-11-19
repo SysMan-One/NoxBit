@@ -35,6 +35,12 @@
  *				some changes in diagnostic outputs;
  *	27-OCT-2015	RRL	Moved RPC Initialization from main() to downloader ();
  *				some other cosmetic changes.
+ *	 9-NOV-2015	RRL	Added show_peers () routine to dump peers' information.
+ *	19-NOV-2015	RRL	Simplified internal structure by reducing a  number of execution threads -
+ *				now purge() and tor_monitor() calling from the main loop, it will reducing a CPU quantum slicing;
+ *					improved diagnostic output;
+ *				expliticetly set a torrent's related parameters during session creation;
+ *				disabled of using uTP protocol due a long start;
  *
  *
  *
@@ -54,6 +60,7 @@
 #include <pthread.h>
 #include <list>
 
+
 /*
  * libTorrent
  */
@@ -68,7 +75,7 @@
 #define		__TRACE__			/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"DWNLD"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE				*/
+#define		__TFAC__ "DWNLD: "		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
 
@@ -173,7 +180,8 @@ int usage ()
  */
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
-	exit_flag = $LOG(STS$K_SUCCESS, "Recevied signal, set exit_flag!");
+	exit_flag = $LOG(STS$K_SUCCESS, "Recevied signal %d, signo = %d, errno = %d, code= %d, set exit_flag!",
+		sig, siginfo->si_signo, siginfo->si_errno, siginfo->si_code);
 	pthread_cond_broadcast(&start_purge_sign);
 }
 
@@ -247,78 +255,49 @@ int tmo = iotmo * 1000;
  *	NONE
  *
  */
-void*	purger (void *arg)
+int	purger (void)
 {
 DIR	*dir;
 struct dirent *dent;
 struct stat	sb;
 time_t	now, past;
 char	buf[NAME_MAX];
-int	status;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {iotmo, 0};
-pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was started", $ASC(&runparams.dir));
+	if ( !(dir = opendir($ASCPTR(&runparams.dir))) )
+		return	$LOG(STS$K_ERROR, "opendir ('%.*s') : %s", $ASC(&runparams.dir), strerror(errno));
 
-	while ( !exit_flag )
+	time(&now);
+	past = now - runparams.keep;
+
+	while ( (dent = readdir(dir)) && !exit_flag )
 	{
-		if ( (dir = opendir($ASCPTR(&runparams.dir))) )
-		{
-			time(&now);
-			past = now - runparams.keep;
-
-			while ( (dent = readdir(dir)) && !exit_flag )
-			{
-				if ( !strstr(dent->d_name, ".dat") )
-					continue;
-
-				/*
-				 * Construct a full file specification
-				 */
-				sprintf(buf, "%.*s/%s", $ASC(&runparams.dir), dent->d_name);
-
-				if ( stat(buf, &sb) )
-					$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
-				else
-				{
-					if ( (sb.st_mtime < past) )
-					{
-						if ( unlink(buf) )
-							$LOG (STS$K_ERROR, "unlink('%s') : %s", buf, strerror(errno));
-						else	$TRACE(__TFAC__ "Deleted file '%s'", buf);
-					}
-				}
-			}
-			closedir (dir);
-		}
-		else $LOG(STS$K_ERROR, "opendir ('%.*s') : %s", $ASC(&runparams.dir), strerror(errno));
+		if ( !strstr(dent->d_name, ".dat") )
+			continue;
 
 		/*
-		 * Waiting timeout or signal for stopping
+		 * Construct a full file specification
 		 */
-		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
-			$LOG(STS$K_ERROR, "clock_gettime -> %d", status );
+		sprintf(buf, "%.*s/%s", $ASC(&runparams.dir), dent->d_name);
 
-		__starlet$add_time (&stime, &delta, &etime);
-
-		pthread_mutex_lock(&sleep_mutex);
-		status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
-		pthread_mutex_unlock(&sleep_mutex);
-
-		if ( status && (status != ETIMEDOUT) )
-			$LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+		if ( stat(buf, &sb) )
+			$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
+		else
+		{
+			if ( (sb.st_mtime < past) )
+			{
+				if ( unlink(buf) )
+					$LOG (STS$K_ERROR, "unlink('%s') : %s", buf, strerror(errno));
+				else	$TRACE(__TFAC__ "Deleted file '%s'", buf);
+			}
+		}
 	}
-
-	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was stopped, status = %d, exit_flag = %d", $ASC(&runparams.dir), status, exit_flag);
-	return	NULL;
+	closedir (dir);
 }
-
 
 /*
  *
  *  DESCRIPTION:
  *      Output statistic of all active torrents
- *	(Processed in separate thread)
  *
  *  INPUT:
  *	NONE
@@ -330,96 +309,46 @@ pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
  *	NONE
  *
  */
-void* tor_monitor(void *arg)
+int	tor_monitor(void)
 {
-std::vector<torrent_handle> ths;
+int	i = 0;
+std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
-int	status, tot, rem, act;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta;
-pthread_mutex_t sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 time_t	now, past;
-struct tm *tor_add_ptr, *tor_compl_ptr;
-char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
-unsigned a_olen, c_olen;
+std::vector<libtorrent::peer_info> peers;
+error_code ec;
 
-	$LOG(STS$K_SUCCESS, "Starting torrents statistic monitor ... ");
+	if ( ths.empty() )
+		return	STS$K_SUCCESS;
 
 	/*
 	 * Check for expired torrents/dat files
 	 */
-	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
+	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; th++, i++)
 	{
+		st = th->status();
+
+		$TRACE(__TFAC__ "#%3d %-24s Size:%9d octets  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)",i,
+			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
+
+		(*th).get_peer_info(peers);
+
+		for (std::vector<peer_info>::const_iterator pi = peers.begin(); pi != peers.end(); pi++)
+			$TRACE(__TFAC__ "%15s:%-5u, fl:%08.8x, s:%08.8x, Dn:%9d octets, Up:%9d octets, UA:'%s'",
+				pi->ip.address().to_string(ec).c_str (), pi->ip.port(), pi->flags, pi->source,
+				pi->total_download, pi->total_upload, pi->client.c_str() );
+
 		/*
-		 * Waiting timeout or signal for stopping
+		 * Remove old torrent
 		 */
-		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
-		{
-			status = $LOG(STS$K_ERROR, "clock_gettime -> %d", status );
-			break;
-		}
+		time(&now);
+		past = now - runparams.keep;
 
-		delta = {iotmo, 0};
-
-		__starlet$add_time (&stime, &delta, &etime);
-
-		pthread_mutex_lock(&sleep_mutex);
-		status = pthread_cond_timedwait(&start_purge_sign, &sleep_mutex, &etime);
-		pthread_mutex_unlock(&sleep_mutex);
-
-		if ( status && (status != ETIMEDOUT) )
-			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
-
-		if ( ths.empty() )
-			continue;
-
-		$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" \
-			"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
-
-		tot = rem  = 0;
-		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
-		{
-			st = it->status();
-
-			tor_add_ptr = localtime((const time_t*)&st.added_time);
-			a_olen = sprintf(a_out, lfmt,
-					tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
-					tor_add_ptr->tm_hour, tor_add_ptr->tm_min, tor_add_ptr->tm_sec);
-
-			if ( st.completed_time )
-			{
-				tor_compl_ptr = localtime((const time_t*)&st.completed_time);
-				c_olen = sprintf(c_out, lfmt,
-						tor_compl_ptr->tm_mday, tor_compl_ptr->tm_mon + 1, 1900+tor_compl_ptr->tm_year,
-						tor_compl_ptr->tm_hour, tor_compl_ptr->tm_min, tor_compl_ptr->tm_sec);
-			}
-			else c_olen = sprintf(c_out, "not yet");
-
-			/*
-			 * Output statistic of torrent
-			 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
-			 */
-			printf("%d | %s | %d bytes | %.*s | %.*s | %s | %d byte/s | %d bytes | %d byte/s | %d bytes | %d | %d |\n",
-					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
-
-			/*
-			 * Remove old torrent
-			 */
-			time(&now);
-			past = now - runparams.keep;
-
-			if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
-			{
-				s.remove_torrent(*it);
-				//( st.completed_time > 0) ? s.remove_torrent(*it) : s.remove_torrent(*it, session::delete_files);
-				rem++;
-			}
-		}
-//		$TRACE(__TFAC__ "Total torrents %d, removed(old) = %d, active = %d\n\n", tot, rem, tot - rem);
+		if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
+			s.remove_torrent(*th);
 	}
 
-	$LOG(STS$K_SUCCESS,  "Stop torrents statistic monitor.");
-	return NULL;
+	return	STS$K_SUCCESS;
 }
 
 
@@ -452,7 +381,7 @@ ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
 
 add_torrent_params tp;	/* add torrent to session	*/
 torrent_handle th;
-struct sockaddr_in remhost = {0};
+struct sockaddr_in remhost;
 int	netchan = RPC_ANYSOCK;
 
 	inet_aton($ASCPTR(&runparams.host), &remhost.sin_addr);
@@ -609,6 +538,7 @@ pthread_t	purge_tid,	/* Remove old *.dat files		*/
 		stats_tid;	/* Output statistic thread		*/
 pthread_condattr_t condattr;	/* Attributes for purger condition	*/
 int status;
+std::deque<alert*> alerts;
 
 	/*
 	 * Process command line arguments
@@ -660,16 +590,62 @@ int status;
 	/*
 	 * Create libTorent session and start listen
 	 */
-	s.listen_on(std::make_pair(runparams.port_min, runparams.port_max), ec);
+	s.set_alert_mask (alert::error_notification
+		| alert::peer_notification
+		//| alert::port_mapping_notification
+		| alert::storage_notification
+		| alert::tracker_notification
+		| alert::debug_notification
+		| alert::status_notification
+		| alert::progress_notification
+		| alert::ip_block_notification
+		//| alert::performance_warning
+		//| alert::dht_notification
+		//| alert::stats_notification
+		);
+	$TRACE(__TFAC__ "libTorrent session start listener on port range %d-%d", runparams.port_min, runparams.port_max);
+
+	//s.start_dht ();
+	s.stop_dht();
+
+	s.start_lsd ();
+	s.start_natpmp ();
+	s.start_upnp ();
+
+	s.listen_on(std::make_pair(0,0), ec);
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
+
+	$TRACE(__TFAC__ "libTorrent session listening on port: %d", s.listen_port ());
 
 	session_settings settings = s.settings();
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
-	s.set_settings(settings);
+	settings.always_send_user_agent = true;
+	settings.announce_to_all_trackers = true;
+	settings.announce_to_all_tiers = true;
+	settings.torrent_connect_boost = 64;
 
-	$TRACE(__TFAC__ "libTorrent session start listen on port range %d-%d", runparams.port_min, runparams.port_max);
+	settings.upload_rate_limit = settings.download_rate_limit = 0;
+	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
+	settings.rate_limit_utp = false;
+
+	//settings.broadcast_lsd = true;
+	settings.user_agent = "StarLet TV Puller/X.01/built at " __DATE__ " " __TIME__ ;
+
+#if 1
+	settings.enable_outgoing_utp = false;
+	settings.enable_incoming_utp = false;
+	settings.enable_outgoing_tcp = true;
+	settings.enable_incoming_tcp = true;
+#endif
+
+	settings.active_downloads = 32;
+	settings.active_seeds = 32;
+
+	settings.upnp_ignore_nonrouters = true;
+
+	s.set_settings(settings);
 
 	/*
 	 * Launch downloader main function thread
@@ -678,23 +654,36 @@ int status;
 		return $LOG(STS$K_FATAL, "Starting downloader failure : %s", strerror(errno));
 
 	/*
-	 * Launch monitor for torrents (display statistic and remove old torrents)
+	 * Eat, sleep, ...
 	 */
-	if ( pthread_create(&stats_tid, NULL, tor_monitor, NULL) )
-		return $LOG(STS$K_FATAL, "Starting torrents monitor failure : %s", strerror(errno));
+	while ( !exit_flag )
+		{
+		for (status = 3; status = sleep (status); );
 
-	/*
-	 * Create thread which will remove dat files
-	 */
-	if ( pthread_create(&purge_tid, NULL, purger, NULL) )
-		return $LOG(STS$K_FATAL, "Starting *.dat files purger failure : %s", strerror(errno));
+		tor_monitor ();
+		purger();
 
+
+		/*
+		 * Display alerts ...
+		 */
+		s.pop_alerts(&alerts);
+
+		for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
+			switch( (*a)->type() )
+				{
+				case	717:
+				case	733:
+				case	1392:	//lsd_peer_alert: 1392
+					break;
+				default:
+					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+				}
+		}
 	/*
 	 *  Wait threads...
 	 */
 	pthread_join(dwnldr_tid, NULL);
-	pthread_join(stats_tid, NULL);
-	pthread_join(purge_tid, NULL);
 
 	/*
 	 * Clean all resources

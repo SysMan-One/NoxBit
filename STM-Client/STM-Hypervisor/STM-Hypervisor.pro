@@ -5,7 +5,7 @@ CONFIG -= qt
 CONFIG += debug_and_release
 
 SOURCES += \
-    STM-hypervisor.cpp \
+    STM-Hypervisor.cpp \
     ../../StarLet.c
 
 HEADERS += \

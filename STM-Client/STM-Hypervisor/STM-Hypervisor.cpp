@@ -15,8 +15,8 @@
  * MODIFICATION HISTORY:
  *	27-OCT-2015	RRL	Some cosmetic changes.
  *	30-OCT-2015	RRL	Added kee-alive checking for VT-client TCP-connection.
- *
- *	NONE
+ *	 9-NOV-2015	RRL	Removed unused checking of number of input arguments.
+ *	17-NOV-2015	RRL	Added closing socket descriptor of the STM-Agent in the signal handler.
  *
  * --
  */
@@ -35,15 +35,15 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro				*/
-#define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"HPVISOR"		/* Faclitity prefix for the $LOG stuff			*/
-#define		__TFAC__ "HPVISOR:"		/* Special prefix for $TRACE				*/
-#include	"StarLet.h"			/* Trace and logging utils				*/
+#define		__TRACE__		/* Enable $TRACE facility macro				*/
+#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"HPVISOR"	/* Faclitity prefix for the $LOG stuff			*/
+#define		__TFAC__ "HPVISOR: "	/* Special prefix for $TRACE				*/
+#include	"StarLet.h"		/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
-#define RPC_HOST	"r_h="			/* Name of param that contains address of rpc host	*/
-#define RSTCOUNT	5			/* Count of trying of restarting Downloader		*/
+#define RPC_HOST	"r_h="		/* Name of param that contains address of rpc host	*/
+#define RSTCOUNT	5		/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -91,16 +91,9 @@ OPTS optstbl [] =
 		OPTS_NULL
 };
 
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
-/*
- * Array for send params to child processes
- */
-char args[optslen][255];
-
-
 const char _usage [] =
 {
-	"STM-Client	<options list>\n"
+	"STM-Hypervisro	<options list>\n"
 	"  options:	-port		- local port for accept connections\n"
 	"		-host		- address of host for update torrents\n"
 	"		-dir		- where were store temp files\n"
@@ -136,7 +129,7 @@ std::list<PROC_INFO> agents;					/* Contains list of child Agent processes and i
 
 
 /*
- * Output usage sintaxis
+ * Output usage syntaxis
  */
 int usage ()
 {
@@ -153,8 +146,8 @@ void signal_handler(int sig, siginfo_t *siginfo, void *context)
 int status = 0;
 char cid[STMS_K_MAXCIDLEN + 1];
 
-	$LOG(STS$K_INFO, "Processing signal from  PID=%d, si_code = %d, si_errno = %d, si_signo = %d",
-			siginfo->si_pid, siginfo->si_code, siginfo->si_errno, siginfo->si_signo);
+	$LOG(STS$K_INFO, "Processing signal %d from  PID=%d, si_code = %d, si_errno = %d, si_signo = %d",
+			sig, siginfo->si_pid, siginfo->si_code, siginfo->si_errno, siginfo->si_signo);
 
 	/*
 	 * Check which child process finished
@@ -182,6 +175,14 @@ char cid[STMS_K_MAXCIDLEN + 1];
 		{
 			if ( it->pid == siginfo->si_pid )
 			{
+				$LOG(STS$K_INFO, "STM-Agent has stopped with PID = %d, sd = %d", it->pid, it->fd);
+
+				/*
+				 * Close network channel I/O (socket descriptor)
+				 */
+				if ( close(it->fd) )
+					$LOG(STS$K_ERROR, "close(%d) -> %d", errno);
+
 				/*
 				 * Destroy zombi process
 				 */
@@ -354,41 +355,40 @@ int status;
 
 		/* Child process branch (entry point) */
 		case 0:
-			/*
-			 * Change name of process
-			 */
+			char args[13][255];
+
+			/*  Change name of process */
 			prctl(PR_SET_NAME, "STM-Downloader");
 
 			/*
 			 * Form params for STM-Downloader
 			 */
-			sprintf(args[0], "STM-Downloader");
-			sprintf(args[1], "-host=%.*s", $ASC(&runparams.host));
-			sprintf(args[2], "-dir=%.*s", $ASC(&runparams.dir));
-			sprintf(args[3], "-pipe_name=%.*s", $ASC(&runparams.pipe_name));
-			sprintf(args[4], "-keep=%d", runparams.keep);
-			sprintf(args[5], "-trace=%d", runparams.trace);
-			sprintf(args[6], "-port_min=%d", runparams.port_min);
-			sprintf(args[7], "-port_max=%d", runparams.port_max);
-			sprintf(args[8], "-time_update=%d", runparams.time_update);
+			sprintf(args[0], "-host=%.*s", $ASC(&runparams.host));
+			sprintf(args[1], "-dir=%.*s", $ASC(&runparams.dir));
+			sprintf(args[2], "-pipe_name=%.*s", $ASC(&runparams.pipe_name));
+			sprintf(args[3], "-keep=%d", runparams.keep);
+			sprintf(args[4], "-trace=%d", runparams.trace);
+			sprintf(args[5], "-port_min=%d", runparams.port_min);
+			sprintf(args[6], "-port_max=%d", runparams.port_max);
+			sprintf(args[7], "-time_update=%d", runparams.time_update);
 
-			if ( execl("../build-STM-Downloader-Desktop-Debug/STM-Downloader",
-			//if ( execlp("./STM-Downloader",
+			if ( execl("./STM-Downloader", "./STM-Downloader",
 				   args[0], args[1], args[2], args[3], args[4],
-				   args[5], args[6], args[7], args[8], NULL) == -1 )
-				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %s", strerror(errno));
+				   args[5], args[6], args[7], NULL) == -1 )
+				return $LOG(STS$K_FATAL, "Starting STM-Downloader failure : %d, %s", errno, strerror(errno));
 
 		/* Parent (continue after switch) branch */
 		default:
 			/*
 			 * Open Named Pipe for sending content_id
 			 */
-			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
 			downloader.ppid = getpid();
 
 			if ( (downloader.fd = open($ASCPTR(&runparams.pipe_name), O_WRONLY)) == -1 )
 				return $LOG(STS$K_FATAL, "open('%.*s') : %s",
 					    $ASC(&runparams.pipe_name), strerror(errno));
+
+			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.fd);
 	}
 
 	return STS$K_SUCCESS;
@@ -452,7 +452,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 		__starlet$add_time (&stime, &delta, &etime);
 
 		pthread_mutex_lock(&rest_mutex);
-		status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime);		
+		status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime);
 
 		if ( status  && (status != ETIMEDOUT) )
 			exit_flag = status = $LOG(STS$K_FATAL, "Monitor pthread_cond_timedwait() -> %d", status);
@@ -469,7 +469,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
 				continue;
 			}
 			else
-			{				
+			{
 				/*
 				 * Send all requested content_ids (existing Agents)
 				 */
@@ -516,20 +516,20 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent = {0};
+PROC_INFO agent;
 
 	/*
 	 *  Is downloader started successfully?
 	 */
 	if ( !downloader.pid )
-		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
-
-	memset(&agent, 0, sizeof(PROC_INFO));
+		return $LOG(STS$K_FATAL, "Abort start of STM-Agent because STM-Downloader has not started");
 
 	/*
 	 * Save content_id of Agent
 	 */
+	memset(&agent, 0, sizeof(PROC_INFO));
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
+	agent.fd = client_sock;
 
 	/*
 	 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
@@ -542,26 +542,26 @@ PROC_INFO agent = {0};
 
 		/* STM-agent branch (entry point) */
 		case 0:
+			char args[7][255];
+
 			prctl(PR_SET_NAME, "STM-Agent");
 
 			/*
 			 * Form params for STM-Agent
 			 */
-			//sprintf(&args[0][0], "%s", "STM-Agent");
-			sprintf(args[0], "%d", client_sock);
-			sprintf(args[1], "-cid=%.*s", $ASC(&runparams.cid));
-			sprintf(args[2], "-dir=%.*s", $ASC(&runparams.dir));
-			sprintf(args[3], "-trace=%d", runparams.trace);
+			sprintf(args[0], "-cid=%.*s", $ASC(&runparams.cid));
+			sprintf(args[1], "-dir=%.*s", $ASC(&runparams.dir));
+			sprintf(args[2], "-trace=%d", runparams.trace);
+			sprintf(args[3], "-chan=%d", client_sock);
 
-			if ( execl("../build-STM-Agent-Desktop-Debug/STM-Agent", &args[0][0], &args[1][0],
-			//if ( execlp("./STM-Agent", args[0], args[1],
-				    args[2], args[3], NULL) == -1 )
-			return $LOG(STS$K_FATAL, "Starting STM-Agent failure : %s", strerror(errno));
+			if ( execl("./STM-Agent", "./STM-Agent", args[0], args[1], args[2], args[3], NULL) == -1 )
+				return $LOG(STS$K_FATAL, "exec(./STM-Agent, %s, %s, %s, %s) : %s",
+					args[0], args[1], args[2], args[3], strerror(errno));
 
 			/* Main branch */
-			default:
-				$LOG(STS$K_INFO, "STM-Agent forked with PID = %d", agent.pid);
-				agents.push_back(agent);
+		default:
+			$LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d, sd = %d", agent.pid, agent.fd);
+			agents.push_back(agent);
 		}
 
 	return STS$K_SUCCESS;
@@ -593,12 +593,6 @@ struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len = sizeof(remote);		/* length of adress structure           */
 char buf[1024];
 pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
-
-	/*
-	 * Parse arguments
-	 */
-	if ( argc < 2 )
-		return usage();
 
 	/*
 	 * Process command line arguments
