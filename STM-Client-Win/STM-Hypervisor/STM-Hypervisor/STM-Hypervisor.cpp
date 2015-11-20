@@ -34,12 +34,12 @@
 #include	"StarLet.h"			/* Trace and logging utils				*/
 
 // TEMPORARY exclusion of ONC RPC
-//#include	"STM-RPC/STM_Reqs.h"
-#define STMS_K_MAXCIDLEN 64
+#include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="			/* Name of param that contains address of RPC host	*/
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
+#define PIPE_EVENT	"Global\\ReadEvent"	/* Name of Event for allow Downloader read from pipe	*/
 
 
 /*
@@ -62,7 +62,7 @@ runparams =
 {
 		6689,
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("C:\\torrent")},
+		{$ASCINI("T:\\Temp\\torrent")},
 		{$ASCINI("mtv1hd")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		120,
@@ -123,8 +123,9 @@ typedef struct proc_info
 } PROC_INFO;
 
 PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
-CONDITION_VARIABLE restart_dloader_sign;			/* For sent signal to restart Downloader			*/
-CRITICAL_SECTION   dloader_start;				/* Synchronize monitor and main thread				*/
+CONDITION_VARIABLE	restart_dloader_sign;			/* For sent signal to restart Downloader			*/
+CRITICAL_SECTION	dloader_start;				/* Synchronize monitor and main thread				*/
+HANDLE			hPipeEvent;				/* For Non-block Read operation from Named Pipe in Downloader	*/
 
 int exit_flag = 0;						/* Global working flag						*/
 
@@ -255,7 +256,7 @@ PROCESS_INFORMATION pi;
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
 		PIPE_READMODE_MESSAGE |			// message-read mode 
-		PIPE_WAIT,				// blocking mode 
+		PIPE_WAIT,				// non-blocking mode 
 		1,					// max. instances  
 		BUFSIZE,				// output buffer size 
 		BUFSIZE,				// input buffer size 
@@ -269,7 +270,7 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Prepare command line arguments
 	 */
-	sprintf(&args[0], "-host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
+	sprintf(args, "-host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
 			  $ASC(&runparams.host), $ASC(&runparams.dir), $ASC(&runparams.pipe_name), runparams.keep, 
 			  runparams.trace, runparams.port_min, runparams.port_max, runparams.time_update);
 
@@ -279,7 +280,7 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		(LPTSTR)"STM-Downloader.exe",	// application name
+		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -301,10 +302,10 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Wait until STM-Downloader open Named Pipe
 	 */
-	if ( !ConnectNamedPipe(downloader.hPipe, NULL) && ( (status = (int)GetLastError) != ERROR_PIPE_CONNECTED ) )
+	if ( !ConnectNamedPipe(downloader.hPipe, NULL) && ( (status = GetLastError()) != ERROR_PIPE_CONNECTED ) && (status != ERROR_PIPE_LISTENING) )
 	{
 		CloseHandle(downloader.hPipe);
-		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&runparams.pipe_name), strerror(status));
+		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&runparams.pipe_name), GetLastError());
 	}
 
 	return $LOG(STS$K_SUCCESS, "Downloader connected via Named Pipe '%.*s'", $ASC(&runparams.pipe_name));
@@ -440,7 +441,7 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		(LPTSTR)"STM-Agent.exe",	// application name
+		(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -482,7 +483,8 @@ struct sockaddr_in remote;		/* client socket address structure      */
 int	len = sizeof(remote),		/* length of address structure          */
 	sock, client_sock = 0, i, status = 0;
 char	buf[1024], *tmp;
-HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
+HANDLE	monitor_tid;			/* Monitor of Downloader process	*/
+SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 
 	/*
 	 * Parse arguments
@@ -494,6 +496,16 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	/*
+	 * Create Event for Named Pipe, set inherit attributes
+	 *
+	pipe_attrs.nLength = sizeof(SECURITY_ATTRIBUTES);
+	pipe_attrs.lpSecurityDescriptor = NULL;
+	pipe_attrs.bInheritHandle = true;
+	if ( (hPipeEvent = CreateEventA(&pipe_attrs, true, false, PIPE_EVENT)) == NULL )
+		return $LOG(STS$K_FATAL, "CreateEvent() failure : %d", GetLastError());
+	*/
 	
 	/*
 	 * Initialization of STM_Downloader control objects
@@ -526,9 +538,9 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 	/*
 	 * Start monitor of child processes
 	 */
-	if ( (dwnldr_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
+/*	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
 		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
-
+*/
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
@@ -563,7 +575,7 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 			}
 		}
 
-		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, buf);
+		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
 		/*
 		 * Any error while reading header - it is not fatal, skip request
@@ -621,7 +633,8 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 			if ( status != STMS_K_MAXCIDLEN )
 			{
 				CloseHandle(downloader.hPipe);				
-				return $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
+				$LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
+				break;
 			}
 
 			$TRACE(__TFAC__ "Wrote CID '%.*s' to Named pipe '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.pipe_name));
@@ -630,13 +643,14 @@ HANDLE	dwnldr_tid;			/* Monitor of Downloader process	*/
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
-		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
+/*		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
 		{
-			status = STS$K_FATAL;
+			exit_flag = status = STS$K_FATAL;
 			break;
-		}
+		}*/
 	}
 
+//	WaitForSingleObject(monitor_tid, INFINITE);
 	closesocket(sock);
 	return 0;
 }

@@ -8,7 +8,7 @@
  * DESCRIPTION: STM-Downloader module: contains implementation of downloader,
  *              which using libTorrent for download TV stream using bittorrent protocol
  *
- * AUTHOR: Ruslan R. Laishev
+ * AUTHOR: Artem R. Laishev
  *
  * CREATION DATE: 31-AUG-2015
  *
@@ -72,7 +72,7 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro				*/
+#define		__TRACE__	1		/* Enable $TRACE facility macro				*/
 #define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"DWNLD"			/* Enable empty FAC prefix				*/
 #define		__TFAC__ "DWNLD: "		/* Special prefix for $TRACE				*/
@@ -82,7 +82,7 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runparams			/* Configuration vector */
+struct	_runp			/* Configuration vector */
 {
 	ASC		host,		/* A host address for RPC communication			*/
 			dir,		/* A directory root to keep accumulated files		*/
@@ -94,7 +94,7 @@ struct	_runparams			/* Configuration vector */
 			time_update;	/* Interval for update torrent files on RPC		*/
 }
 
-runparams =
+runp =
 {
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
@@ -108,14 +108,14 @@ runparams =
 
 OPTS optstbl [] =
 {
-		{$ASCINI("host"),	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
-		{$ASCINI("keep"),	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
-		{$ASCINI("port_max"),	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
-		{$ASCINI("time_update"),&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		{$ASCINI("host"),	&runp.host,	sizeof(runp.host.sts),	OPTS$K_STR},
+		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),	OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),OPTS$K_STR},
+		{$ASCINI("keep"),	&runp.keep,	sizeof(runp.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),	OPTS$K_OPT},
+		{$ASCINI("port_min"),	&runp.port_min,	sizeof(runp.port_min),	OPTS$K_INT},
+		{$ASCINI("port_max"),	&runp.port_max,	sizeof(runp.port_max),	OPTS$K_INT},
+		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
 
@@ -225,7 +225,7 @@ int tmo = iotmo * 1000;
 		if ( (pfd.revents & POLLIN) )
 		{
 			if ( (bytes = read(pipe_fd, content_id, STMS_K_MAXCIDLEN)) != STMS_K_MAXCIDLEN )
-				return $LOG(STS$K_FATAL, "read ('%.*s') -> %d : %s", $ASC(&runparams.pipe_name), bytes, strerror(errno));
+				return $LOG(STS$K_FATAL, "read ('%.*s') -> %d : %s", $ASC(&runp.pipe_name), bytes, strerror(errno));
 
 			*retlen = bytes;
 			return STS$K_SUCCESS;
@@ -234,7 +234,7 @@ int tmo = iotmo * 1000;
 			return $LOG(STS$K_FATAL, "Hypervisor was broken, aborting");
 	}
 	else if ( status == -1 )
-		return $LOG(STS$K_FATAL, "poll ('%.*s') -> %d : %s", $ASC(&runparams.pipe_name), status, strerror(errno));
+		return $LOG(STS$K_FATAL, "poll ('%.*s') -> %d : %s", $ASC(&runp.pipe_name), status, strerror(errno));
 
 	return	STS$K_SUCCESS;
 }
@@ -263,11 +263,11 @@ struct stat	sb;
 time_t	now, past;
 char	buf[NAME_MAX];
 
-	if ( !(dir = opendir($ASCPTR(&runparams.dir))) )
-		return	$LOG(STS$K_ERROR, "opendir ('%.*s') : %s", $ASC(&runparams.dir), strerror(errno));
+	if ( !(dir = opendir($ASCPTR(&runp.dir))) )
+		return	$LOG(STS$K_ERROR, "opendir ('%.*s') : %s", $ASC(&runp.dir), strerror(errno));
 
 	time(&now);
-	past = now - runparams.keep;
+	past = now - runp.keep;
 
 	while ( (dent = readdir(dir)) && !exit_flag )
 	{
@@ -277,7 +277,7 @@ char	buf[NAME_MAX];
 		/*
 		 * Construct a full file specification
 		 */
-		sprintf(buf, "%.*s/%s", $ASC(&runparams.dir), dent->d_name);
+		sprintf(buf, "%.*s" __PATH_SEPARATOR_S "%s", $ASC(&runp.dir), dent->d_name);
 
 		if ( stat(buf, &sb) )
 			$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
@@ -328,6 +328,7 @@ error_code ec;
 	{
 		st = th->status();
 
+#ifdef	__TRACE__
 		$TRACE(__TFAC__ "#%3d %-24s Size:%9d octets  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)",i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
@@ -337,12 +338,12 @@ error_code ec;
 			$TRACE(__TFAC__ "%15s:%-5u, fl:%08.8x, s:%08.8x, Dn:%9d octets, Up:%9d octets, UA:'%s'",
 				pi->ip.address().to_string(ec).c_str (), pi->ip.port(), pi->flags, pi->source,
 				pi->total_download, pi->total_upload, pi->client.c_str() );
-
+#endif
 		/*
 		 * Remove old torrent
 		 */
 		time(&now);
-		past = now - runparams.keep;
+		past = now - runp.keep;
 
 		if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
 			s.remove_torrent(*th);
@@ -384,7 +385,7 @@ torrent_handle th;
 struct sockaddr_in remhost;
 int	netchan = RPC_ANYSOCK;
 
-	inet_aton($ASCPTR(&runparams.host), &remhost.sin_addr);
+	inet_aton($ASCPTR(&runp.host), &remhost.sin_addr);
 	remhost.sin_family = AF_INET;
 	remhost.sin_port = 0;
 
@@ -472,14 +473,17 @@ int	netchan = RPC_ANYSOCK;
 
 				if ( ((status = stms_get_ti_1(&req, &ans, clnt)) == RPC_SUCCESS) )
 					break;
-				else if ( status != RPC_TIMEDOUT )
+
+				$LOG(STS$K_ERROR, "Get Torrent Info -> %d : %s, retry %u/%u ...", status, clnt_sperror(clnt, ""), i, 13);
+
+				if ( status != RPC_TIMEDOUT )
 					break;
-				$LOG(STS$K_ERROR, "Get Torrent Info : %s, retry %u/%u ...", clnt_sperror(clnt, ""), i, 13);
 			}
 
 			/* In case of RPC error - destroy current RPC session */
 			if ( status != RPC_SUCCESS )
 			{
+				$TRACE("Shutdown RPC context");
 				clnt_destroy(clnt);
 				clnt = NULL;
 				break;
@@ -490,34 +494,19 @@ int	netchan = RPC_ANYSOCK;
 				continue;
 			}
 
-			//$TRACE(__TFAC__ "Torrent '%s' updated, received %d bytes..., status %d", *it, ans.ti.TI_len, ans.status);
-
 			/* Construct torrent params and add it to session */
-			tp.save_path = $ASCPTR(&runparams.dir);
+			tp.save_path = $ASCPTR(&runp.dir);
 			tp.flags = add_torrent_params::flag_sequential_download;
-			//tp.flags |= add_torrent_params::flag_duplicate_is_error;
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
 			/* Trying to add new torrent to libTorrent session */
 			th = s.add_torrent(tp, ec);
 			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
-
-			/*else th.connect_peer(tcp::endpoint(address_v4::from_string("185.74.220.78"), 6881), 0);
-			std::vector<peer_info> peers;
-			th.get_peer_info(peers);
-			printf("DOWNLOADER SIZE OF PEERS %d  ", peers.size());
-			for (std::vector<peer_info>::iterator it = peers.begin(); it != peers.end(); ++it)
-			{
-				tcp::endpoint adr = it->ip;
-				printf("ADDRESS %s ", adr.address().to_string().c_str());
-			}
-			printf("\n");
-			*/
 		}
 
 		/* Nothing to do - sleep ... */
-		for ( status = runparams.time_update; status = ::sleep(status); );
+		for ( status = runp.time_update; status = ::sleep(status); );
 	}
 
 	clnt_destroy (clnt);
@@ -574,18 +563,18 @@ std::deque<alert*> alerts;
 	/*
 	 * Create torrent folder
 	 */
-	status = mkdir($ASCPTR(&runparams.dir), 0777);
+	status = mkdir($ASCPTR(&runp.dir), 0777);
 	if ( status && (errno != EEXIST) )
-		return $LOG(STS$K_FATAL, "Cannot create directory '%s' : %s", $ASCPTR(&runparams.dir), strerror(errno));
-	else	$LOG(STS$K_SUCCESS, "Directory '%.*s' was created", $ASC(&runparams.dir));
+		return $LOG(STS$K_FATAL, "Cannot create directory '%s' : %s", $ASCPTR(&runp.dir), strerror(errno));
+	else	$LOG(STS$K_SUCCESS, "Directory '%.*s' was created", $ASC(&runp.dir));
 
 	/*
 	 * Open named pipe for get new content_ids
 	 */
-	if ( (pipe_fd = open($ASCPTR(&runparams.pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %s", $ASC(&runparams.pipe_name), strerror(errno));
+	if ( (pipe_fd = open($ASCPTR(&runp.pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %s", $ASC(&runp.pipe_name), strerror(errno));
 
-	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runparams.pipe_name));
+	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));
 
 	/*
 	 * Create libTorent session and start listen
@@ -603,7 +592,7 @@ std::deque<alert*> alerts;
 		//| alert::dht_notification
 		//| alert::stats_notification
 		);
-	$TRACE(__TFAC__ "libTorrent session start listener on port range %d-%d", runparams.port_min, runparams.port_max);
+	$TRACE(__TFAC__ "libTorrent session start listener on port range %d-%d", runp.port_min, runp.port_max);
 
 	//s.start_dht ();
 	s.stop_dht();
@@ -658,7 +647,7 @@ std::deque<alert*> alerts;
 	 */
 	while ( !exit_flag )
 		{
-		for (status = 3; status = sleep (status); );
+		for (status = 3; status = ::sleep (status); );
 
 		tor_monitor ();
 		purger();
@@ -690,8 +679,8 @@ std::deque<alert*> alerts;
 	 */
 	s.abort();
 	close(pipe_fd);
-	remove($ASCPTR(&runparams.pipe_name));
-	rmdir($ASCPTR(&runparams.dir));
+	remove($ASCPTR(&runp.pipe_name));
+	rmdir($ASCPTR(&runp.dir));
 	return STS$K_SUCCESS;
 }
 

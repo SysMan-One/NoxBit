@@ -12,10 +12,9 @@
  *
  *  MODIFICATION HISTORY:
  *	 8-OCT-2015	RRL	Some cosmetic changes.
- *	19-NOV-2015	RRL	Socket decsriptor now is -chan<soctek descriptor>;
-					some code cleaning and reorganazing.
+ *	19-NOV-2015	RRL	Socket decsriptor now is -chan=<socket descriptor>;
+ *				some code cleanuping and reorganizing.
  *
- *	NONE
  *
  * --
  */
@@ -39,7 +38,7 @@
 #define		__TRACE__		/* Enable $TRACE facility macro				*/
 #define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
 #define		__FAC__	"AGENT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "AGENT"	/* Special prefix for $TRACE				*/
+#define		__TFAC__ "AGENT: "	/* Special prefix for $TRACE				*/
 #include	"StarLet.h"		/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"
 
@@ -161,8 +160,6 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 		*/
 		while ( $REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL )
 		{
-			//$TRACE(__TFAC__ "%d (cid %s) : No free buffer to read, waiting", pid, $ASCPTR(&runp.cid));
-
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -292,7 +289,7 @@ unsigned fseq = 0;
 		if ( !strstr(dent->d_name, ".dat") || strncasecmp(dent->d_name, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
 			continue;
 
-		sprintf(fname, "%s/%s", dirname, dent->d_name);
+		sprintf(fname, "%s" __PATH_SEPARATOR_S "%s", dirname, dent->d_name);
 
 		if ( stat(fname, &sb) )
 		{
@@ -347,7 +344,6 @@ unsigned fseq = 0;
 	while ( !exit_flag )
 	{
 		/* Wait for file event ... */
-//		$TRACE(__TFAC__ "[%d/%s] : Waiting notify about new downloaded file...", pid, $ASCPTR(&runp.cid));
 		if( (status = poll(&pfd, 1, 13 * 1000)) <= 0 )
 		{
 			if ( status < 0 )
@@ -357,8 +353,6 @@ unsigned fseq = 0;
 		}
 
 		length = read(fd, &n_buf[0], sizeof(n_buf));
-
-//		$TRACE(__TFAC__ "[%d/%s] : Notify gotten, length %d, status = %d", pid, $ASCPTR(&runp.cid), length, status);
 
 		/*
 		 * If cought few notifies
@@ -391,7 +385,7 @@ unsigned fseq = 0;
 			/*
 			 * Open next file in directory
 			 */
-			sprintf(fname, "%s/%s", dirname, event->name);
+			sprintf(fname, "%s" __PATH_SEPARATOR_S "%s", dirname, event->name);
 			if ( !(file = fopen(fname, "rb")) )
 			{
 				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runp.cid), fname, strerror(errno));
@@ -440,7 +434,7 @@ unsigned fseq = 0;
  */
 void* send_stream(void *arg)
 {
-int status, count, i;
+int status, count;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 struct _stm_buf	*sbuf;
@@ -448,16 +442,15 @@ struct _stm_buf	*sbuf;
 	$LOG(STS$K_SUCCESS, "[%d/%s] : Starting sending videodata to VT on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), runp.sd);
 
 	/*
-	 * Set netwotk buffer size
+	 * Set netwotk buffer size, keep-alive
 	 */
-#if 1
-	i = IOBUFSZ * NBUFCNT;
-	if ( setsockopt(runp.sd, SOL_SOCKET, SO_SNDBUF, &i, sizeof(i)) == -1 )
+	count = IOBUFSZ * NBUFCNT;
+	if ( setsockopt(runp.sd, SOL_SOCKET, SO_SNDBUF, &count, sizeof(count)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_SNDBUF failed : %s", pid, $ASCPTR(&runp.cid), strerror(errno));
 
-	if ( setsockopt(runp.sd, SOL_SOCKET, SO_KEEPALIVE, &i, sizeof(i)) == -1 )
+	if ( setsockopt(runp.sd, SOL_SOCKET, SO_KEEPALIVE, &count, sizeof(count)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_KEEPALIVE failed : %s", pid, $ASCPTR(&runp.cid), strerror(errno));
-#endif
+
 	/*
 	 * Send HTTP's header of answer to client
 	 */
@@ -477,8 +470,6 @@ struct _stm_buf	*sbuf;
 		 */
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
-//			$TRACE(__TFAC__ "[%d/%s] : No buffer to send, waiting...", pid, $ASCPTR(&runp.cid));
-
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -501,7 +492,7 @@ struct _stm_buf	*sbuf;
 		}
 
 		/*
-		 * Send portion to terminal
+		 * Send shit portion to glass of V-terminal
 		 */
 		if ( sbuf->len != (status = send(runp.sd, sbuf->buf, sbuf->len, 0)) )
 		{
@@ -552,12 +543,6 @@ pthread_condattr_t condattr;
 
 	pid = getpid();
 	ppid = getppid();
-
-	/*
-	 * Parse arguments
-	 */
-	if ( argc < 2 )
-		return usage();
 
 	/*
 	 * Process command line arguments
