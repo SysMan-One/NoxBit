@@ -32,6 +32,7 @@
 **	29-OCT-2015	RRL	Adopted for Windows.
 **	 3-NOW-2015	RRL	Added #include	<sys/timeb.h> to help compilation under M$ VC++.
 **	10-NOV-2015	RRL	Added defs of the OPTS$K_PORT and OPTS$K_IP4.
+**	20-NOV-2015	RRL	Fixed bug in the __starlet$lockspin() under Win32
 **
 **
 */
@@ -99,7 +100,20 @@ inline static int	____time(struct timespec *tv)
 
 
 #ifndef	__PATH_SEPARATOR
-#define	__PATH_SEPARATOR	'/'
+	#ifndef	WIN32
+		#define	__PATH_SEPARATOR	'/'
+	#else
+		#define	__PATH_SEPARATOR	'\'
+	#endif
+#endif
+
+
+#ifndef	__PATH_SEPARATOR_S
+	#ifndef	WIN32
+		#define	__PATH_SEPARATOR_S	"/"
+	#else
+		#define	__PATH_SEPARATOR_S	"\"
+	#endif
 #endif
 
 /*
@@ -211,20 +225,25 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
  *	SS$_ABORT
  */
 
-inline	static int __starlet$lockspin (void * lock)
+inline	static int __starlet$lockspin (void volatile * lock)
 {
 unsigned i = 0xffffffffU;
 
 #if WIN32
-	for ( ; i && TryAcquireSRWLockExclusive((SRWLOCK *) lock); i--);
+int	status;
 
+	for ( ; i && !(status = TryAcquireSRWLockExclusive((SRWLOCK *) lock)); i--);
+
+	return	status ? SS$_NORMAL : SS$_ABORT;
 #else
 	for ( ; i && __sync_lock_test_and_set(((int *) lock), 1); i--)
 		for (; i && (* ((int *)lock)); i--);
-#endif
 
 	return	i ? SS$_NORMAL : SS$_ABORT;
+#endif
 }
+
+
 
 /*
  * Description: Release has been set lock flag, set the lock value to 0.

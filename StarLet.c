@@ -18,6 +18,7 @@
 **	29-OCT-2015	RRL	Adopted for Windows.
 **	 3-NOV-2015	RRL	Changes to reduce warnings under M$ VC.
 **	12-NOV-2015	RRL	Added processingf of OPTS$K_PORT, OPTS$K_IP4 in the __starlet$getparams().
+**	20-NOV-2015	RRL	Using inet_addr () instead of inet_aton() in the __starlet$getparams().
 **
 **
 */
@@ -37,7 +38,10 @@
 #include	<ctype.h>
 #include	<string.h>
 #include	<stdlib.h>
+
+#ifndef	WIN32
 #include	<arpa/inet.h>
+#endif
 
 
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
@@ -137,7 +141,11 @@ OPTS	*optp;
 				break;
 
 			case	OPTS$K_IP4:
+#ifdef WIN32
+				if ( ! ((*(long *) optp->ptr) =  inet_addr (valp)) )
+#else
 				if ( !inet_aton(valp, (struct in_addr *) optp->ptr) )
+#endif
 					$LOG(STS$K_ERROR, "Error conversion '%s' to IP4 address", valp);
 				break;
 
@@ -440,25 +448,65 @@ struct timespec now;
 
 #if __STARLET_DEBUG__
 
+#define	IOBUFSZ		4096		/* A size of single buffer			*/
+#define	IOBUFCNT	4096		/* A total number of buffers			*/
 
-int	main	(void)
+struct _stm_buf				/* One item of Stream buffer			*/
 {
-int	status = STS$K_ERROR;
-QUEUE	que  = QUEUE_INITIALIZER;
+	ENTRY	links;			/* Left, right links, used by queue macros	*/
+	int	len;			/* Actual length of data in the buffer		*/
+	int	ref;			/* Count of reference				*/
+	char buf[IOBUFSZ];		/* Buffer itself				*/
+} _stm_buf_area[IOBUFCNT];		/* We declare a static buffers area		*/
+
+QUEUE	free_bufs = QUEUE_INITIALIZER;
 
 
-	AcquireSRWLockExclusive(&que.lock);
-	ReleaseSRWLockExclusive(&que.lock);
+DWORD WINAPI worker(void * arg)
+{
+int	status, count, i;
+struct _stm_buf	* sbuf;
 
-	InitializeSRWLock(&que.lock);
+	$LOG(STS$K_INFO, "tid:%08x running ...", GetCurrentThreadId());
 
-	$TRACE	("Hello World!");
-	$LOG (STS$K_SUCCESS, "status = %d, Starting ...", status);
+	for (i = 0; ;i++)
+	{
+		if ( !(1 & (status = $REMQHEAD(&free_bufs, &sbuf, &count))) )
+			return	$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d", status);
 
-	InitializeSRWLock(&que.lock);
+		if ( !(1 & (status = status = $INSQHEAD(&free_bufs, sbuf, &count))) )
+			return	$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
 
-
-	return	status;
+		if ( !(i %  1000) )
+			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
+	}
 }
+
+
+int main (int argc, char *argv[])
+{
+int count, i;
+HANDLE scan_tid, strm_tid;
+
+
+	//InitializeSRWLock(&free_bufs.lock);
+
+
+	for (i = 0; i < IOBUFCNT; i++)
+		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &count);
+
+
+
+	for (i = 0; i <  32; i++)
+		{
+		if ( (scan_tid = CreateThread(NULL, 0, worker, NULL, 0, NULL)) == NULL )
+			return $LOG(STS$K_ERROR, "Creation streaming thread was failed : %d", GetLastError());
+		}
+
+	WaitForSingleObject(scan_tid, INFINITE);
+
+	return STS$K_SUCCESS;
+}
+
 
 #endif
