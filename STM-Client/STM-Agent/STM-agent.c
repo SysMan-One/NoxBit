@@ -14,6 +14,7 @@
  *	 8-OCT-2015	RRL	Some cosmetic changes.
  *	19-NOV-2015	RRL	Socket decsriptor now is -chan=<socket descriptor>;
  *				some code cleanuping and reorganizing.
+ *	21-NOV-2015	RRL	Stop process execution in case of 13 idle loops.
  *
  *
  * --
@@ -252,7 +253,7 @@ int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
 char	n_buf[n_sz + NAME_MAX + 1], buf [32], *cp;
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
-unsigned fseq = 0;
+unsigned fseq = 0, idleloops;
 
 	$LOG(STS$K_SUCCESS, "[%d/%s] : Starting scanning for dir '%s' ...", pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir));
 
@@ -341,7 +342,7 @@ unsigned fseq = 0;
 	/*
 	 * Now we start reading files by using inotify
 	 */
-	while ( !exit_flag )
+	for (idleloops = 0; !exit_flag && (idleloops < 13); )
 	{
 		/* Wait for file event ... */
 		if( (status = poll(&pfd, 1, 13 * 1000)) <= 0 )
@@ -349,10 +350,19 @@ unsigned fseq = 0;
 			if ( status < 0 )
 				$LOG(STS$K_ERROR, "[%d/%s] : poll() error : %s", pid, $ASCPTR(&runp.cid), strerror(errno));
 
+
+			idleloops++;
+
+
 			continue;
 		}
 
+		/*
+		 * Read data from buffer, reset idle loops counter
+		 */
 		length = read(fd, &n_buf[0], sizeof(n_buf));
+		idleloops = 0;
+
 
 		/*
 		 * If cought few notifies
@@ -407,8 +417,8 @@ unsigned fseq = 0;
 	inotify_rm_watch(fd, wd);
 	close(fd);
 
-	$LOG(STS$K_INFO, "[%d/%s] : Scanning thread for '%s' was stopped, status = %d, exit_flag = %d",
-		pid, $ASCPTR(&runp.cid), dirname, status, exit_flag);
+	exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Scanning thread for '%s' was stopped, status = %d, exit_flag = %d, after %d idle loops",
+		pid, $ASCPTR(&runp.cid), dirname, status, exit_flag, idleloops);
 
 	return	NULL;
 }
