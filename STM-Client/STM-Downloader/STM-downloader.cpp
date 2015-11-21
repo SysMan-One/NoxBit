@@ -41,6 +41,7 @@
  *					improved diagnostic output;
  *				expliticetly set a torrent's related parameters during session creation;
  *				disabled of using uTP protocol due a long start;
+ *	21-NOV-2015	RRL	Improved error handling in the read_from_pipe().
  *
  *
  *
@@ -230,8 +231,9 @@ int tmo = iotmo * 1000;
 			*retlen = bytes;
 			return STS$K_SUCCESS;
 		}
-		else if ( !pfd.revents )
+		else if ( pfd.revents & POLLHUP )
 			return $LOG(STS$K_FATAL, "Hypervisor was broken, aborting");
+		else	$TRACE("Unhandled pfd.revents = %08x", pfd.revents);
 	}
 	else if ( status == -1 )
 		return $LOG(STS$K_FATAL, "poll ('%.*s') -> %d : %s", $ASC(&runp.pipe_name), status, strerror(errno));
