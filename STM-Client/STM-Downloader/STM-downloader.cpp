@@ -42,6 +42,10 @@
  *				expliticetly set a torrent's related parameters during session creation;
  *				disabled of using uTP protocol due a long start;
  *	21-NOV-2015	RRL	Improved error handling in the read_from_pipe().
+ *	23-NOV-2015	RRL	Fixed RPC related error handling in the downloader() has caused to :
+ *				"%DWNLD-E:Get Torrent Info -> 3 : : RPC: Unable to send; errno = Bad file descriptor, retry 0/13 ..."
+ *				some code cleanuping from unused stuff.
+ *
  *
  *
  *
@@ -153,7 +157,7 @@ int tor_states_sz = sizeof(tor_states)/sizeof(tor_states[0]);
  */
 using namespace libtorrent;		/* For except libTorrent::<some_class/method>	*/
 int pipe_fd;				/* descriptor of named pipe			*/
-CLIENT *clnt = NULL;				/* RPC context					*/
+CLIENT *clnt = NULL;			/* RPC context					*/
 std::list<char*> cids;			/* List of content_ids				*/
 session s;				/* Torrent Engine Session			*/
 error_code ec;				/* Store errors of working Engine		*/
@@ -183,7 +187,6 @@ void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 	exit_flag = $LOG(STS$K_SUCCESS, "Recevied signal %d, signo = %d, errno = %d, code= %d, set exit_flag!",
 		sig, siginfo->si_signo, siginfo->si_errno, siginfo->si_code);
-	pthread_cond_broadcast(&start_purge_sign);
 }
 
 
@@ -331,7 +334,7 @@ error_code ec;
 		st = th->status();
 
 #ifdef	__TRACE__
-		$TRACE(__TFAC__ "#%3d %-24s Size:%9d octets  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)",i,
+		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d octets  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)", i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
 		(*th).get_peer_info(peers);
@@ -382,7 +385,7 @@ char cid [STMS_K_MAXCIDLEN], ti [STMS_K_MAXTILEN];
 req_get_ti  req = { {STMS_K_MAXCIDLEN, cid} , 0};
 ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
 
-add_torrent_params tp;	/* add torrent to session	*/
+add_torrent_params tp;
 torrent_handle th;
 struct sockaddr_in remhost;
 int	netchan = RPC_ANYSOCK;
@@ -391,7 +394,7 @@ int	netchan = RPC_ANYSOCK;
 	remhost.sin_family = AF_INET;
 	remhost.sin_port = 0;
 
-	$LOG(STS$K_SUCCESS, "Downloader was started");
+	$LOG(STS$K_INFO, "Downloader starting ...");
 
 	/*
 	 * Main loop of waiting new content_ids and requesting new/updating exist torrents
@@ -415,12 +418,13 @@ int	netchan = RPC_ANYSOCK;
 		}
 
 		/*
-		 * Check new content_id on pipe
+		 * Check for Content Id in the pipe
 		 */
 		memset(cid, 0, STMS_K_MAXCIDLEN);
-		if ( (status = read_from_pipe(cid, &retlen)) == STS$K_FATAL )
+		if ( !( 1 & (status = read_from_pipe(cid, &retlen))) )
 			break;
-		else if ( status == STS$K_SUCCESS )
+
+		if ( status == STS$K_SUCCESS )
 		{
 			/* If received content_id already exist - remove it or add to list */
 			status = 0;
@@ -466,20 +470,19 @@ int	netchan = RPC_ANYSOCK;
 			/* Request torrent info, corresponding 'content_id' */
 			memset(&req, 0, sizeof(req));
 			memset(&ans, 0, sizeof(ans));
-			req.cid.CID_len = strlen(*it);
+			req.cid.CID_len = strnlen(*it, STMS_K_MAXCIDLEN);
 			req.cid.CID_val = *it;
 
 			/*  Try to get Torrent Info */
 			for (int i = status = 0; (i < 13) && !exit_flag; i++)
 			{
-
 				if ( ((status = stms_get_ti_1(&req, &ans, clnt)) == RPC_SUCCESS) )
 					break;
 
 				$LOG(STS$K_ERROR, "Get Torrent Info -> %d : %s, retry %u/%u ...", status, clnt_sperror(clnt, ""), i, 13);
 
-				if ( status != RPC_TIMEDOUT )
-					break;
+//				if ( status != RPC_TIMEDOUT )
+//					break;
 			}
 
 			/* In case of RPC error - destroy current RPC session */
@@ -513,7 +516,6 @@ int	netchan = RPC_ANYSOCK;
 
 	clnt_destroy (clnt);
 	exit_flag = $LOG(status, "Downloader is unexpectely stopped, exit_flag = %d, status = %d", exit_flag, status);
-	pthread_cond_broadcast(&start_purge_sign);
 	return NULL;
 }
 
@@ -524,10 +526,7 @@ int	netchan = RPC_ANYSOCK;
 int main(int argc, char* argv[])
 {
 struct sigaction act;		/* Struct for redefine signal handler   */
-pthread_t	purge_tid,	/* Remove old *.dat files		*/
-		dwnldr_tid,	/* Downloader thread			*/
-		stats_tid;	/* Output statistic thread		*/
-pthread_condattr_t condattr;	/* Attributes for purger condition	*/
+pthread_t	dwnldr_tid;	/* Downloader thread			*/
 int status;
 std::deque<alert*> alerts;
 
@@ -549,18 +548,6 @@ std::deque<alert*> alerts;
 		return $LOG(STS$K_FATAL, "Registering signal handler failure : %s", strerror(errno));
 
 	$TRACE(__TFAC__ "Signal handler registered");
-
-	/*
-	 * Set condition attributes
-	 */
-	if ( status = pthread_condattr_init (&condattr) )
-		return $LOG(STS$K_FATAL, "pthread_condattr_init() -> %d", status);
-
-	if ( status = pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) )
-		return $LOG(STS$K_FATAL, "pthread_condattr_setclock() -> %d", status);
-
-	if ( status = pthread_cond_init(&start_purge_sign, &condattr) )
-		return $LOG(STS$K_FATAL, "pthread_cond_init() -> %d", status);
 
 	/*
 	 * Create torrent folder
@@ -654,7 +641,6 @@ std::deque<alert*> alerts;
 		tor_monitor ();
 		purger();
 
-
 		/*
 		 * Display alerts ...
 		 */
@@ -685,4 +671,3 @@ std::deque<alert*> alerts;
 	rmdir($ASCPTR(&runp.dir));
 	return STS$K_SUCCESS;
 }
-
