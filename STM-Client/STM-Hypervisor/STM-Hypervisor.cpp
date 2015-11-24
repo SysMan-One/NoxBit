@@ -44,7 +44,7 @@
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="		/* Name of param that contains address of rpc host	*/
-#define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
+#define RSTCOUNT	13		/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -79,16 +79,16 @@ runp =
 
 OPTS optstbl [] =
 {
-		{$ASCINI("port"),	&runp.port,	sizeof(runp.port),		OPTS$K_INT},
-		{$ASCINI("host"),	&runp.host,	sizeof(runp.host.sts),		OPTS$K_STR},
-		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),	OPTS$K_STR},
-		{$ASCINI("cid"),	&runp.cid,		sizeof(runp.cid.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),OPTS$K_STR},
-		{$ASCINI("keep"),	&runp.keep,	sizeof(runp.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),		OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runp.port_min,	sizeof(runp.port_min),		OPTS$K_INT},
-		{$ASCINI("port_max"),	&runp.port_max,	sizeof(runp.port_max),		OPTS$K_INT},
-		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),OPTS$K_INT},
+		{$ASCINI("port"),	&runp.port,		sizeof(runp.port),		OPTS$K_INT},
+		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),		OPTS$K_STR},
+		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),		OPTS$K_STR},
+		{$ASCINI("cid"),	&runp.cid,		sizeof(runp.cid.sts),		OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("keep"),	&runp.keep,		sizeof(runp.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),		OPTS$K_OPT},
+		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),		OPTS$K_INT},
+		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),		OPTS$K_INT},
+		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
 
@@ -219,12 +219,12 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				{
 					close(downloader.fd);
 					remove($ASCPTR(&runp.pipe_name));
-					$LOG(STS$K_ERROR, "Writing %u(%d) octets to Named pipe  '%.*s' : %s",
+					$LOG(STS$K_ERROR, "Writing %u(%d) bytes to Named pipe  '%.*s' : %s",
 								STMS_K_MAXCIDLEN, status, $ASC(&runp.pipe_name), strerror(errno));
 					break;
 				}
 
-				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over shit pipe '%.*s'", status, status,
+				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named Pipe '%.*s'", status, status,
 				       it->content_id, $ASC(&runp.pipe_name));
 
 				break;

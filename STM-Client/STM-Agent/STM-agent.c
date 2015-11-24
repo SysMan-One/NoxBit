@@ -357,8 +357,7 @@ unsigned fseq = 0, idleloops;
 		/*
 		 * Read data from buffer, reset idle loops counter
 		 */
-		length = read(fd, &n_buf[0], sizeof(n_buf));
-		idleloops = 0;
+		length = read(fd, &n_buf[0], sizeof(n_buf));		
 
 		/*
 		 * If cought few notifies
@@ -372,6 +371,8 @@ unsigned fseq = 0, idleloops;
 			 */
 			if ( !strstr(event->name, ".dat") || strncasecmp(event->name, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
 				continue;
+
+			idleloops = 0;
 
 			if ( cp = strstr(event->name, "---") )
 			{
@@ -498,7 +499,7 @@ struct _stm_buf	*sbuf;
 		}
 
 		/*
-		 * Send shit portion to glass of V-terminal
+		 * Send portion to V-terminal
 		 */
 		if ( sbuf->len != (status = send(runp.sd, sbuf->buf, sbuf->len, 0)) )
 		{
