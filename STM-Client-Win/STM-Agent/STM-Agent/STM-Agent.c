@@ -25,14 +25,14 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro			*/
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
-#define		__TFAC__ "AGENT"		/* Special prefix for $TRACE			*/
+#define		__TFAC__ "AGENT "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
 #include	"STM-RPC/STM_Reqs.h"
 
 /*
  * Declarations for use command line arguments
  */
-struct	_runparams			/* Configuration vector */
+struct	_runparams			/* Configuration vector					*/
 {
 	ASC		cid,		/* A channel id string, used internally			*/
 			dir;		/* A directory root to keep accumulated files		*/
@@ -40,7 +40,7 @@ struct	_runparams			/* Configuration vector */
 }
 runparams =
 {
-		{$ASCINI("StarLet")},
+		{$ASCINI("ch33")},
 		{$ASCINI("T:\\Temp\\torrent")},
 		1
 };
@@ -85,7 +85,7 @@ int	exit_flag;			/* Global 'stop working' flag			*/
 #define	IOBUFCNT	4096		/* A total number of buffers			*/
 #define NBUFCNT		128		/* A total number of network output buffers	*/
 #define	IOTMO		1		/* I/O timeout in seconds			*/
-#define VTTMO		15		/* Timeout for Video Terminal			*/
+#define VTTMO		300		/* Timeout for Video Terminal			*/
 
 
 struct _stm_buf				/* One item of Stream buffer			*/
@@ -157,7 +157,7 @@ CRITICAL_SECTION read_crsec;
 				status = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
 				break;
 			}
-			else if ( status )
+			else if ( status != ERROR_TIMEOUT )
 				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start READing!!!' signal", pid, $ASCPTR(&runparams.cid));
 		}
 
@@ -354,7 +354,7 @@ DWORD	BytesReturned, dwOffset = 0;
 				*/
 				$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runparams.cid), fname);
 				if ( read_stream4dat(hFile) == STS$K_ERROR )
-					$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
+					$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %d", pid, $ASCPTR(&runparams.cid), fname, GetLastError());
 
 				CloseHandle(hFile);
 				$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runparams.cid), fname);
@@ -395,17 +395,18 @@ DWORD	BytesReturned, dwOffset = 0;
  */
 DWORD WINAPI send_stream(void *arg)
 {
-int status, count, i, client_sock = *(int*)arg;
+int status = 0, count, i, client_sock = *(int*)arg;
 DWORD dTimeout = IOTMO * 1000;
 CRITICAL_SECTION send_crsec;
 struct _stm_buf	*sbuf;
 
 	$LOG(STS$K_SUCCESS, "[%d/%s] : Streaming thread %d was started", pid, $ASCPTR(&runparams.cid), client_sock);
+	InitializeCriticalSection(&send_crsec);
 
 	/*
 	 * Set network buffer size
-	 *
-#if 1
+	 */
+#if 0
 	i = IOBUFSZ * NBUFCNT;
 	if ( setsockopt(client_sock, SOL_SOCKET, SO_SNDBUF, &i, sizeof(i)) == -1 )
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_SNDBUF failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
@@ -416,17 +417,17 @@ struct _stm_buf	*sbuf;
 		$LOG(STS$K_ERROR, "[%d/%s] : Set option SO_KEEPALIVE failed : %s", pid, $ASCPTR(&runparams.cid), strerror(errno));
 
 	//$TRACE(__TFAC__ "Option SO_KEEPALIVE set");
-#endif */
+#endif 
 
 	/*
 	 * Send HTTP's header of answer to client
 	 */
-	if ( send(client_sock, ans, sizeof(ans), 0) != sizeof(ans) )
+/*	if ( send(client_sock, ans, sizeof(ans), 0) != sizeof(ans) )
 	{
 		closesocket(client_sock);
 		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runparams.cid), GetLastError());
 	}
-
+*/
 	/*
 	 * Start sending video stream
 	 */
@@ -451,20 +452,20 @@ struct _stm_buf	*sbuf;
 				exit_flag = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
 				break;
 			}
-			else if ( status )
+			else if ( status != ERROR_TIMEOUT )
 				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start SENDing' signal", pid, $ASCPTR(&runparams.cid));
 		}
 
 		/*
 		 * Send portion to terminal
 		 */
-		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
+/*		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
 		{
 			exit_flag = ( GetLastError() == WSAECONNRESET ) ?
 				$LOG(STS$K_SUCCESS, "[%d/%s] : Stream sending aborted : %d", pid, $ASCPTR(&runparams.cid), GetLastError()) :
 				$LOG(STS$K_ERROR,   "[%d/%s] : Stream sending failure : %d", pid, $ASCPTR(&runparams.cid), GetLastError());
 		}
-
+*/
 		/*
 		 * Return buffer to free buffers pool
 		 */
@@ -485,7 +486,7 @@ struct _stm_buf	*sbuf;
 		}
 	}
 
-	return $LOG(STS$K_INFO, "[%d/%s] : Streaming thread %d was stopped, status = %d, exit_flag = %d",
+	return exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Streaming thread %d was stopped, status = %d, exit_flag = %d",
 		pid, $ASCPTR(&runparams.cid), client_sock, status, exit_flag);	
 }
 
@@ -497,6 +498,7 @@ int main (int argc, char *argv[])
 {
 int count, status, i, client_sock;
 HANDLE scan_tid, strm_tid;
+WSADATA WsaData;
 
 	pid = GetCurrentProcessId();
 
@@ -516,12 +518,21 @@ HANDLE scan_tid, strm_tid;
 	 */
 	client_sock = atoi(argv[0]);
 
+	/*
+	 * Initialize WSA
+	 */
+	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
+		return $LOG(STS$K_FATAL, "WSAStartup(2.2) :  %d", GetLastError());
+
+	$TRACE(__TFAC__ "WSAStartup(2.2) : SUCCESS");
+
 	$LOG(STS$K_INFO, "Starting ..., pid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, client_sock,
 		$ASCLEN(&runparams.cid), $ASC(&runparams.cid));
 
 	/*
 	 * Free buffer pool pre initialization
 	 */
+	InitializeSRWLock(&free_bufs.lock);
 	exit_flag = 0;
 	for (i = 0; i < IOBUFCNT; i++)
 		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &count);
