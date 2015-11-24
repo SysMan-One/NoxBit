@@ -30,9 +30,10 @@
 **	20-OCT-2015	RRL	Added __starlet$getparams (), OPTS to performs command line arguments parsing.
 **	21-OCT-2015	ARL	Fixed incorrect assigned count input of the __starlet$insqtail().
 **	29-OCT-2015	RRL	Adopted for Windows.
-**	 3-NOW-2015	RRL	Added #include	<sys/timeb.h> to help compilation under M$ VC++.
+**	 3-NOV-2015	RRL	Added #include	<sys/timeb.h> to help compilation under M$ VC++.
 **	10-NOV-2015	RRL	Added defs of the OPTS$K_PORT and OPTS$K_IP4.
 **	20-NOV-2015	RRL	Fixed bug in the __starlet$lockspin() under Win32
+**	24-NOV-2015	RRL	Fixed '\' and "\" -> '\\' and "\\"
 **
 **
 */
@@ -103,7 +104,7 @@ inline static int	____time(struct timespec *tv)
 	#ifndef	WIN32
 		#define	__PATH_SEPARATOR	'/'
 	#else
-		#define	__PATH_SEPARATOR	'\'
+		#define	__PATH_SEPARATOR	'\\'
 	#endif
 #endif
 
@@ -112,7 +113,7 @@ inline static int	____time(struct timespec *tv)
 	#ifndef	WIN32
 		#define	__PATH_SEPARATOR_S	"/"
 	#else
-		#define	__PATH_SEPARATOR_S	"\"
+		#define	__PATH_SEPARATOR_S	"\\"
 	#endif
 #endif
 

@@ -27,6 +27,7 @@
 *				of the multitasking.
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
+*	23-NOV-2015	RRL	Reduced  calling malloc/free in way to fight memory leak problem.
 *--
 */
 
@@ -44,6 +45,8 @@
 #include	<unistd.h>
 #include	<string.h>
 
+#include	<arpa/inet.h>
+
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
@@ -56,24 +59,24 @@
 #define RPCGEN_ACTION(routine)  routine
 
 
-typedef struct	_runparams	{ /* A global configuration vector */
+typedef struct	_runp	{ /* A global configuration vector */
 	ASC		spool;	/* A directory root to keep accumulated files	*/
 
 	unsigned	trace,	/* Produce extensible diagnostic output		*/
 			prog, vers;/* A program id and version code for RPC service*/
-	} RUNPARAMS;
+	} RUNP;
 
-RUNPARAMS runparams = {
+RUNP runp = {
 		{$ASCINI("/tmp/")},
 		1,
 		STMREG_PROG, STMREG_VERS_1
 };
 
 OPTS	optstbl [] = {
-	{$ASCINI("spool"),	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-	{$ASCINI("trace"),	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
-	{$ASCINI("prog"),	&runparams.prog, sizeof(runparams.prog),		OPTS$K_INT},
-	{$ASCINI("vers"),	&runparams.vers, sizeof(runparams.vers),		OPTS$K_INT},
+	{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),	OPTS$K_STR},
+	{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),	OPTS$K_OPT},
+	{$ASCINI("prog"),	&runp.prog, sizeof(runp.prog),		OPTS$K_INT},
+	{$ASCINI("vers"),	&runp.vers, sizeof(runp.vers),		OPTS$K_INT},
 	OPTS_NULL
 };
 
@@ -81,7 +84,7 @@ OPTS	optstbl [] = {
  *  Description: check run-time parameters.
  *
  *  Implicit input:
- *	runparams:	a parameters vector
+ *	runp:	a parameters vector
  *
  *  Output:
  *	NONE.
@@ -96,8 +99,8 @@ int	chkparams	(void)
 	/*
 	 * Check and add path separator at end of directory specification
 	 */
-	if ( runparams.spool.sts[runparams.spool.len - 1] != __PATH_SEPARATOR )
-		runparams.spool.sts[runparams.spool.len++] = __PATH_SEPARATOR;
+	if ( runp.spool.sts[runp.spool.len - 1] != __PATH_SEPARATOR )
+		runp.spool.sts[runp.spool.len++] = __PATH_SEPARATOR;
 
 	return	STS$K_SUCCESS;
 }
@@ -126,16 +129,18 @@ int	stms_get_ti_1_svc	(
 int	status, finp = 0;
 DIR	*dir;
 struct dirent *dent;
+struct stat sb, sb2;
 char tfspec[NAME_MAX], tfspec2[NAME_MAX];
-struct stat sb, sb2 = {.st_mtime = 0};
 
-//	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
+	sb2.st_mtime = 0;
+
+	$TRACE("req.cid[0:%u] = '%.*s', since=%u", req->cid.CID_len, req->cid.CID_len, req->cid.CID_val, req->since);
 
 	/*
 	 *  Prepare for reading spool's directory
 	 */
-	if ( !(dir = opendir ($ASCPTR(&runparams.spool))) )
-		return	ans->status = $LOG(STS$K_ERROR, "opendir('%.*s') -> %d", $ASC(&runparams.spool), errno);
+	if ( !(dir = opendir ($ASCPTR(&runp.spool))) )
+		return	ans->status = $LOG(STS$K_ERROR, "opendir('%.*s') -> %d", $ASC(&runp.spool), errno);
 
 	/*
 	 *  Walk over spool's files ...
@@ -151,7 +156,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 		if ( !strstr(dent->d_name, ".torrent") )
 			continue;
 
-		sprintf(tfspec, "%.*s%s", $ASC(&runparams.spool), dent->d_name);
+		sprintf(tfspec, "%.*s%s", $ASC(&runp.spool), dent->d_name);
 
 		if ( stat(tfspec, &sb) )
 			{
@@ -207,7 +212,7 @@ struct stat sb, sb2 = {.st_mtime = 0};
 
 	ans->ti.TI_len = sb2.st_size;
 
-//	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(16, ans->ti.TI_len), ans->ti.TI_val, ans->status);
+	$TRACE("TI[0:%u]='%.*s ...', ans->status = %08x", ans->ti.TI_len, $MIN(16, ans->ti.TI_len), ans->ti.TI_val, ans->status);
 
 	return	ans->status;
 }
@@ -242,11 +247,11 @@ static void
 stmreg_dpt(struct svc_req *rqstp, register SVCXPRT *transp)
 {
 int	status;
-void	*argp, *resp;
+char	argp[4096],  resp[4096];
 int  (*fun)(char *, void *, struct svc_req *);
 
-	$TRACE("[%08x:%u/#%02x]rqstp->rq_proc = %d", transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port),
-		rqstp->rq_proc, rqstp->rq_proc);
+	$TRACE("[%08x:%u/#%02x]rqstp->rq_proc = %d, %s:%d", transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port),
+		rqstp->rq_proc, rqstp->rq_proc, inet_ntoa(transp->xp_raddr.sin_addr), ntohs(transp->xp_raddr.sin_port));
 
 	if ( !rqstp->rq_proc )
 		{
@@ -265,14 +270,6 @@ int  (*fun)(char *, void *, struct svc_req *);
 	/*
 	 * Allocate memory for argument and result, zeroing space for argument, extract argument's data
 	 */
-	if ( !(argp = malloc(stmreg_prog_1_table[rqstp->rq_proc].len_arg)) )
-		{
-		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Allocation memory failed.",
-			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
-		svcerr_decode (transp);
-		return;
-		}
-
 	memset(argp, 0, stmreg_prog_1_table[rqstp->rq_proc].len_arg);
 
 	if ( !svc_getargs (transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_arg , (caddr_t) argp))
@@ -283,26 +280,18 @@ int  (*fun)(char *, void *, struct svc_req *);
 		return;
 		}
 
-	if ( !(resp = malloc(stmreg_prog_1_table[rqstp->rq_proc].len_res)) )
-		{
-		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]Allocation memory failed.",
-			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
-		svcerr_decode (transp);
-		return;
-		}
-
 	memset(resp, 0, stmreg_prog_1_table[rqstp->rq_proc].len_arg);
 
 	/*
 	 * Dispatch request processing
 	 */
 	fun = (int (*) (char *, void *,  struct svc_req *)) stmreg_prog_1_table[rqstp->rq_proc].proc;
-	status = (int) (*fun)((char *) argp, (void *)resp, rqstp);
+	status = (int) (*fun)(argp, (void *)resp, rqstp);
 
 	if ( !svc_sendreply(transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_res, resp) )
 		{
-		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_sendreply().",
-			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_sendreply(), errno = %d",
+			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc, errno);
 		svcerr_systemerr (transp);
 		}
 
@@ -310,13 +299,10 @@ int  (*fun)(char *, void *, struct svc_req *);
 	 * Release has been allocated resources
 	 */
 	if ( !svc_freeargs (transp, stmreg_prog_1_table[rqstp->rq_proc].xdr_arg, (caddr_t) argp) )
-		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_freeargs().",
-			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc);
+		$LOG(STS$K_ERROR, "[%08x:%u/#%02x]svc_freeargs(), errno = %d",
+			transp->xp_raddr.sin_addr.s_addr, ntohs(transp->xp_raddr.sin_port), rqstp->rq_proc, errno);
 
 	xdr_free (stmreg_prog_1_table[rqstp->rq_proc].xdr_res, (caddr_t) resp);
-
-	free(argp);
-	free(resp);
 
 	return;
 }
@@ -339,20 +325,20 @@ SVCXPRT *transp;
 	/*
 	 * ONC RPC initialization
 	 */
-	pmap_unset (runparams.prog, runparams.vers);
+	pmap_unset (runp.prog, runp.vers);
 
 	if ( !(transp = svcudp_create(RPC_ANYSOCK)) )
 		return	$LOG( STS$K_FATAL, "Cannot create UDP service.");
 
-	if ( !svc_register(transp, runparams.prog, runparams.vers, stmreg_dpt, IPPROTO_UDP) )
-		$LOG(STS$K_ERROR, "Unable to register PROG=%08x, VERS=%08x on UDP", runparams.prog, runparams.vers);
+	if ( !svc_register(transp, runp.prog, runp.vers, stmreg_dpt, IPPROTO_UDP) )
+		$LOG(STS$K_ERROR, "Unable to register PROG=%08x, VERS=%08x on UDP", runp.prog, runp.vers);
 
 
 	if ( !(transp = svctcp_create(RPC_ANYSOCK, 0, 0)) )
 		return	$LOG( STS$K_FATAL, "Cannot create TCP service.");
 
-	if ( !svc_register(transp, runparams.prog, runparams.vers, stmreg_dpt, IPPROTO_TCP) )
-		return	$LOG( STS$K_FATAL, "Unable to register PROG=%08x, VERS=%08x on TCP", runparams.prog, runparams.vers);
+	if ( !svc_register(transp, runp.prog, runp.vers, stmreg_dpt, IPPROTO_TCP) )
+		return	$LOG( STS$K_FATAL, "Unable to register PROG=%08x, VERS=%08x on TCP", runp.prog, runp.vers);
 
 	svc_run ();
 

@@ -26,6 +26,7 @@
 
 #ifdef	WIN32
 #include	<windows.h>
+#include	<winsock.h>
 #include	<sys/timeb.h>
 
 #define _CRT_SECURE_NO_WARNINGS	1
@@ -134,10 +135,7 @@ OPTS	*optp;
 		switch ( optp->type )
 			{
 			case	OPTS$K_PORT:
-				* ((unsigned short  *) optp->ptr) = atoi(valp);
-				//* ((unsigned short  *) optp->ptr) = htons(* ((unsigned short  *) optp->ptr));
-//				$TRACE("%.*s=%d (%04.4x)", $ASC(&optp->name), * ((unsigned short *) optp->ptr),
-//						* ((unsigned short *) optp->ptr) );
+				* ((unsigned short  *) optp->ptr) = (unsigned short) atoi(valp);
 				break;
 
 			case	OPTS$K_IP4:
@@ -184,7 +182,6 @@ OPTS	*optp;
 			case	OPTS$K_IP4:
 				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), inet_ntoa( *((struct in_addr *) optp->ptr)) );
 				break;
-
 
 			case	OPTS$K_OPT:
 				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
@@ -448,6 +445,12 @@ struct timespec now;
 
 #if __STARLET_DEBUG__
 
+
+OPTS	opts [] = {
+		OPTS_NULL
+};
+
+
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	4096		/* A total number of buffers			*/
 
@@ -487,6 +490,9 @@ int main (int argc, char *argv[])
 {
 int count, i;
 HANDLE scan_tid, strm_tid;
+
+
+	__starlet$getparams(argc, argv, opts);
 
 
 	//InitializeSRWLock(&free_bufs.lock);

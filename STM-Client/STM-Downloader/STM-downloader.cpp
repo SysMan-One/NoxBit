@@ -45,6 +45,7 @@
  *	23-NOV-2015	RRL	Fixed RPC related error handling in the downloader() has caused to :
  *				"%DWNLD-E:Get Torrent Info -> 3 : : RPC: Unable to send; errno = Bad file descriptor, retry 0/13 ..."
  *				some code cleanuping from unused stuff.
+ *	24-NOV-2015	RRL	Disabled using RPC over UDP due NAT/Firewall problems.
  *
  *
  *
@@ -404,9 +405,9 @@ int	netchan = RPC_ANYSOCK;
 		/* Is the RPC session need to be initialize/reinitialized */
 		if ( !clnt )
 		{
-			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
+//			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
 			{
-				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
+//				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
 				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
 				{
 					/* RPC stuff/session problem - set global exit_flag */
