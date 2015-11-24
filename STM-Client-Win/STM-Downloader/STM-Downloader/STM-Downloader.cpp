@@ -45,7 +45,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <Windows.h>
 #include <list>
 
 /*
@@ -560,16 +559,18 @@ int	netchan = RPC_ANYSOCK;
 		/* Is the RPC session need to be initialize/reinitialized */
 		if ( !clnt )
 		{
-			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
+/*			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
 			{
 				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
+*/
 				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
 				{
 					/* RPC stuff/session problem - set global exit_flag */
 					exit_flag = $LOG(STS$K_FATAL, "clnttcp_create() : %s", clnt_spcreateerror("TCP"));
 					continue;
 				}
-			}
+/*			}
+*/
 			$TRACE(__TFAC__ "RPC client context was reinitialized, clnt = %08x, %s", clnt, clnt_spcreateerror(""));
 		}
 	

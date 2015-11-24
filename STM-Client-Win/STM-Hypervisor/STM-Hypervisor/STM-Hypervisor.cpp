@@ -13,7 +13,6 @@
  * CREATION DATE: 31-AUG-2015
  *
  * MODIFICATION HISTORY:
- *	27-OCT-2015	RRL	Some cosmetic changes.
  *
  *	NONE
  *
@@ -32,15 +31,11 @@
 #define		__FAC__	"HPVISOR"		/* Faclitity prefix for the $LOG stuff			*/
 #define		__TFAC__ "HPVISOR:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
-
-// TEMPORARY exclusion of ONC RPC
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="			/* Name of param that contains address of RPC host	*/
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
-#define PIPE_EVENT	"Global\\ReadEvent"	/* Name of Event for allow Downloader read from pipe	*/
-
 
 /*
  * Declarations for use command line arguments
@@ -637,11 +632,11 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
-/*		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
+		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
 		{
 			exit_flag = status = STS$K_FATAL;
 			break;
-		}*/
+		}
 	}
 
 //	WaitForSingleObject(monitor_tid, INFINITE);

@@ -3,8 +3,8 @@
  *
  *  ENVIRONMENT: Linux
  *
- *  ABSTRACT: STM-Downloader module: contains implementation of downloader,
- *		which using libTorrent for download TV stream using bittorrent protocol
+ *  ABSTRACT: STM-Agent module: contains implementation of process,
+ *		which send stream from directory to VT
  *
  *  AUTHOR: Artem R. Laishev
  *
@@ -98,13 +98,10 @@ char	content_id[STMS_K_MAXCIDLEN];	/* content_id					*/
 
 int	exit_flag;			/* Global 'stop working' flag			*/
 
-
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	4096		/* A total number of buffers			*/
 #define NBUFCNT		128		/* A total number of network output buffers	*/
 #define	IOTMO		1		/* I/O timeout in seconds			*/
-#define VTTMO		15		/* Timeout for Video Terminal			*/
-
 
 struct _stm_buf				/* One item of Stream buffer			*/
 {
@@ -362,7 +359,6 @@ unsigned fseq = 0, idleloops;
 		 */
 		length = read(fd, &n_buf[0], sizeof(n_buf));
 		idleloops = 0;
-
 
 		/*
 		 * If cought few notifies

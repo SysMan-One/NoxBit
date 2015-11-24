@@ -356,8 +356,9 @@ int status;
 			return $LOG(STS$K_FATAL, "Forking Downloader failure : %s", strerror(errno));
 
 		/* Child process branch (entry point) */
-		case 0:	{
-			char args[13][255], prog [] = "./STM-Downloader";
+		case 0:
+		{
+			char args[13][255], prog [] = "../build-STM-Downloader-Desktop-Debug/STM-Downloader";
 
 			/*  Change current name of process gottent from parrent */
 			prctl(PR_SET_NAME, "STM-Downloader");
@@ -374,7 +375,7 @@ int status;
 
 			if ( execl(prog, prog, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting %s failure : %d, %s", prog, errno, strerror(errno));
-			}
+		}
 		/* Parent (continue after switch) branch */
 		default:
 			/*
@@ -539,7 +540,7 @@ PROC_INFO agent;
 
 		/* STM-agent branch (entry point) */
 		case 0:	{
-			char args[7][255], prog [] = "./STM-Agent";
+			char args[7][255], prog [] = "../build-STM-Agent-Desktop-Debug/STM-Agent";
 
 			prctl(PR_SET_NAME, "STM-Agent");
 
