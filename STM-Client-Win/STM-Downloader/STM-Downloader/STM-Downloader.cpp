@@ -182,10 +182,13 @@ LONGLONG ll;
  */
 int save_torrent(torrent_handle &th, ans_get_ti ans)
 {
+int status = STS$K_SUCCESS;
+
+#if 0
 HANDLE hFile;
 char filename[MAX_PATH];
 DWORD bytes;
-int status = STS$K_SUCCESS;
+
 
 	sprintf(filename, "%s\\%s.torrent", $ASCPTR(&runp.dir), th.name().substr(0, th.name().length()-4).c_str());
 
@@ -196,15 +199,12 @@ int status = STS$K_SUCCESS;
 	else if ( hFile == INVALID_HANDLE_VALUE )
 		return $LOG(STS$K_ERROR, "CreateFile('%s') -> %d", filename, GetLastError());
 
-	$TRACE(__TFAC__ "Created '%s'", filename);
-	
 	if ( WriteFile(hFile, ans.ti.TI_val, ans.ti.TI_len, &bytes, NULL) )
 		$TRACE(__TFAC__ "Written [0:%d] to '%s'", bytes, filename);	
 	else status = $LOG(STS$K_ERROR, "WriteFile('%s') -> %d", filename, GetLastError());
 	
 	CloseHandle(hFile);
-	$TRACE(__TFAC__ "Closed '%s'", filename);
-
+#endif
 	return status;
 }
 

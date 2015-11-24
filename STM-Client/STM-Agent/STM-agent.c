@@ -213,7 +213,7 @@ pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 					break;
 				}
 				else $TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count  = %d.",
-							pid, $ASCPTR(&runp.cid), IOBUFCNT - count);
+							pid, $ASCPTR(&runp.cid), count);
 			}
 		}
 	}
