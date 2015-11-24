@@ -13,7 +13,6 @@
  * CREATION DATE: 31-AUG-2015
  *
  * MODIFICATION HISTORY:
- *	27-OCT-2015	RRL	Some cosmetic changes.
  *
  *	NONE
  *
@@ -32,15 +31,11 @@
 #define		__FAC__	"HPVISOR"		/* Faclitity prefix for the $LOG stuff			*/
 #define		__TFAC__ "HPVISOR:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
-
-// TEMPORARY exclusion of ONC RPC
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="			/* Name of param that contains address of RPC host	*/
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
-#define PIPE_EVENT	"Global\\ReadEvent"	/* Name of Event for allow Downloader read from pipe	*/
-
 
 /*
  * Declarations for use command line arguments
@@ -63,7 +58,7 @@ runparams =
 		6689,
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("T:\\Temp\\torrent")},
-		{$ASCINI("mtv1hd")},
+		{$ASCINI("ch33")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		120,
 		1,
@@ -256,11 +251,11 @@ PROCESS_INFORMATION pi;
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
 		PIPE_READMODE_MESSAGE |			// message-read mode 
-		PIPE_WAIT,				// non-blocking mode 
+		PIPE_WAIT,				// blocking mode 
 		1,					// max. instances  
 		BUFSIZE,				// output buffer size 
 		BUFSIZE,				// input buffer size 
-		0,					// client time-out 
+		10000,					// client time-out 
 		NULL))					// default security attribute 
 		== INVALID_HANDLE_VALUE )
 		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&runparams.pipe_name), GetLastError());
@@ -270,18 +265,17 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Prepare command line arguments
 	 */
-	sprintf(args, "-host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
+	sprintf(args, "STM-Downloader.exe -host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
 			  $ASC(&runparams.host), $ASC(&runparams.dir), $ASC(&runparams.pipe_name), runparams.keep, 
 			  runparams.trace, runparams.port_min, runparams.port_max, runparams.time_update);
-
-	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);
+	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);	
 
 	/*
 	 * Start child process STM-Downloader
 	 */
-	if ( !CreateProcess(
+	if ( !CreateProcessA(
 		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
-		(LPTSTR)&args[0],		// command Line
+		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
 		FALSE,				// set handle inheritance to FALSE
@@ -416,7 +410,7 @@ DWORD dTimeout = 15000;
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent;
+PROC_INFO agent = {0};
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
 
@@ -425,17 +419,21 @@ PROCESS_INFORMATION pi;
 	 */
 	if ( !downloader.pid )
 		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
+
+	memset(&si, 0, sizeof(si));
+	si.cb = sizeof(si);
+	memset(&pi, 0, sizeof(pi));
 	
 	/*
 	 * Save content_id of Agent
 	 */
-	memset(&agent, 0, sizeof(PROC_INFO));
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
 	
 	/*
 	 * Prepare params for STM-Agent
 	 */
-	sprintf(&args[0], " %d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runparams.cid), $ASC(&runparams.dir), runparams.trace);
+	sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runparams.cid), $ASC(&runparams.dir), runparams.trace);
+	$TRACE(__TFAC__ "Command Line for STM-Agent: %s", args);
 
 	/*
 	 * Start child process STM-Downloader
@@ -445,7 +443,7 @@ PROCESS_INFORMATION pi;
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
-		FALSE,				// set handle inheritance to FALSE
+		TRUE,				// set handle inheritance to FALSE
 		NORMAL_PRIORITY_CLASS,		// default priority class
 		NULL,				// use parent's environment block
 		NULL,				// use parent's starting directory 
@@ -453,7 +451,7 @@ PROCESS_INFORMATION pi;
 		&pi) )				// pointer to PROCESS_INFORMATION structure
 		return $LOG(STS$K_FATAL, "Starting STM-Agent process failure : %d", GetLastError());	
 
-	agent.pid = pi.dwProcessId;	
+	agent.pid = pi.dwProcessId;
 	agents.push_back(agent);
 
 	return $LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
@@ -496,16 +494,6 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
-
-	/*
-	 * Create Event for Named Pipe, set inherit attributes
-	 *
-	pipe_attrs.nLength = sizeof(SECURITY_ATTRIBUTES);
-	pipe_attrs.lpSecurityDescriptor = NULL;
-	pipe_attrs.bInheritHandle = true;
-	if ( (hPipeEvent = CreateEventA(&pipe_attrs, true, false, PIPE_EVENT)) == NULL )
-		return $LOG(STS$K_FATAL, "CreateEvent() failure : %d", GetLastError());
-	*/
 	
 	/*
 	 * Initialization of STM_Downloader control objects
@@ -538,9 +526,9 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Start monitor of child processes
 	 */
-/*	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
-		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
-*/
+//	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
+//		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
+
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
@@ -643,11 +631,11 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
-/*		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
+		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
 		{
 			exit_flag = status = STS$K_FATAL;
 			break;
-		}*/
+		}
 	}
 
 //	WaitForSingleObject(monitor_tid, INFINITE);
