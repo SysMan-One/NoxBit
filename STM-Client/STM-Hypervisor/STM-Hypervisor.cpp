@@ -515,7 +515,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent;
+PROC_INFO agent = {0};
 
 	/*
 	 *  Is downloader started successfully?
@@ -526,7 +526,6 @@ PROC_INFO agent;
 	/*
 	 * Save content_id of Agent
 	 */
-	memset(&agent, 0, sizeof(PROC_INFO));
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
 	agent.fd = client_sock;
 

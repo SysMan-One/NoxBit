@@ -92,13 +92,13 @@ runp =
 
 OPTS optstbl [] =
 {
-		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),OPTS$K_STR},
+		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),		OPTS$K_STR},
+		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),		OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&runp.keep,		sizeof(runp.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),	OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),	OPTS$K_INT},
-		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),	OPTS$K_INT},
+		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),		OPTS$K_OPT},
+		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),		OPTS$K_INT},
+		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),		OPTS$K_INT},
 		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
@@ -303,6 +303,9 @@ HANDLE hFind;
 time_t now;
 FILETIME ft;
 
+	memset(&DirSpec, 0 , sizeof(DirSpec));
+	sprintf((char*)DirSpec, "%s\\*", $ASCPTR(&runp.dir));
+
 	if ( (hFind = FindFirstFileA((LPCSTR)DirSpec, &fspec)) != INVALID_HANDLE_VALUE ) 
 	{
 		do
@@ -355,14 +358,10 @@ std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
 int	status, i = 0;
 time_t now;
-CRITICAL_SECTION sleep_crsec;
 struct tm *tor_add_ptr, *tor_compl_ptr;
 char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
 unsigned a_olen, c_olen;
 DWORD dTimeout = iotmo * 1000;
-
-	$LOG(STS$K_SUCCESS, "Starting torrents statistic monitor ... ");
-	InitializeCriticalSection(&sleep_crsec);
 
 	/*
 	 * Check for expired torrents/.dat files
@@ -373,7 +372,7 @@ DWORD dTimeout = iotmo * 1000;
 	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
 		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 
-	for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
+	for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it)
 	{
 		st = it->status();
 
@@ -408,9 +407,7 @@ DWORD dTimeout = iotmo * 1000;
 			s.remove_torrent(*it);
 	}
 
-		
-	$LOG(STS$K_SUCCESS,  "Stop torrents statistic monitor.");
-	return 0;
+	return STS$K_SUCCESS;
 }
 
 
@@ -444,7 +441,7 @@ ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
 add_torrent_params tp;	/* add torrent to session	*/
 torrent_handle th;
 struct sockaddr_in remhost = {0};
-int	netchan = RPC_ANYSOCK;
+int netchan = RPC_ANYSOCK;
 
 	$LOG(STS$K_SUCCESS, "Downloader was started");
 
@@ -524,13 +521,12 @@ int	netchan = RPC_ANYSOCK;
 			 * Construct torrent params and add it to session 
 			 */
 			tp.save_path = $ASCPTR(&runp.dir);
-			tp.flags = add_torrent_params::flag_sequential_download;
-			tp.flags |= add_torrent_params::flag_duplicate_is_error;
+			tp.flags = add_torrent_params::flag_sequential_download;			
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
 			/* Trying to add new torrent to libTorrent session */
 			th = s.add_torrent(tp, ec);
-			if ( (ec.value() != 0) && (ec.value() != 19) )
+			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
 			else save_torrent(th, ans);
 		}
@@ -552,17 +548,15 @@ int	netchan = RPC_ANYSOCK;
  */
 int main(int argc, char* argv[])
 {
-HANDLE		purge_tid,		/* Remove old *.dat files		*/
-		dwnldr_tid,		/* Downloader thread			*/
-		stats_tid,		/* Output statistic thread		*/
+HANDLE		dwnldr_tid,		/* Downloader thread			*/
 		pipe_tid;		/* Get content_id from pipe thread	*/
 int status;
-SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
+std::deque<alert*> alerts;
 
 	/*
 	 * Process command line arguments
 	 */
-	memset(optstbl, 0, sizeof(optstbl));
+	//memset(optstbl, 0, sizeof(optstbl));
 	__starlet$getparams(argc, argv, optstbl);	
 	
 	/*
@@ -571,59 +565,64 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	if ( (hPipe = CreateFileA($ASCPTR(&runp.pipe_name), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
 		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
 
-
-//	cids.push_back(argv[1]);
-
-
 	InitializeCriticalSection(&pipe_crsec);
-	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));
-
-	/*
-	 * Set alerts mask
-	 */
-	#ifdef __ENABLE_ALERTS
-		 s.set_alert_mask (alert::all_categories & (~alert::progress_notification));
-	#endif
+	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));	
 
 	/*
 	 * Create libTorent session and start listen
 	 */
-	//s.listen_on(std::make_pair(runp.port_min, runp.port_max), ec);
+	s.set_alert_mask (alert::error_notification
+		| alert::peer_notification
+		//| alert::port_mapping_notification
+		| alert::storage_notification
+		| alert::tracker_notification
+		| alert::debug_notification
+		| alert::status_notification
+		| alert::progress_notification
+		| alert::ip_block_notification
+		//| alert::performance_warning
+		//| alert::dht_notification
+		//| alert::stats_notification
+		);
+
+	s.stop_dht();
+	s.start_lsd ();
+	s.start_natpmp ();
+	s.start_upnp ();
+
 	s.listen_on(std::make_pair(0,0), ec);
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 
-	/*
-	 * Set some settings for improve Download Rate of libTorrent (experimental)
-	 */
-	settings = s.settings();
-	settings.user_agent = "STM-Client_Win";
-	settings.always_send_user_agent = true;
+	$TRACE(__TFAC__ "libTorrent session listening on port: %d", s.listen_port ());
+
+	session_settings settings = s.settings();
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
-	settings.rate_limit_utp = false;
+	settings.always_send_user_agent = true;
+	settings.announce_to_all_trackers = true;
+	settings.announce_to_all_tiers = true;
+	settings.torrent_connect_boost = 64;
+
 	settings.upload_rate_limit = settings.download_rate_limit = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
-	settings.active_downloads = 32;
-	settings.mixed_mode_algorithm = session_settings::prefer_tcp;
+	settings.rate_limit_utp = false;
+
+	settings.user_agent = "WIN_Client/built at " __DATE__ " " __TIME__ ;
+
+#if 1
 	settings.enable_outgoing_utp = false;
 	settings.enable_incoming_utp = false;
 	settings.enable_outgoing_tcp = true;
 	settings.enable_incoming_tcp = true;
-	settings.upnp_ignore_nonrouters = true;
-	settings.torrent_connect_boost = 32;
+#endif
 
-	/*
-	 * Start PMP, uPNP and lsd forcibly
-	 */
-	s.start_natpmp ();
-	s.start_upnp();
-	s.stop_dht();
-	s.start_lsd();
+	settings.active_downloads = 32;
+	settings.active_seeds = 32;
+
+	settings.upnp_ignore_nonrouters = true;
 
 	s.set_settings(settings);
-
-	$TRACE(__TFAC__ "libTorrent session start listen on port: %d", s.listen_port());
 
 	/*
 	 * Launch thread which receive content_ids from pipe
@@ -638,23 +637,39 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		return $LOG(STS$K_FATAL, "Starting downloader thread failure : %d", GetLastError());
 
 	/*
-	 * Launch monitor for torrents (display statistic and remove old torrents)
+	 * Display diagnostic and remove old files
 	 */
-	if ( (stats_tid = CreateThread(NULL, 0, tor_monitor, NULL, 0 , NULL)) == NULL )
-		return $LOG(STS$K_FATAL, "Starting torrents monitor failure : %d", GetLastError());
+	while ( !exit_flag )
+	{
+		/*
+		 * Using libtorrent sleep(msec) function
+		 */
+		sleep(3000);
+
+		tor_monitor();
+		purger();
+
+		/*
+		 * Display alerts ...
+		 */
+		s.pop_alerts(&alerts);
+
+		for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
+			switch( (*a)->type() )
+			{
+				case	717:
+				case	733:
+				case	1392:	//lsd_peer_alert: 1392
+					break;
+				default:
+					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+			}
+	}
 
 	/*
-	 * Create thread which will remove *.dat files
-	 */
-	if ( (purge_tid = CreateThread(NULL, 0, purger, NULL, 0 , NULL)) == NULL )
-		return $LOG(STS$K_FATAL, "Starting *.dat files purger failure : %d", GetLastError());
-
-	/*
-	 *  Wait threads...
+	 *  Wait Downloader thread
 	 */	
 	WaitForSingleObject(dwnldr_tid, INFINITE);
-	WaitForSingleObject(stats_tid, INFINITE);
-	WaitForSingleObject(purge_tid, INFINITE);
 	TerminateThread(pipe_tid, 0);
 
 	/*
@@ -662,7 +677,6 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	 */
 	s.abort();
 	CloseHandle(hPipe);
-	CloseHandle(hPipeEvent);
 	return STS$K_SUCCESS;
 }
 

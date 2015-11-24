@@ -648,7 +648,7 @@ std::deque<alert*> alerts;
 	settings.rate_limit_utp = false;
 
 	//settings.broadcast_lsd = true;
-	settings.user_agent = "StarLet TV Puller/X.01/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "Linux_client/built at " __DATE__ " " __TIME__ ;
 
 #if 1
 	settings.enable_outgoing_utp = false;
@@ -671,7 +671,7 @@ std::deque<alert*> alerts;
 		return $LOG(STS$K_FATAL, "Starting downloader failure : %s", strerror(errno));
 
 	/*
-	 * Eat, sleep, ...
+	 * Display diagnostic and remove old files
 	 */
 	while ( !exit_flag )
 	{

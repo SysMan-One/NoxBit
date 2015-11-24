@@ -265,17 +265,17 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Prepare command line arguments
 	 */
-	sprintf(args, "-host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
+	sprintf(args, "STM-Downloader.exe -host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
 			  $ASC(&runparams.host), $ASC(&runparams.dir), $ASC(&runparams.pipe_name), runparams.keep, 
 			  runparams.trace, runparams.port_min, runparams.port_max, runparams.time_update);
-	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);
+	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);	
 
 	/*
 	 * Start child process STM-Downloader
 	 */
-	if ( !CreateProcess(
+	if ( !CreateProcessA(
 		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
-		(LPTSTR)&args[0],		// command Line
+		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
 		FALSE,				// set handle inheritance to FALSE
@@ -410,7 +410,7 @@ DWORD dTimeout = 15000;
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent;
+PROC_INFO agent = {0};
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
 
@@ -427,13 +427,12 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Save content_id of Agent
 	 */
-	memset(&agent, 0, sizeof(PROC_INFO));
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
 	
 	/*
 	 * Prepare params for STM-Agent
 	 */
-	sprintf(args, "-chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runparams.cid), $ASC(&runparams.dir), runparams.trace);
+	sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runparams.cid), $ASC(&runparams.dir), runparams.trace);
 	$TRACE(__TFAC__ "Command Line for STM-Agent: %s", args);
 
 	/*
@@ -527,8 +526,8 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Start monitor of child processes
 	 */
-	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
-		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
+//	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
+//		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
 
 	/*
 	 * Main cycle of waiting incoming connection and send answer

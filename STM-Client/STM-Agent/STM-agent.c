@@ -144,9 +144,9 @@ int usage ()
  *
  *--
  */
-int read_stream4dat(FILE *file)
+int read_stream(FILE *file)
 {
-int	status, count;
+int	status = 0, count;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 struct _stm_buf	*sbuf;
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -243,7 +243,7 @@ void* scan_dir (void *arg)
 {
 DIR     *dir;
 struct  dirent *dent;
-char    *dirname = (char*)arg, fname[NAME_MAX], fspec2[NAME_MAX] = {0};
+char    *dirname = (char*)arg, fname[NAME_MAX], fname2[NAME_MAX] = {0};
 FILE    *file;
 struct stat	sb, __sb2 = {0};
 int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
@@ -303,7 +303,7 @@ unsigned fseq = 0, idleloops;
 		 * Store status block of the current file
 		 */
 		__sb2 = sb;
-		strcpy(fspec2, fname);
+		strcpy(fname2, fname);
 	}
 
 	closedir(dir);
@@ -311,28 +311,28 @@ unsigned fseq = 0, idleloops;
 	/*
 	 * Open next file in directory
 	 */
-	if ( fspec2[0] )
+	if ( fname2[0] )
 	{
 
-		if ( cp = strstr(fspec2, "---") )
+		if ( cp = strstr(fname2, "---") )
 		{
 			if ( sscanf(cp, "---%08[^\n.]", buf) )
 				fseq = atoi(buf);
 
-			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fspec2, fseq);
+			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fname2, fseq);
 		}
 
-		if ( !(file = fopen(fspec2, "rb"))  )
-			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runp.cid), fspec2, strerror(errno));
+		if ( !(file = fopen(fname2, "rb"))  )
+			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %s", pid, $ASCPTR(&runp.cid), fname2, strerror(errno));
 		else
 		{
-			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runp.cid),  fspec2);
+			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runp.cid),  fname2);
 
-			if ( read_stream4dat(file) == STS$K_ERROR )
-				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %s", pid, $ASCPTR(&runp.cid), fspec2, strerror(errno));
+			if ( read_stream(file) == STS$K_ERROR )
+				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %s", pid, $ASCPTR(&runp.cid), fname2, strerror(errno));
 
 			fclose(file);
-			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runp.cid), fspec2);
+			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runp.cid), fname2);
 		}
 	}
 
@@ -403,7 +403,7 @@ unsigned fseq = 0, idleloops;
 			 *  Reading file to stream buffer
 			 */
 			$TRACE(__TFAC__ "[%d/%s] : File '%s' is opened.", pid, $ASCPTR(&runp.cid), fname);
-			if ( read_stream4dat(file) == STS$K_ERROR )
+			if ( read_stream(file) == STS$K_ERROR )
 				$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %s", pid, $ASCPTR(&runp.cid), fname, strerror(errno));
 
 			fclose(file);
@@ -446,7 +446,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 pthread_mutex_t read_mutex = PTHREAD_MUTEX_INITIALIZER;
 struct _stm_buf	*sbuf;
 
-	$LOG(STS$K_SUCCESS, "[%d/%s] : Starting sending videodata to VT on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), runp.sd);
+	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending videodata on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), runp.sd);
 
 	/*
 	 * Set netwotk buffer size, keep-alive
@@ -495,7 +495,7 @@ struct _stm_buf	*sbuf;
 				break;
 			}
 			else if ( status != ETIMEDOUT )
-				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start sending' signal", pid, $ASCPTR(&runp.cid));
+				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start SENDing' signal", pid, $ASCPTR(&runp.cid));
 		}
 
 		/*
@@ -556,7 +556,7 @@ pthread_condattr_t condattr;
 	 */
 	__starlet$getparams(argc, argv, optstbl);
 
-	$LOG(STS$K_INFO, "Starting ..., pid = %d, ppid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, ppid, runp.sd,
+	$LOG(STS$K_INFO, "Starting agent, pid = %d, ppid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, ppid, runp.sd,
 		$ASCLEN(&runp.cid), $ASC(&runp.cid));
 
 	/*
