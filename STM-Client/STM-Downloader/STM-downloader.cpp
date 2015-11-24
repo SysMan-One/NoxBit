@@ -45,26 +45,29 @@
  *	23-NOV-2015	RRL	Fixed RPC related error handling in the downloader() has caused to :
  *				"%DWNLD-E:Get Torrent Info -> 3 : : RPC: Unable to send; errno = Bad file descriptor, retry 0/13 ..."
  *				some code cleanuping from unused stuff.
- *	24-NOV-2015	RRL	Disabled using RPC over UDP due NAT/Firewall problems.
+ *	24-NOV-2015	RRL	Disabled using RPC over UDP due NAT/Firewall problems;
+ *				added some more diagnostic, disabled temporarly sequantiel file download option.
  *
  *
  *
  *
  *--
  */
-#include <stdio.h>
-#include <stdlib.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <sys/stat.h>
-#include <sys/prctl.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <string.h>
-#include <poll.h>
-#include <pthread.h>
-#include <list>
+
+#include	<stdio.h>
+#include	<stdlib.h>
+#include	<errno.h>
+#include	<fcntl.h>
+#include	<sys/wait.h>
+#include	<sys/stat.h>
+#include	<sys/prctl.h>
+#include	<unistd.h>
+#include	<arpa/inet.h>
+#include	<string.h>
+#include	<poll.h>
+#include	<pthread.h>
+#include	<list>
+#include	<rpc/rpc.h>
 
 
 /*
@@ -489,8 +492,9 @@ int	netchan = RPC_ANYSOCK;
 			/* In case of RPC error - destroy current RPC session */
 			if ( status != RPC_SUCCESS )
 			{
-				$TRACE("Shutdown RPC context");
 				clnt_destroy(clnt);
+				$TRACE("Shutdown RPC context, errno = %d", errno);
+
 				clnt = NULL;
 				break;
 			}
@@ -502,7 +506,7 @@ int	netchan = RPC_ANYSOCK;
 
 			/* Construct torrent params and add it to session */
 			tp.save_path = $ASCPTR(&runp.dir);
-			tp.flags = add_torrent_params::flag_sequential_download;
+			//tp.flags = add_torrent_params::flag_sequential_download;
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
 			/* Trying to add new torrent to libTorrent session */
