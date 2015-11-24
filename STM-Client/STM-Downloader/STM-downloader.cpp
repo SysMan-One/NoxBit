@@ -192,6 +192,42 @@ void signal_handler(int sig, siginfo_t *siginfo, void *context)
 
 
 /*
+ * DEBUG function - save torrent file to disk
+ */
+int save_torrent(torrent_handle &th, ans_get_ti ans)
+{
+#if 0
+
+FILE *file;
+struct stat sb;
+char filename[NAME_MAX];
+int bytes;
+
+	sprintf(filename, "%s/%s.torrent", $ASCPTR(&runparams.dir), th.name().substr(0, th.name().length()-4).c_str());
+
+	if ( !stat(filename, &sb) )
+		return STS$K_SUCCESS;
+	else if ( errno != ENOENT )
+		return $LOG(STS$K_ERROR, "stat('%s') error : %s", filename, strerror(errno));
+
+	if ( (file = fopen(filename, "wb")) )
+	{
+		//$TRACE(__TFAC__ "Created '%s'", filename);
+		if ( bytes = fwrite(ans.ti.TI_val, 1, ans.ti.TI_len, file) )
+			$TRACE(__TFAC__ "Written [0:%d] to '%s'", bytes, filename);
+		else $TRACE(__TFAC__ "Writing to '%s' failure : %s", filename, strerror(errno));
+
+		fclose(file);
+		//$TRACE(__TFAC__ "Closed '%s'", filename);
+	}
+	else $TRACE(__TFAC__ "Creation '%s' failure : %s", filename, strerror(errno));
+
+#endif
+	return STS$K_SUCCESS;
+}
+
+
+/*
  *
  *  DESCRIPTION:
  *      Check if any new data available on named pipe and read it
@@ -249,7 +285,7 @@ int tmo = iotmo * 1000;
 /*
  *
  *  DESCRIPTION:
- *      Remove old *.dat files (Processed in separate thread)
+ *      Remove old *.dat/*.torrent files (Processed in separate thread)
  *
  *  INPUT:
  *	NONE
@@ -261,7 +297,7 @@ int tmo = iotmo * 1000;
  *	NONE
  *
  */
-int	purger (void)
+int purger ()
 {
 DIR	*dir;
 struct dirent *dent;
@@ -277,7 +313,7 @@ char	buf[NAME_MAX];
 
 	while ( (dent = readdir(dir)) && !exit_flag )
 	{
-		if ( !strstr(dent->d_name, ".dat") )
+		if ( !strstr(dent->d_name, ".dat") && !strstr(dent->d_name, ".torrent"))
 			continue;
 
 		/*
@@ -315,7 +351,7 @@ char	buf[NAME_MAX];
  *	NONE
  *
  */
-int	tor_monitor(void)
+int tor_monitor()
 {
 int	i = 0;
 std::vector<torrent_handle> ths = s.get_torrents();
@@ -335,7 +371,7 @@ error_code ec;
 		st = th->status();
 
 #ifdef	__TRACE__
-		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d octets  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)", i,
+		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d bytes  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)", i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
 		(*th).get_peer_info(peers);
@@ -405,16 +441,18 @@ int	netchan = RPC_ANYSOCK;
 		/* Is the RPC session need to be initialize/reinitialized */
 		if ( !clnt )
 		{
-//			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
+/*			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
 			{
-//				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
+				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
+*/
 				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
 				{
 					/* RPC stuff/session problem - set global exit_flag */
 					$LOG(STS$K_FATAL, "clnttcp_create() : %s", clnt_spcreateerror("TCP"));
 					continue;
 				}
-			}
+/*			}
+*/
 			$TRACE(__TFAC__ "RPC client context was reinitialized, clnt = %08x, %s", clnt, clnt_spcreateerror(""));
 		}
 
@@ -582,7 +620,7 @@ std::deque<alert*> alerts;
 		//| alert::dht_notification
 		//| alert::stats_notification
 		);
-	$TRACE(__TFAC__ "libTorrent session start listener on port range %d-%d", runp.port_min, runp.port_max);
+//	$TRACE(__TFAC__ "libTorrent session start listener on port range %d-%d", runp.port_min, runp.port_max);
 
 	//s.start_dht ();
 	s.stop_dht();
@@ -636,7 +674,7 @@ std::deque<alert*> alerts;
 	 * Eat, sleep, ...
 	 */
 	while ( !exit_flag )
-		{
+	{
 		for (status = 3; status = ::sleep (status); );
 
 		tor_monitor ();
@@ -649,15 +687,16 @@ std::deque<alert*> alerts;
 
 		for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
 			switch( (*a)->type() )
-				{
+			{
 				case	717:
 				case	733:
 				case	1392:	//lsd_peer_alert: 1392
 					break;
 				default:
 					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
-				}
-		}
+			}
+	}
+
 	/*
 	 *  Wait threads...
 	 */

@@ -45,7 +45,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <Windows.h>
 #include <list>
 
 /*
@@ -64,15 +63,10 @@
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #include	"STM-RPC/STM_Reqs.h"		/* ONC RPC						*/
 
-// only for DEBUGGING
-#define		__ENABLE_ALERTS			/* Additional enabling of all alerts of libtorrent	*/
-#define		__SAVE_TORRENTS			/* Allow to save torrent files to disk			*/
-#define		__SHOW_PEERS			/* Output peer list of every torrent			*/
-
 /*
  * Declarations for use command line arguments
  */
-struct	_runparams			/* Configuration vector */
+struct	_runp				/* Configuration vector */
 {
 	ASC		host,		/* A host address for RPC communication			*/
 			dir,		/* A directory root to keep accumulated files		*/
@@ -84,7 +78,7 @@ struct	_runparams			/* Configuration vector */
 			time_update;	/* Interval for update torrent files on RPC		*/
 }
 
-runparams =
+runp =
 {
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("T:\\TEMP\\torrent")},
@@ -98,14 +92,14 @@ runparams =
 
 OPTS optstbl [] =
 {
-		{$ASCINI("host"),	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
-		{$ASCINI("keep"),	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
-		{$ASCINI("port_max"),	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
-		{$ASCINI("time_update"),&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),	OPTS$K_STR},
+		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),	OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),OPTS$K_STR},
+		{$ASCINI("keep"),	&runp.keep,		sizeof(runp.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),	OPTS$K_OPT},
+		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),	OPTS$K_INT},
+		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),	OPTS$K_INT},
+		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
 
@@ -184,46 +178,16 @@ LONGLONG ll;
 
 
 /*
- * DEBUG function - output list of peers for every torrents
- */
-int show_peers(torrent_handle &th)
-{
-#ifdef __SHOW_PEERS
-
-std::vector<libtorrent::peer_info> peers;
-error_code ec;
-int i = 0;
-
-	th.get_peer_info(peers);
-	for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
-	{
-		if ( !i)
-			$TRACE("Begin dump of peer table -------------------------------------------------------------");
-
-		$TRACE("\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
-		i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
-	}
-		if ( i )
-			$TRACE("------------------------------------------- End of dump of peer table");
-
-#endif
-	return STS$K_SUCCESS;
-}
-
-
-/*
  * DEBUG function - save torrent file to disk
  */
 int save_torrent(torrent_handle &th, ans_get_ti ans)
 {
-#ifdef __SAVE_TORRENTS
-
 HANDLE hFile;
 char filename[MAX_PATH];
 DWORD bytes;
 int status = STS$K_SUCCESS;
 
-	sprintf(filename, "%s\\%s.torrent", $ASCPTR(&runparams.dir), th.name().substr(0, th.name().length()-4).c_str());
+	sprintf(filename, "%s\\%s.torrent", $ASCPTR(&runp.dir), th.name().substr(0, th.name().length()-4).c_str());
 
 	hFile = CreateFileA(filename, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
 
@@ -241,26 +205,7 @@ int status = STS$K_SUCCESS;
 	CloseHandle(hFile);
 	$TRACE(__TFAC__ "Closed '%s'", filename);
 
-#endif
 	return status;
-}
-
-
-/*
- * DEBUG function - output all alerts of libtorrent
- */
-int show_alerts()
-{
-#ifdef __ENABLE_ALERTS
-
-std::deque<alert*> alerts;
-
-	s.pop_alerts(&alerts);
-	for (std::deque<alert*>::iterator alrt = alerts.begin(); alrt != alerts.end(); ++alrt)
-		$TRACE(__TFAC__ "ALERT - %d-%s : %s", (*alrt)->type(), (*alrt)->what(), (*alrt)->message().c_str());
-
-#endif
-	return STS$K_SUCCESS;
 }
 
 
@@ -290,7 +235,7 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 		if ( status = ReadFile(hPipe, cid, STMS_K_MAXCIDLEN, &bytes, NULL) )
 		{
 			if ( bytes != STMS_K_MAXCIDLEN )			
-				$LOG(STS$K_ERROR, "ReadFile('%.*s') -> %d : %d", $ASC(&runparams.pipe_name), bytes, GetLastError());			
+				$LOG(STS$K_ERROR, "ReadFile('%.*s') -> %d : %d", $ASC(&runp.pipe_name), bytes, GetLastError());			
 			else 
 			{
 				EnterCriticalSection(&pipe_crsec);
@@ -326,7 +271,7 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 				LeaveCriticalSection(&pipe_crsec);		
 			}
 		}
-		else exit_flag = $LOG(STS$K_FATAL, "ReadFile('%.*s') -> %d : %d", $ASC(&runparams.pipe_name), bytes, GetLastError());
+		else exit_flag = $LOG(STS$K_FATAL, "ReadFile('%.*s') -> %d : %d", $ASC(&runp.pipe_name), bytes, GetLastError());
 	}
 
 	return 0;
@@ -336,7 +281,7 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 /*
  *
  *  DESCRIPTION:
- *      Remove old *.dat files (Processed in separate thread)
+ *      Remove old *.dat/*.torrent files
  *
  *  INPUT:
  *	NONE
@@ -348,10 +293,9 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
  *	NONE
  *
  */
-DWORD WINAPI purger (void *arg)
+int purger ()
 {
 char	buf[MAX_PATH], DirSpec[MAX_PATH];
-int	status;
 DWORD	dTimeout = iotmo * 1000;
 CRITICAL_SECTION sleep_crsec;
 WIN32_FIND_DATAA fspec;
@@ -359,58 +303,34 @@ HANDLE hFind;
 time_t now;
 FILETIME ft;
 
-	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was started", $ASC(&runparams.dir));
-
-	/*
-	 * Some initializations
-	 */
-	InitializeCriticalSection(&sleep_crsec);
-	memset(&DirSpec, 0 , sizeof(DirSpec));
-	sprintf((char*)DirSpec, "%s\\*", $ASCPTR(&runparams.dir));
-
-	while ( !exit_flag )
+	if ( (hFind = FindFirstFileA((LPCSTR)DirSpec, &fspec)) != INVALID_HANDLE_VALUE ) 
 	{
-		if ( (hFind = FindFirstFileA((LPCSTR)DirSpec, &fspec)) != INVALID_HANDLE_VALUE ) 
+		do
 		{
-			do
+			/*
+			 * Construct a full file specification
+			 */
+			sprintf((char*)buf, "%.*s" __PATH_SEPARATOR_S "%s", $ASC(&runp.dir), fspec.cFileName);
+			
+			if ( !strstr(fspec.cFileName, ".dat") && !strstr(fspec.cFileName, ".torrent") )
+				continue;
+
+			time(&now);				
+			UnixTimeToFileTime(now - runp.keep, &ft);
+
+			if ( CompareFileTime(&ft, &fspec.ftLastWriteTime) >= 0 )
 			{
-				/*
-				 * Construct a full file specification
-				 */
-				sprintf((char*)buf, "%.*s\\%s", $ASC(&runparams.dir), fspec.cFileName);
-
-				if ( !strstr(fspec.cFileName, ".dat") && !strstr(fspec.cFileName, ".torrent") )
-					continue;
-
-				time(&now);				
-				UnixTimeToFileTime(now - runparams.keep, &ft);
-
-				if ( CompareFileTime(&ft, &fspec.ftLastWriteTime) >= 0 )
-				{
-					if ( !DeleteFileA((LPCSTR)buf) )
-						$LOG (STS$K_ERROR, "DeleteFile('%s') : %d", buf, status = GetLastError());
-					else	$TRACE(__TFAC__ "Deleted '%s'", buf);
-				}
+				if ( !DeleteFileA((LPCSTR)buf) )
+					$LOG (STS$K_ERROR, "DeleteFile('%s') : %d", buf, GetLastError());
+				else	$TRACE(__TFAC__ "Deleted '%s'", buf);
 			}
-			while ( FindNextFileA(hFind, &fspec) && !exit_flag );
 		}
-		else if ( status != ERROR_FILE_NOT_FOUND) 
-			$LOG(STS$K_ERROR, "FindFirstFile('%s') failure : %d", $ASCPTR(&runparams.dir), status = GetLastError());
-
-		/*
-		 * Waiting timeout or signal for stopping
-		 */
-		dTimeout = iotmo * 1000;
-		EnterCriticalSection(&sleep_crsec);
-		status = SleepConditionVariableCS(&start_purge_sign, &sleep_crsec, dTimeout);
-		LeaveCriticalSection(&sleep_crsec);
-
-		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			$LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
+		while ( FindNextFileA(hFind, &fspec) && !exit_flag );
 	}
+	else if ( GetLastError() != ERROR_FILE_NOT_FOUND) 
+		return $LOG(STS$K_ERROR, "FindFirstFile('%s') failure : %d", $ASCPTR(&runp.dir), GetLastError());
 
-	$LOG(STS$K_SUCCESS, "Purger for '%.*s' was stopped, status = %d, exit_flag = %d", $ASC(&runparams.dir), status, exit_flag);
-	return	0;
+	return STS$K_SUCCESS;
 }
 
 
@@ -418,7 +338,6 @@ FILETIME ft;
  *
  *  DESCRIPTION:
  *      Output statistic of all active torrents
- *	(Processed in separate thread)
  *
  *  INPUT:
  *	NONE
@@ -430,11 +349,11 @@ FILETIME ft;
  *	NONE
  *
  */
-DWORD WINAPI tor_monitor(void *arg)
+int tor_monitor()
 {
-std::vector<torrent_handle> ths;
+std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
-int	status, tot;
+int	status, i = 0;
 time_t now;
 CRITICAL_SECTION sleep_crsec;
 struct tm *tor_add_ptr, *tor_compl_ptr;
@@ -448,66 +367,48 @@ DWORD dTimeout = iotmo * 1000;
 	/*
 	 * Check for expired torrents/.dat files
 	 */
-	for (ths = s.get_torrents(); !exit_flag; ths = s.get_torrents())
+	if ( ths.empty() )
+		return STS$K_SUCCESS;
+
+	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
+		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
+
+	for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
 	{
-		show_alerts();
+		st = it->status();
 
-		if ( ths.empty() )
-			continue;
-
-		$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
-			"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
-
-		tot = 0;
-		for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it, tot++)
+		tor_add_ptr = localtime((const time_t*)&st.added_time);
+		a_olen = sprintf(a_out, lfmt,
+				tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
+				tor_add_ptr->tm_hour, tor_add_ptr->tm_min, tor_add_ptr->tm_sec);
+		
+		if ( st.completed_time )
 		{
-			st = it->status();
-
-			tor_add_ptr = localtime((const time_t*)&st.added_time);
-			a_olen = sprintf(a_out, lfmt,
-					tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
-					tor_add_ptr->tm_hour, tor_add_ptr->tm_min, tor_add_ptr->tm_sec);
-
-			if ( st.completed_time )
-			{
-				tor_compl_ptr = localtime((const time_t*)&st.completed_time);
-				c_olen = sprintf(c_out, lfmt,
-						tor_compl_ptr->tm_mday, tor_compl_ptr->tm_mon + 1, 1900+tor_compl_ptr->tm_year,
-						tor_compl_ptr->tm_hour, tor_compl_ptr->tm_min, tor_compl_ptr->tm_sec);
-			}
-			else c_olen = sprintf(c_out, "not yet");
-
-			/*
-			 * Output statistic of torrent
-			 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
-			 */
-			printf("%d | %s | %I64d bytes | %.*s | %.*s | %s | %d byte/s | %I64d bytes | %d byte/s | %I64d bytes | %d | %d\n",
-					tot + 1, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-					st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
-
-			show_peers(*it);
-
-			/*
-			 * Remove old torrent
-			 */
-			time(&now);
-
-			if ( (now - runparams.keep) >= st.added_time ) // && st.is_finished && torrent does_not_seeding
-				s.remove_torrent(*it);
+			tor_compl_ptr = localtime((const time_t*)&st.completed_time);
+			c_olen = sprintf(c_out, lfmt,
+					tor_compl_ptr->tm_mday, tor_compl_ptr->tm_mon + 1, 1900+tor_compl_ptr->tm_year,
+					tor_compl_ptr->tm_hour, tor_compl_ptr->tm_min, tor_compl_ptr->tm_sec);
 		}
+		else c_olen = sprintf(c_out, "not yet");
 
 		/*
-		 * Waiting timeout or signal for stopping
+		 * Output statistic of torrent
+		 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
 		 */
-		dTimeout = iotmo * 1000;
-		EnterCriticalSection(&sleep_crsec);
-		status = SleepConditionVariableCS(&start_purge_sign, &sleep_crsec, dTimeout);
-		LeaveCriticalSection(&sleep_crsec);
+		printf("%d | %s | %I64d bytes | %.*s | %.*s | %s | %d byte/s | %I64d bytes | %d byte/s | %I64d bytes | %d | %d\n",
+				i++, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
+				st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 
-		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			$LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
+		/*
+		 * Remove old torrent
+		 */
+		time(&now);
+			
+		if ( (now - runp.keep) >= st.added_time ) // && st.is_finished && torrent does_not_seeding
+			s.remove_torrent(*it);
 	}
 
+		
 	$LOG(STS$K_SUCCESS,  "Stop torrents statistic monitor.");
 	return 0;
 }
@@ -547,7 +448,7 @@ int	netchan = RPC_ANYSOCK;
 
 	$LOG(STS$K_SUCCESS, "Downloader was started");
 
-	unsigned long addr = inet_addr($ASCPTR(&runparams.host));
+	unsigned long addr = inet_addr($ASCPTR(&runp.host));
 	remhost.sin_addr.s_addr = addr;
 	remhost.sin_family = AF_INET;
 	remhost.sin_port = 0;	
@@ -560,16 +461,18 @@ int	netchan = RPC_ANYSOCK;
 		/* Is the RPC session need to be initialize/reinitialized */
 		if ( !clnt )
 		{
-			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
+/*			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
 			{
 				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
+*/
 				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
 				{
 					/* RPC stuff/session problem - set global exit_flag */
 					exit_flag = $LOG(STS$K_FATAL, "clnttcp_create() : %s", clnt_spcreateerror("TCP"));
 					continue;
 				}
-			}
+/*			}
+*/
 			$TRACE(__TFAC__ "RPC client context was reinitialized, clnt = %08x, %s", clnt, clnt_spcreateerror(""));
 		}
 	
@@ -620,7 +523,7 @@ int	netchan = RPC_ANYSOCK;
 			/* 
 			 * Construct torrent params and add it to session 
 			 */
-			tp.save_path = $ASCPTR(&runparams.dir);
+			tp.save_path = $ASCPTR(&runp.dir);
 			tp.flags = add_torrent_params::flag_sequential_download;
 			tp.flags |= add_torrent_params::flag_duplicate_is_error;
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
@@ -634,7 +537,7 @@ int	netchan = RPC_ANYSOCK;
 		LeaveCriticalSection(&pipe_crsec);
 
 		/* Nothing to do - sleep...  - using libtorrent::sleep(msec) */
-		sleep(runparams.time_update * 1000);
+		sleep(runp.time_update * 1000);
 	}
 
 	clnt_destroy(clnt);
@@ -660,17 +563,20 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	 * Process command line arguments
 	 */
 	memset(optstbl, 0, sizeof(optstbl));
-	$TRACE(__TFAC__ "argc = %d", argc);
 	__starlet$getparams(argc, argv, optstbl);	
 	
 	/*
 	 * Open named pipe for get new content_ids
 	 */
-	if ( (hPipe = CreateFileA($ASCPTR(&runparams.pipe_name), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
+	if ( (hPipe = CreateFileA($ASCPTR(&runp.pipe_name), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
+
+
+//	cids.push_back(argv[1]);
+
 
 	InitializeCriticalSection(&pipe_crsec);
-	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runparams.pipe_name));
+	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));
 
 	/*
 	 * Set alerts mask
@@ -682,7 +588,7 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Create libTorent session and start listen
 	 */
-	//s.listen_on(std::make_pair(runparams.port_min, runparams.port_max), ec);
+	//s.listen_on(std::make_pair(runp.port_min, runp.port_max), ec);
 	s.listen_on(std::make_pair(0,0), ec);
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
