@@ -47,6 +47,7 @@
  *				some code cleanuping from unused stuff.
  *	24-NOV-2015	RRL	Disabled using RPC over UDP due NAT/Firewall problems;
  *				added some more diagnostic, disabled temporarly sequantiel file download option.
+ *	25-NOV-2015	RRL	Added -log=<logfile> option.
  *
  *
  *
@@ -81,19 +82,20 @@
 /*
  * Defines and icnludes for enable extend trace and logging
  */
-#define		__TRACE__	1		/* Enable $TRACE facility macro				*/
-#define		_DEBUG				/* Turn ON additional debuging output of the $LOG	*/
-#define		__FAC__	"DWNLD"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "DWNLD: "		/* Special prefix for $TRACE				*/
-#include	"StarLet.h"			/* Trace and logging utils				*/
-#include	"STM-RPC/STM_Reqs.h"		/* For using RPC					*/
+#define		__TRACE__	1	/* Enable $TRACE facility macro				*/
+#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
+#define		__FAC__	"DWNLD"		/* Enable empty FAC prefix				*/
+#define		__TFAC__ "DWNLD: "	/* Special prefix for $TRACE				*/
+#include	"StarLet.h"		/* Trace and logging utils				*/
+#include	"STM-RPC/STM_Reqs.h"	/* For using RPC					*/
 
 /*
  * Declarations for use command line arguments
  */
 struct	_runp			/* Configuration vector */
 {
-	ASC		host,		/* A host address for RPC communication			*/
+	ASC		log,		/* Log file name					*/
+			host,		/* A host address for RPC communication			*/
 			dir,		/* A directory root to keep accumulated files		*/
 			pipe_name;	/* Name of Named Pipe					*/
 	time_t		keep;		/* A time to keep torrent and *.dat files in seconds	*/
@@ -104,7 +106,7 @@ struct	_runp			/* Configuration vector */
 }
 
 runp =
-{
+{		{0},			/* STDOUT is default output device			*/
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
@@ -117,14 +119,16 @@ runp =
 
 OPTS optstbl [] =
 {
+		{$ASCINI("log"),	&runp.log,	sizeof(runp.log.sts),	OPTS$K_STR},
 		{$ASCINI("host"),	&runp.host,	sizeof(runp.host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),OPTS$K_STR},
-		{$ASCINI("keep"),	&runp.keep,	sizeof(runp.keep),		OPTS$K_INT},
+		{$ASCINI("dir"),	&runp.dir,	sizeof(runp.dir.sts),	OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name,sizeof(runp.pipe_name.sts),OPTS$K_STR},
+		{$ASCINI("keep"),	&runp.keep,	sizeof(runp.keep),	OPTS$K_INT},
 		{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),	OPTS$K_OPT},
 		{$ASCINI("port_min"),	&runp.port_min,	sizeof(runp.port_min),	OPTS$K_INT},
 		{$ASCINI("port_max"),	&runp.port_max,	sizeof(runp.port_max),	OPTS$K_INT},
-		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
+		{$ASCINI("time_update"),&runp.time_update, sizeof(runp.time_update), OPTS$K_INT},
+
 		OPTS_NULL
 };
 
@@ -451,7 +455,7 @@ int	netchan = RPC_ANYSOCK;
 				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
 				{
 					/* RPC stuff/session problem - set global exit_flag */
-					$LOG(STS$K_FATAL, "clnttcp_create() : %s", clnt_spcreateerror("TCP"));
+					$LOG(STS$K_FATAL, "clnttcp_create() : %s, errno = %d", clnt_spcreateerror("TCP"), errno);
 					continue;
 				}
 /*			}
@@ -577,6 +581,9 @@ std::deque<alert*> alerts;
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	if ( $ASCLEN(&runp.log) )
+		__starlet$setlogfile($ASCPTR(&runp.log));
 
 	/*
 	 * Register own signal handler for recieving SIGUSR1 signal form STM-Hypervisor

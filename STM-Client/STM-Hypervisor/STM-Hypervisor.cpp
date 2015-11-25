@@ -18,6 +18,7 @@
  *	18-NOV-2015	ARL	Added closing client socket after receiving signal form STM-agent
  *	 9-NOV-2015	RRL	Removed unused checking of number of input arguments.
  *	17-NOV-2015	RRL	Added closing socket descriptor of the STM-Agent in the signal handler.
+ *	25-NOV-2015	RRL	Added -log=<logfile> option.
  *
  * --
  */
@@ -44,7 +45,7 @@
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="		/* Name of param that contains address of rpc host	*/
-#define RSTCOUNT	13		/* Count of trying of restarting Downloader		*/
+#define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -53,11 +54,12 @@
 struct	_runp			/* Configuration vector */
 {
 	int		port;		/* Port for accept local connections			*/
-	ASC		host,		/* A host address for RPC communication			*/
+	ASC		log,		/* Log file name					*/
+			host,		/* A host address for RPC communication			*/
 			dir,		/* A directory root to keep accumulated files		*/
 			cid,		/* A channel id string, used internaly			*/
 			pipe_name;	/* Name of the Named pipe				*/
-	time_t		keep;		/* A time to keep torrent/*.dat files in seconds	*/
+	time_t		keep;		/* A time to keep torrent\*.dat files in seconds	*/
 	unsigned int	trace,		/* Produce extensible diagnostic output			*/
 			port_min,	/* Bottom border of rang listen ports for libTorrent	*/
 			port_max,	/* Top border of rang listen ports for libTorrent	*/
@@ -66,6 +68,7 @@ struct	_runp			/* Configuration vector */
 runp =
 {
 		6689,
+		{0},			/* STDOUT is default output defice			*/
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("/tmp/torrent")},
 		{$ASCINI("StarLet")},
@@ -79,23 +82,25 @@ runp =
 
 OPTS optstbl [] =
 {
-		{$ASCINI("port"),	&runp.port,		sizeof(runp.port),		OPTS$K_INT},
-		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),		OPTS$K_STR},
-		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),		OPTS$K_STR},
-		{$ASCINI("cid"),	&runp.cid,		sizeof(runp.cid.sts),		OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),	OPTS$K_STR},
-		{$ASCINI("keep"),	&runp.keep,		sizeof(runp.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),		OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),		OPTS$K_INT},
-		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),		OPTS$K_INT},
-		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
+		{$ASCINI("port"),	&runp.port,	sizeof(runp.port),		OPTS$K_INT},
+		{$ASCINI("log"),	&runp.log,	sizeof(runp.log.sts),		OPTS$K_STR},
+		{$ASCINI("host"),	&runp.host,	sizeof(runp.host.sts),		OPTS$K_STR},
+		{$ASCINI("dir"),	&runp.dir,	sizeof(runp.dir.sts),		OPTS$K_STR},
+		{$ASCINI("cid"),	&runp.cid,	sizeof(runp.cid.sts),		OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name, sizeof(runp.pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("keep"),	&runp.keep,	sizeof(runp.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),		OPTS$K_OPT},
+		{$ASCINI("port_min"),	&runp.port_min,	sizeof(runp.port_min),		OPTS$K_INT},
+		{$ASCINI("port_max"),	&runp.port_max,	sizeof(runp.port_max),		OPTS$K_INT},
+		{$ASCINI("time_update"),&runp.time_update, sizeof(runp.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
 
 const char _usage [] =
 {
-	"STM-Hypervisro	<options list>\n"
+	"STM-Hypervisor	<options list>\n"
 	"  options:	-port		- local port for accept connections\n"
+	"		-log		- lof file name, default is 'stdout'"
 	"		-host		- address of host for update torrents\n"
 	"		-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
@@ -219,12 +224,12 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				{
 					close(downloader.fd);
 					remove($ASCPTR(&runp.pipe_name));
-					$LOG(STS$K_ERROR, "Writing %u(%d) bytes to Named pipe  '%.*s' : %s",
+					$LOG(STS$K_ERROR, "Writing %u(%d) octets to Named pipe  '%.*s' : %s",
 								STMS_K_MAXCIDLEN, status, $ASC(&runp.pipe_name), strerror(errno));
 					break;
 				}
 
-				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named Pipe '%.*s'", status, status,
+				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over shit pipe '%.*s'", status, status,
 				       it->content_id, $ASC(&runp.pipe_name));
 
 				break;
@@ -356,9 +361,7 @@ int status;
 			return $LOG(STS$K_FATAL, "Forking Downloader failure : %s", strerror(errno));
 
 		/* Child process branch (entry point) */
-		case 0:
-		{
-			// ../build-STM-Downloader-Desktop-Debug
+		case 0:	{
 			char args[13][255], prog [] = "./STM-Downloader";
 
 			/*  Change current name of process gottent from parrent */
@@ -373,10 +376,11 @@ int status;
 			sprintf(args[5], "-port_min=%d", runp.port_min);
 			sprintf(args[6], "-port_max=%d", runp.port_max);
 			sprintf(args[7], "-time_update=%d", runp.time_update);
+			sprintf(args[8], "/log=%.*s", $ASC(&runp.log));
 
-			if ( execl(prog, prog, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], NULL) == -1 )
+			if ( execl(prog, prog, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting %s failure : %d, %s", prog, errno, strerror(errno));
-		}
+			}
 		/* Parent (continue after switch) branch */
 		default:
 			/*
@@ -515,7 +519,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {15, 0};
  */
 int start_streamer_process(char* content_id, int client_sock)
 {
-PROC_INFO agent = {0};
+PROC_INFO agent;
 
 	/*
 	 *  Is downloader started successfully?
@@ -526,6 +530,7 @@ PROC_INFO agent = {0};
 	/*
 	 * Save content_id of Agent
 	 */
+	memset(&agent, 0, sizeof(PROC_INFO));
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
 	agent.fd = client_sock;
 
@@ -539,9 +544,7 @@ PROC_INFO agent = {0};
 			return $LOG(STS$K_FATAL, "Forking Agent failure : %s", strerror(errno));
 
 		/* STM-agent branch (entry point) */
-		case 0:
-		{
-			//../build-STM-Agent-Desktop-Debug
+		case 0:	{
 			char args[7][255], prog [] = "./STM-Agent";
 
 			prctl(PR_SET_NAME, "STM-Agent");
@@ -553,16 +556,17 @@ PROC_INFO agent = {0};
 			sprintf(args[1], "-dir=%.*s", $ASC(&runp.dir));
 			sprintf(args[2], "-trace=%d", runp.trace);
 			sprintf(args[3], "-chan=%d", client_sock);
+			sprintf(args[4], "/log=%.*s", $ASC(&runp.log));
 
-			if ( execl(prog, prog , args[0], args[1], args[2], args[3], NULL) == -1 )
+			if ( execl(prog, prog , args[0], args[1], args[2], args[3], args[4], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "exec(%s, %s, %s, %s, %s) : %s",
-					prog, args[0], args[1], args[2], args[3], strerror(errno));
-		}
+					prog, args[0], args[1], args[2], args[3], args[4], strerror(errno));
+			}
 			/* Main branch */
 		default:
 			$LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d, sd = %d", agent.pid, agent.fd);
 			agents.push_back(agent);
-	}
+		}
 
 	return STS$K_SUCCESS;
 }
@@ -598,6 +602,10 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	if ( $ASCLEN(&runp.log) )
+		__starlet$setlogfile($ASCPTR(&runp.log));
+
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents

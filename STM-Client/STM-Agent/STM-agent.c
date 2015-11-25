@@ -1,5 +1,5 @@
 /*
- * ++
+ *++
  *
  *  ENVIRONMENT: Linux
  *
@@ -15,9 +15,11 @@
  *	19-NOV-2015	RRL	Socket decsriptor now is -chan=<socket descriptor>;
  *				some code cleanuping and reorganizing.
  *	21-NOV-2015	RRL	Stop process execution in case of 13 idle loops.
+ *	25-NOV-2015	RRL	Corrected buffers counter computation in the "ready buffers count" trace messages;
+ *				added -log=<logfile> option.
  *
  *
- * --
+ *--
  */
 #include	<sys/socket.h>
 #include	<sys/inotify.h>
@@ -48,13 +50,15 @@
  */
 struct	_runp				/* Configuration vector */
 {
-	ASC		cid,		/* A channel id string, used internaly			*/
+	ASC		log,		/* Log file name					*/
+			cid,		/* A channel id string, used internaly			*/
 			dir;		/* A directory root to keep accumulated files		*/
 	unsigned int	trace;		/* Produce extensible diagnostic output			*/
 	int		sd;		/* Socket descriptor					*/
 }
 runp =
 {
+		{0},			/* STDOUT is default output device			*/
 		{$ASCINI("StarLet")},
 		{$ASCINI("/tmp/torrent")},
 		0,
@@ -63,6 +67,7 @@ runp =
 
 OPTS optstbl [] =
 {
+	{$ASCINI("log"),	&runp.log,	sizeof(runp.log.sts),	OPTS$K_STR},
 	{$ASCINI("cid"),	&runp.cid,	sizeof(runp.cid.sts),	OPTS$K_STR},
 	{$ASCINI("dir"),	&runp.dir,	sizeof(runp.dir.sts),	OPTS$K_STR},
 	{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),	OPTS$K_OPT},
@@ -357,7 +362,7 @@ unsigned fseq = 0, idleloops;
 		/*
 		 * Read data from buffer, reset idle loops counter
 		 */
-		length = read(fd, &n_buf[0], sizeof(n_buf));		
+		length = read(fd, &n_buf[0], sizeof(n_buf));
 
 		/*
 		 * If cought few notifies
@@ -527,8 +532,7 @@ struct _stm_buf	*sbuf;
 				status = $LOG(STS$K_ERROR, "[%d/%s] : pthread_cond_signal() error : %d", pid, $ASCPTR(&runp.cid), status);
 				break;
 			}
-			else $TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d.",
-						pid, $ASCPTR(&runp.cid), count);
+			else $TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d.", pid, $ASCPTR(&runp.cid), IOBUFCNT - count);
 		}
 	}
 
@@ -555,6 +559,9 @@ pthread_condattr_t condattr;
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	if ( $ASCLEN(&runp.log) )
+		__starlet$setlogfile($ASCPTR(&runp.log));
 
 	$LOG(STS$K_INFO, "Starting agent, pid = %d, ppid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, ppid, runp.sd,
 		$ASCLEN(&runp.cid), $ASC(&runp.cid));
