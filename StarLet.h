@@ -34,6 +34,8 @@
 **	10-NOV-2015	RRL	Added defs of the OPTS$K_PORT and OPTS$K_IP4.
 **	20-NOV-2015	RRL	Fixed bug in the __starlet$lockspin() under Win32
 **	24-NOV-2015	RRL	Fixed '\' and "\" -> '\\' and "\\"
+**	25-NOV-2015	RRL	Added __starlet$setlogfile () routine to set default file is supposed to be used for
+**				output in the $TRACE/$LOG/$DUMPHEX routines.
 **
 **
 */
@@ -821,6 +823,7 @@ typedef struct _opts	{
 #define	OPTS_NULL { {0, 0}, NULL, 0, 0}
 
 int	__starlet$getparams	(int, char *[], OPTS *);
+int	__starlet$setlogfile	(const char *);
 
 
 #ifndef	WIN32

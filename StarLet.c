@@ -19,6 +19,9 @@
 **	 3-NOV-2015	RRL	Changes to reduce warnings under M$ VC.
 **	12-NOV-2015	RRL	Added processingf of OPTS$K_PORT, OPTS$K_IP4 in the __starlet$getparams().
 **	20-NOV-2015	RRL	Using inet_addr () instead of inet_aton() in the __starlet$getparams().
+**	25-NOV-2015	RRL	Added __starlet$setlogfile () routine to set default file is supposed to be used for
+**				output in the $TRACE/$LOG/$DUMPHEX routines;
+**				changed $TRACE/$LOG/$DUMPHEX routines to use 'logoutput' global file handler.
 **
 **
 */
@@ -39,6 +42,8 @@
 #include	<ctype.h>
 #include	<string.h>
 #include	<stdlib.h>
+#include	<errno.h>
+
 
 #ifndef	WIN32
 #include	<arpa/inet.h>
@@ -49,12 +54,14 @@
 #include	"StarLet.h"
 
 
-
 #ifndef	WIN32
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored  "-Wparentheses"
 #endif
 
+
+
+FILE	*logoutput = NULL;	/* Default descriptor for default output device		*/
 
 
 /*
@@ -243,7 +250,9 @@ struct timespec now;
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		__fi, __li);
 
-	puts(out);
+	/* Add <LF> at end of record*/
+	out[olen++] = '\n';
+	fwrite (out, sizeof(out) , 1, logoutput ? logoutput : stdout);
 
 	memset(out, ' ', sizeof(out));
 
@@ -266,8 +275,11 @@ struct timespec now;
 			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
 			}
 
-		out[sizeof(out) - 1] = '\0';
-		puts (out);
+		/* Add <LF> at end of record*/
+		out[sizeof(out) - 1] = '\n';
+
+		/* Write to file and flush buffer depending on severity level */
+		fwrite (out, sizeof(out) , 1, logoutput ? logoutput : stdout);
 		}
 
 	if ( srclen % 16 )
@@ -286,8 +298,11 @@ struct timespec now;
 			out[olen + 16*3 + 2 + j] = isprint(*srcp) ? *srcp : '.';
 			}
 
-		out[sizeof(out) - 1] = '\0';
-		puts (out);
+		/* Add <LF> at end of record*/
+		out[sizeof(out) - 1] = '\n';
+
+		/* Write to file and flush buffer depending on severity level */
+		fwrite (out, sizeof(out) , 1, logoutput ? logoutput : stdout);
 		}
 }
 
@@ -341,7 +356,12 @@ struct timespec now;
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
 	va_end (arglist);
 
-	puts (out);
+	/* Add <LF> at end of record*/
+	out[olen++] = '\n';
+
+	/* Write to file and flush buffer */
+	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
+	fflush (logoutput);
 }
 
 /*
@@ -385,7 +405,14 @@ struct timespec now;
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
 	va_end (arglist);
 
-	puts(out);
+	/* Add <LF> at end of record*/
+	out[olen++] = '\n';
+
+	/* Write to file and flush buffer depending on severity level */
+	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
+
+	if ( _sev != STS$K_SUCCESS )
+		fflush (logoutput);
 
 	return	_sev;
 }
@@ -429,11 +456,45 @@ struct timespec now;
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
 	va_end (arglist);
 
+	/* Add <LF> at end of record*/
+	out[olen++] = '\n';
 
-	puts(out);
+	/* Write to file and flush buffer depending on severity level */
+	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
 
+	if ( _sev != STS$K_SUCCESS )
+		fflush (logoutput);
 	return	_sev;
 }
+
+/*
+ * Description: Open a file to be used as default output file for $TRACE/$LOG/$DUMPHEX routines.
+ *		File will be opene in shared for read and append mode!
+ *
+ *  Input:
+ *	logfile:	a log file name string, ASCIZ
+ *
+ *  Implicit output:	global logoutput variable
+ *
+ *  Return:
+ *	condition status, see STS$ constants
+ */
+int	__starlet$setlogfile	(
+		const char *	logfile
+				)
+{
+	if ( !logfile )
+		return	STS$K_SUCCESS;
+
+	if ( !*logfile)
+		return	STS$K_SUCCESS;
+
+	if ( logoutput = fopen(logfile, "a") )
+		return $LOG(STS$K_SUCCESS, "Log file '%s' has been opened.", logfile);
+
+	return	$LOG(STS$K_ERROR, "Error opening log file '%s', errno = %d.", logfile, errno);
+}
+
 
 
 
@@ -489,10 +550,11 @@ struct _stm_buf	* sbuf;
 int main (int argc, char *argv[])
 {
 int count, i;
-HANDLE scan_tid, strm_tid;
+HANDLE scan_tid;
 
 
 	__starlet$getparams(argc, argv, opts);
+	__starlet$setlogfile("logfile2.log");
 
 
 	//InitializeSRWLock(&free_bufs.lock);
