@@ -5,7 +5,15 @@ CONFIG -= qt
 
 CONFIG(release, debug|release)	{
 		LIBS	+= -static -static-libgcc
+		DEFINES	+=
 }
+
+
+CONFIG(debug, debug|release)	{
+		DEFINES	+=_DEBUG=1 __TRACE__=1
+}
+
+
 
 
 INCLUDEPATH	+= ../

@@ -48,8 +48,11 @@
 #include	<arpa/inet.h>
 
 
-#define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
-#define		__TRACE__	/* Enable $TRACE facility macro				*/
+#if 0	// Moved to .PRO file
+	#define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
+	#define		__TRACE__	/* Enable $TRACE facility macro				*/
+#endif
+
 #define		__FAC__	"STMREG"
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 
