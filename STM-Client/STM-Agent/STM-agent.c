@@ -15,6 +15,8 @@
  *	19-NOV-2015	RRL	Socket decsriptor now is -chan=<socket descriptor>;
  *				some code cleanuping and reorganizing.
  *	21-NOV-2015	RRL	Stop process execution in case of 13 idle loops.
+ *	24-NOV-2015	ARL	scan_dir() -> idleloops = 0 move inside notifies processing loop,
+ *				because we catch all notifies and some of them could be unwanted
  *	25-NOV-2015	RRL	Corrected buffers counter computation in the "ready buffers count" trace messages;
  *				added -log=<logfile> option.
  *

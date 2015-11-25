@@ -363,9 +363,8 @@ int tor_monitor()
 int	i = 0;
 std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
-time_t	now, past;
+time_t	now;
 std::vector<libtorrent::peer_info> peers;
-error_code ec;
 
 	if ( ths.empty() )
 		return	STS$K_SUCCESS;
@@ -381,7 +380,7 @@ error_code ec;
 		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d bytes  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)", i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
-		(*th).get_peer_info(peers);
+		th->get_peer_info(peers);
 
 		for (std::vector<peer_info>::const_iterator pi = peers.begin(); pi != peers.end(); pi++)
 			$TRACE(__TFAC__ "%15s:%-5u, fl:%08.8x, s:%08.8x, Dn:%9d octets, Up:%9d octets, UA:'%s'",
@@ -392,9 +391,8 @@ error_code ec;
 		 * Remove old torrent
 		 */
 		time(&now);
-		past = now - runp.keep;
 
-		if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
+		if ( (now - runp.keep) > st.added_time ) // && st.is_finished && torrent does_not_seeding
 			s.remove_torrent(*th);
 	}
 
