@@ -14,7 +14,7 @@
  *
  * MODIFICATION HISTORY:
  *
- *	NONE
+ *	25-NOV-2015	ARL	Fully realized child process monitor
  *
  * --
  */
@@ -36,11 +36,12 @@
 #define RPC_HOST	"r_h="			/* Name of param that contains address of RPC host	*/
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
+#define CHLD_COUNT	256
 
 /*
  * Declarations for use command line arguments
  */
-struct	_runparams			/* Configuration vector */
+struct	_runp			/* Configuration vector */
 {
 	int		port;		/* Port for accept local connections			*/
 	ASC		host,		/* A host address for RPC communication			*/
@@ -53,11 +54,11 @@ struct	_runparams			/* Configuration vector */
 			port_max,	/* Top border of rang listen ports for libTorrent	*/
 			time_update;	/* Interval for update torrent files on RPC		*/
 }
-runparams =
+runp =
 {
 		6689,
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("T:\\Temp\\torrent")},
+		{$ASCINI("%TEMP%\\torrent")},
 		{$ASCINI("ch33")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		120,
@@ -69,16 +70,16 @@ runparams =
 
 OPTS optstbl [] =
 {
-		{$ASCINI("port"),	&runparams.port,	sizeof(runparams.port),		OPTS$K_INT},
-		{$ASCINI("host"),	&runparams.host,	sizeof(runparams.host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&runparams.dir,		sizeof(runparams.dir.sts),	OPTS$K_STR},
-		{$ASCINI("cid"),	&runparams.cid,		sizeof(runparams.cid.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runparams.pipe_name,	sizeof(runparams.pipe_name.sts),OPTS$K_STR},
-		{$ASCINI("keep"),	&runparams.keep,	sizeof(runparams.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runparams.trace,	sizeof(runparams.trace),	OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runparams.port_min,	sizeof(runparams.port_min),	OPTS$K_INT},
-		{$ASCINI("port_max"),	&runparams.port_max,	sizeof(runparams.port_max),	OPTS$K_INT},
-		{$ASCINI("time_update"),&runparams.time_update,	sizeof(runparams.time_update),	OPTS$K_INT},
+		{$ASCINI("port"),	&runp.port,		sizeof(runp.port),		OPTS$K_INT},
+		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),		OPTS$K_STR},
+		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),		OPTS$K_STR},
+		{$ASCINI("cid"),	&runp.cid,		sizeof(runp.cid.sts),		OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("keep"),	&runp.keep,		sizeof(runp.keep),		OPTS$K_INT},
+		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),		OPTS$K_OPT},
+		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),		OPTS$K_INT},
+		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),		OPTS$K_INT},
+		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
 		OPTS_NULL
 };
 
@@ -113,14 +114,23 @@ const char _usage [] =
 typedef struct proc_info
 {
     DWORD	pid;						/* pid of process						*/
-    HANDLE	hPipe;						/* store descriptor of named pipe for Downloader/Agents		*/
+    HANDLE	hProc;						/* Handle of process						*/
+
+    union							/* store descriptor of named pipe for Downloader or
+								network I/O channel for STM-Agent				*/
+    {
+	    int chan;
+	    HANDLE hPipe;
+    };
+
     char	content_id[STMS_K_MAXCIDLEN+1];			/* content_id							*/
 } PROC_INFO;
 
 PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
 CONDITION_VARIABLE	restart_dloader_sign;			/* For sent signal to restart Downloader			*/
 CRITICAL_SECTION	dloader_start;				/* Synchronize monitor and main thread				*/
-HANDLE			hPipeEvent;				/* For Non-block Read operation from Named Pipe in Downloader	*/
+HANDLE			hchld_proc[CHLD_COUNT];			/* Array for save handles of all child processes		*/
+DWORD			hchl_count = 1;
 
 int exit_flag = 0;						/* Global working flag						*/
 
@@ -247,7 +257,7 @@ PROCESS_INFORMATION pi;
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */		
 	if ( (downloader.hPipe = CreateNamedPipeA(
-		(LPCSTR)&runparams.pipe_name.sts[0], 	// pipe name 
+		(LPCSTR)&runp.pipe_name.sts[0], 	// pipe name 
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
 		PIPE_READMODE_MESSAGE |			// message-read mode 
@@ -258,16 +268,16 @@ PROCESS_INFORMATION pi;
 		10000,					// client time-out 
 		NULL))					// default security attribute 
 		== INVALID_HANDLE_VALUE )
-		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&runparams.pipe_name), GetLastError());
+		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&runp.pipe_name), GetLastError());
 
-	$TRACE(__TFAC__ "Named pipe '%.*s' is created", $ASC(&runparams.pipe_name));
+	$TRACE(__TFAC__ "Named pipe '%.*s' is created", $ASC(&runp.pipe_name));
 
 	/*
 	 * Prepare command line arguments
 	 */
 	sprintf(args, "STM-Downloader.exe -host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
-			  $ASC(&runparams.host), $ASC(&runparams.dir), $ASC(&runparams.pipe_name), runparams.keep, 
-			  runparams.trace, runparams.port_min, runparams.port_max, runparams.time_update);
+			  $ASC(&runp.host), $ASC(&runp.dir), $ASC(&runp.pipe_name), runp.keep, 
+			  runp.trace, runp.port_min, runp.port_max, runp.time_update);
 	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);	
 
 	/*
@@ -275,6 +285,7 @@ PROCESS_INFORMATION pi;
 	 */
 	if ( !CreateProcessA(
 		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
+		//(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -290,6 +301,8 @@ PROCESS_INFORMATION pi;
 	}
 
 	downloader.pid = pi.dwProcessId;
+	downloader.hProc = pi.hProcess;
+	hchld_proc[0] = pi.hProcess;
 
 	$LOG(STS$K_SUCCESS, "Downloader was started with pid=%d", downloader.pid);
 			
@@ -299,10 +312,10 @@ PROCESS_INFORMATION pi;
 	if ( !ConnectNamedPipe(downloader.hPipe, NULL) && ( (status = GetLastError()) != ERROR_PIPE_CONNECTED ) && (status != ERROR_PIPE_LISTENING) )
 	{
 		CloseHandle(downloader.hPipe);
-		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&runparams.pipe_name), GetLastError());
+		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&runp.pipe_name), GetLastError());
 	}
 
-	return $LOG(STS$K_SUCCESS, "Downloader connected via Named Pipe '%.*s'", $ASC(&runparams.pipe_name));
+	return $LOG(STS$K_SUCCESS, "Downloader connected via Named Pipe '%.*s'", $ASC(&runp.pipe_name));
 }
 
 
@@ -326,65 +339,130 @@ PROCESS_INFORMATION pi;
  */
 DWORD WINAPI child_monitor (void *arg)
 {
-int status = STS$K_SUCCESS, i = 0;
-DWORD dTimeout = 15000;
+DWORD dTimeout = 15000, status = 0;
+int i;
+char cid[STMS_K_MAXCIDLEN + 1];
 
-	$LOG(STS$K_SUCCESS, "Downloader monitor was started");
+	$LOG(STS$K_SUCCESS, "Starting Process monitor...");
 
-	/*
-	 * Set condition attributes
-	 */
-	while ( !exit_flag && i <= RSTCOUNT )
+	while ( !exit_flag )
 	{
-		EnterCriticalSection(&dloader_start);		
-		if ( !SleepConditionVariableCS(&restart_dloader_sign, &dloader_start, dTimeout) && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_timedwait() -> %d", status);
-		else
+		if ( (status = WaitForMultipleObjects(hchl_count, hchld_proc, FALSE, dTimeout)) == WAIT_FAILED ) 		
+		{
+			exit_flag = $LOG(STS$K_FATAL, "WaitForMultipleObject() failure : %d", GetLastError());
+			continue;
+		}
+		else if ( status == WAIT_TIMEOUT )
+			continue;
+		
+		/*
+		 * Get index of signaled handle in process handles array
+		 */
+		for (i = 0; i < hchl_count; i++)
+			if ( status == (WAIT_OBJECT_0 + i) )
+				break;
+		
+		if ( !i )
 		{
 			/*
-			 * Check downloader pid and restart if necessary
+			 * Downloader was stopped, trying to restart
 			 */
-			if ( !downloader.pid )
+			EnterCriticalSection(&dloader_start);
+			downloader.pid = 0;
+			CloseHandle(downloader.hPipe);
+			for (i = 0; i < 13; i++)
 			{
-				CloseHandle(downloader.hPipe);			
-				$TRACE (__TFAC__ "Removing Named Pipe '%.*s' status: %d", $ASC(&runparams.pipe_name), GetLastError());
-
-				if ( (status = start_downloader_process()) != STS$K_SUCCESS )
+				if ( start_downloader_process() == STS$K_SUCCESS )
 				{
-					$LOG(STS$K_FATAL, "Failed to restart STM-Downloader");
-					i++;
-				}
-				else
-				{
-					$TRACE(__TFAC__ "Downloader was restarted");
-					i = 0;
-
 					/*
-					 * Send all requested content_ids (existing Agents)
+					 * Send all content_ids via Named Pipe
 					 */
 					for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 					{
-						WriteFile(downloader.hPipe, it->content_id, STMS_K_MAXCIDLEN, (LPDWORD)&status, NULL);
+						WriteFile(downloader.hPipe, it->content_id, STMS_K_MAXCIDLEN, &status, NULL);
+
 						if ( status != STMS_K_MAXCIDLEN )
 						{
-							exit_flag = $LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %d",
-									$ASC(&runparams.pipe_name), GetLastError());
+							CloseHandle(downloader.hPipe);				
+							exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
 							break;
 						}
-						$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-						it->content_id, $ASC(&runparams.pipe_name));
+
+						$TRACE(__TFAC__ "Wrote CID '%s' to Named pipe '%.*s'", it->content_id, $ASC(&runp.pipe_name));
+
 					}
-				
+					break;
+				}
+
+				$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in 5 seconds (%d/13)", i+1);
+				Sleep(5000);
+			}			
+			LeaveCriticalSection(&dloader_start);
+
+			if ( i >= 13 )
+				exit_flag = $LOG(STS$K_ERROR, "Failed to restart STM-Downloader %d times", i);
+		}
+		else /* One of STM-Agents stopped */
+		{			
+			/*
+			 * Find process with specific Handle in list and delete
+			 */ 
+			for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
+			{
+				if ( it->hProc == hchld_proc[i] )
+				{
+					$LOG(STS$K_INFO, "STM-Agent has stopped with PID = %d, sd = %d", it->pid, it->chan);
+	
+					/*
+					 * Close network channel I/O (socket descriptor)
+					 */	
+					if ( closesocket(it->chan) )
+						$LOG(STS$K_ERROR, "closesocket(%d) -> %d", it->chan, GetLastError());				
+
+					/*
+					 * Delete process info about agent from list
+					 */
+					strncpy(cid, it->content_id, STMS_K_MAXCIDLEN);						
+					agents.erase(it);
+
+					/*
+					 * Find another agents with same content_id
+					 */
+					status = 0;
+					for (std::list<PROC_INFO>::iterator itc = agents.begin(); itc != agents.end(); ++itc)
+					{
+						if ( status = !strncmp(itc->content_id, cid, STMS_K_MAXCIDLEN) )
+							break;
+					}
+
+					/*
+					 * Before sending content_id to Downloader check if it was not broken or Agents with the same id exist
+					 */
+					if ( !downloader.pid || status )
+						break;
+
+					/*
+					 * Send content id to Downloader for stop downloading
+					 */
+					WriteFile(downloader.hPipe, cid, STMS_K_MAXCIDLEN, &status, NULL);
+
+					if ( status != STMS_K_MAXCIDLEN )
+					{
+						CloseHandle(downloader.hPipe);				
+						exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
+						break;
+					}
+
+					$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named Pipe '%.*s'", status, status, cid, $ASC(&runp.pipe_name));
+	
+					break;
 				}
 			}
-		}
-		LeaveCriticalSection(&dloader_start);
-	}
+	  	}		
+	}	
+		
+	$LOG(STS$K_SUCCESS, "Process monitor was stopped");
 
-	if ( i == RSTCOUNT )
-		exit_flag = $LOG(STS$K_ERROR, "Cannot start Downloader %d times, aborting", RSTCOUNT);
-
-	$LOG(exit_flag, "Downloader monitor was stopped");
 	return 0;
 }
 
@@ -420,6 +498,9 @@ PROCESS_INFORMATION pi;
 	if ( !downloader.pid )
 		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
 
+	if ( hchl_count >= CHLD_COUNT )
+		return $LOG(STS$K_SUCCESS, "Failed to start Agent, count limit");
+
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
 	memset(&pi, 0, sizeof(pi));
@@ -432,7 +513,7 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Prepare params for STM-Agent
 	 */
-	sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runparams.cid), $ASC(&runparams.dir), runparams.trace);
+	sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runp.cid), $ASC(&runp.dir), runp.trace);
 	$TRACE(__TFAC__ "Command Line for STM-Agent: %s", args);
 
 	/*
@@ -440,6 +521,7 @@ PROCESS_INFORMATION pi;
 	 */
 	if ( !CreateProcess(
 		(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
+		//(LPTSTR)TEXT("STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -452,6 +534,10 @@ PROCESS_INFORMATION pi;
 		return $LOG(STS$K_FATAL, "Starting STM-Agent process failure : %d", GetLastError());	
 
 	agent.pid = pi.dwProcessId;
+	agent.chan = client_sock;
+	agent.hProc = pi.hProcess;	
+	hchld_proc[hchl_count++] = pi.hProcess;
+
 	agents.push_back(agent);
 
 	return $LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
@@ -505,17 +591,17 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Create a passive TCP-socket
 	 */
-	if ( create_and_listen(&sock, runparams.port) != STS$K_SUCCESS )
-		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", runparams.port);
+	if ( create_and_listen(&sock, runp.port) != STS$K_SUCCESS )
+		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", runp.port);
 
 	/*
 	 * Create directory for store *.dat files
 	 */
-	if ( !CreateDirectoryA((LPCSTR)$ASCPTR(&runparams.dir), NULL) )
+	if ( !CreateDirectoryA((LPCSTR)$ASCPTR(&runp.dir), NULL) )
 		if ( (status = GetLastError()) != ERROR_ALREADY_EXISTS ) 
-			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&runparams.dir), strerror(status));
+			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&runp.dir), GetLastError());
 
-	$TRACE(__TFAC__ "Directory %.*s was created", $ASC(&runparams.dir));
+	$TRACE(__TFAC__ "Directory %.*s was created", $ASC(&runp.dir));
 	
 	/*
 	 * Start downloader process
@@ -526,8 +612,8 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Start monitor of child processes
 	 */
-//	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
-//		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
+	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
+		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
 
 	/*
 	 * Main cycle of waiting incoming connection and send answer
@@ -540,7 +626,7 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %d", GetLastError());
 
-		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", runparams.port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
+		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", runp.port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
@@ -583,12 +669,12 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		 *	2. Find param r_h and get it value
 		 *	3. Get content_id
 		 */
-		if ( status = sscanf(buf, "GET /%64[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runparams.cid), $ASCPTR(&runparams.host)))
+		if ( status = sscanf(buf, "GET /%64[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runp.cid), $ASCPTR(&runp.host)))
 		{
-			$ASCLEN(&runparams.cid) = (unsigned char) strnlen($ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN);
+			$ASCLEN(&runp.cid) = (unsigned char) strnlen($ASCPTR(&runp.cid), STMS_K_MAXCIDLEN);
 
 			if ( status == 2 )
-				$ASCLEN(&runparams.host) = (unsigned char) strnlen($ASCPTR(&runparams.host), ASC$K_SZ);
+				$ASCLEN(&runp.host) = (unsigned char) strnlen($ASCPTR(&runp.host), ASC$K_SZ);
 		}
 		else
 		{
@@ -597,15 +683,15 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 			continue;
 		}
 
-		$TRACE(__TFAC__ "Requested CID = '%.*s', host = '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.host));
+		$TRACE(__TFAC__ "Requested CID = '%.*s', host = '%.*s'", $ASC(&runp.cid), $ASC(&runp.host));
 
 		/*
 		 * If this content_id already downloading - just start Agent
 		 */
 		status = 0;
 		for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
-			if ( status = !strncmp(it->content_id, $ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN) )
-				$TRACE(__TFAC__ "CID '%.*s' has been already downloading", $ASC(&runparams.cid));
+			if ( status = !strncmp(it->content_id, $ASCPTR(&runp.cid), STMS_K_MAXCIDLEN) )
+				$TRACE(__TFAC__ "CID '%.*s' has been already downloading", $ASC(&runp.cid));
 
 		/*
 		 * Else add new content_id to Downloader before starting Agent
@@ -615,23 +701,23 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		if ( !status )
 		{
 			EnterCriticalSection(&dloader_start);				
-				WriteFile(downloader.hPipe, $ASCPTR(&runparams.cid), STMS_K_MAXCIDLEN, (LPDWORD)&status, NULL);
+				WriteFile(downloader.hPipe, $ASCPTR(&runp.cid), STMS_K_MAXCIDLEN, (LPDWORD)&status, NULL);
 			LeaveCriticalSection(&dloader_start);
 
 			if ( status != STMS_K_MAXCIDLEN )
 			{
 				CloseHandle(downloader.hPipe);				
-				$LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
+				$LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
 				break;
 			}
 
-			$TRACE(__TFAC__ "Wrote CID '%.*s' to Named pipe '%.*s'", $ASC(&runparams.cid), $ASC(&runparams.pipe_name));
+			$TRACE(__TFAC__ "Wrote CID '%.*s' to Named pipe '%.*s'", $ASC(&runp.cid), $ASC(&runp.pipe_name));
 		}
 
 		/*
 		 * Start streaming process or add received cointent_id to exist process
 		 */
-		if ( start_streamer_process($ASCPTR(&runparams.cid), client_sock) != STS$K_SUCCESS )
+		if ( start_streamer_process($ASCPTR(&runp.cid), client_sock) != STS$K_SUCCESS )
 		{
 			exit_flag = status = STS$K_FATAL;
 			break;

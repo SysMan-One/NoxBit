@@ -38,6 +38,7 @@
  *	19-NOV-2015	ARL	Added DENUG functions show_peers, save_torrent and show_alerts
  *				Fully adopted for WIN32 platform
  *				Added conversion of time_t to FileTime for compare current time with LastWriteFileTime in purger thread
+ *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents
  *
  *--
  */
@@ -81,7 +82,7 @@ struct	_runp				/* Configuration vector */
 runp =
 {
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("T:\\TEMP\\torrent")},
+		{$ASCINI("%TEMP%\\torrent")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		180,
 		1,
@@ -362,6 +363,7 @@ struct tm *tor_add_ptr, *tor_compl_ptr;
 char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
 unsigned a_olen, c_olen;
 DWORD dTimeout = iotmo * 1000;
+std::vector<libtorrent::peer_info> peers;
 
 	/*
 	 * Check for expired torrents/.dat files
@@ -369,13 +371,26 @@ DWORD dTimeout = iotmo * 1000;
 	if ( ths.empty() )
 		return STS$K_SUCCESS;
 
-	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
-		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
+//	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
+//		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 
-	for (std::vector<torrent_handle>::iterator it = ths.begin(); (it != ths.end()) && !exit_flag; ++it)
+	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; ++th)
 	{
-		st = it->status();
+		st = th->status();
 
+#ifdef	__TRACE__
+		$TRACE(__TFAC__ "#%-3d %-24s Size:%9I64d bytes  Dn:%9I64d (%8d b/s)  Up:%9I64d (%8d b/s)", i,
+			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
+
+		th->get_peer_info(peers);
+
+		for (std::vector<peer_info>::const_iterator pi = peers.begin(); pi != peers.end(); pi++)
+			$TRACE(__TFAC__ "%15s:%-5u, fl:%08.8x, s:%08.8x, Dn:%9I64d bytes, Up:%9I64d bytes, UA:'%s'",
+			pi->ip.address().to_string(ec).c_str (), pi->ip.port(), pi->flags, pi->source,
+			pi->total_download, pi->total_upload, pi->client.c_str() );
+#endif
+
+/*
 		tor_add_ptr = localtime((const time_t*)&st.added_time);
 		a_olen = sprintf(a_out, lfmt,
 				tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
@@ -393,18 +408,18 @@ DWORD dTimeout = iotmo * 1000;
 		/*
 		 * Output statistic of torrent
 		 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
-		 */
+		 *
 		printf("%d | %s | %I64d bytes | %.*s | %.*s | %s | %d byte/s | %I64d bytes | %d byte/s | %I64d bytes | %d | %d\n",
 				i++, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
 				st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
-
+*/
 		/*
 		 * Remove old torrent
 		 */
 		time(&now);
 			
 		if ( (now - runp.keep) >= st.added_time ) // && st.is_finished && torrent does_not_seeding
-			s.remove_torrent(*it);
+			s.remove_torrent(*th);
 	}
 
 	return STS$K_SUCCESS;
