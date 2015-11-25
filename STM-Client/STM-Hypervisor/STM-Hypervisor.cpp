@@ -225,7 +225,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				}
 
 				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named Pipe '%.*s'", status, status,
-				       it->content_id, $ASC(&runp.pipe_name));
+				       cid, $ASC(&runp.pipe_name));
 
 				break;
 			}

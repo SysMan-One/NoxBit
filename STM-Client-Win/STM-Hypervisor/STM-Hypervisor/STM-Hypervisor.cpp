@@ -14,7 +14,7 @@
  *
  * MODIFICATION HISTORY:
  *
- *	NONE
+ *	25-NOV-2015	ARL	Fully realized child process monitor
  *
  * --
  */
@@ -36,6 +36,7 @@
 #define RPC_HOST	"r_h="			/* Name of param that contains address of RPC host	*/
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
+#define CHLD_COUNT	256
 
 /*
  * Declarations for use command line arguments
@@ -113,14 +114,23 @@ const char _usage [] =
 typedef struct proc_info
 {
     DWORD	pid;						/* pid of process						*/
-    HANDLE	hPipe;						/* store descriptor of named pipe for Downloader/Agents		*/
+    HANDLE	hProc;						/* Handle of process						*/
+
+    union							/* store descriptor of named pipe for Downloader or
+								network I/O channel for STM-Agent				*/
+    {
+	    int chan;
+	    HANDLE hPipe;
+    };
+
     char	content_id[STMS_K_MAXCIDLEN+1];			/* content_id							*/
 } PROC_INFO;
 
 PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
 CONDITION_VARIABLE	restart_dloader_sign;			/* For sent signal to restart Downloader			*/
 CRITICAL_SECTION	dloader_start;				/* Synchronize monitor and main thread				*/
-HANDLE			hPipeEvent;				/* For Non-block Read operation from Named Pipe in Downloader	*/
+HANDLE			hchld_proc[CHLD_COUNT];			/* Array for save handles of all child processes		*/
+DWORD			hchl_count = 1;
 
 int exit_flag = 0;						/* Global working flag						*/
 
@@ -274,7 +284,8 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcessA(
-		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
+		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
+		(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -290,6 +301,8 @@ PROCESS_INFORMATION pi;
 	}
 
 	downloader.pid = pi.dwProcessId;
+	downloader.hProc = pi.hProcess;
+	hchld_proc[0] = pi.hProcess;
 
 	$LOG(STS$K_SUCCESS, "Downloader was started with pid=%d", downloader.pid);
 			
@@ -326,65 +339,130 @@ PROCESS_INFORMATION pi;
  */
 DWORD WINAPI child_monitor (void *arg)
 {
-int status = STS$K_SUCCESS, i = 0;
-DWORD dTimeout = 15000;
+DWORD dTimeout = 15000, status = 0;
+int i;
+char cid[STMS_K_MAXCIDLEN + 1];
 
-	$LOG(STS$K_SUCCESS, "Downloader monitor was started");
+	$LOG(STS$K_SUCCESS, "Starting Process monitor...");
 
-	/*
-	 * Set condition attributes
-	 */
-	while ( !exit_flag && i <= RSTCOUNT )
+	while ( !exit_flag )
 	{
-		EnterCriticalSection(&dloader_start);		
-		if ( !SleepConditionVariableCS(&restart_dloader_sign, &dloader_start, dTimeout) && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_timedwait() -> %d", status);
-		else
+		if ( (status = WaitForMultipleObjects(hchl_count, hchld_proc, FALSE, dTimeout)) == WAIT_FAILED ) 		
+		{
+			exit_flag = $LOG(STS$K_FATAL, "WaitForMultipleObject() failure : %d", GetLastError());
+			continue;
+		}
+		else if ( status == WAIT_TIMEOUT )
+			continue;
+		
+		/*
+		 * Get index of signaled handle in process handles array
+		 */
+		for (i = 0; i < hchl_count; i++)
+			if ( status == (WAIT_OBJECT_0 + i) )
+				break;
+		
+		if ( !i )
 		{
 			/*
-			 * Check downloader pid and restart if necessary
+			 * Downloader was stopped, trying to restart
 			 */
-			if ( !downloader.pid )
+			EnterCriticalSection(&dloader_start);
+			downloader.pid = 0;
+			CloseHandle(downloader.hPipe);
+			for (i = 0; i < 13; i++)
 			{
-				CloseHandle(downloader.hPipe);			
-				$TRACE (__TFAC__ "Removing Named Pipe '%.*s' status: %d", $ASC(&runparams.pipe_name), GetLastError());
-
-				if ( (status = start_downloader_process()) != STS$K_SUCCESS )
+				if ( start_downloader_process() == STS$K_SUCCESS )
 				{
-					$LOG(STS$K_FATAL, "Failed to restart STM-Downloader");
-					i++;
-				}
-				else
-				{
-					$TRACE(__TFAC__ "Downloader was restarted");
-					i = 0;
-
 					/*
-					 * Send all requested content_ids (existing Agents)
+					 * Send all content_ids via Named Pipe
 					 */
 					for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 					{
-						WriteFile(downloader.hPipe, it->content_id, STMS_K_MAXCIDLEN, (LPDWORD)&status, NULL);
+						WriteFile(downloader.hPipe, it->content_id, STMS_K_MAXCIDLEN, &status, NULL);
+
 						if ( status != STMS_K_MAXCIDLEN )
 						{
-							exit_flag = $LOG(STS$K_ERROR, "Error while writing to Named pipe  '%.*s' : %d",
-									$ASC(&runparams.pipe_name), GetLastError());
+							CloseHandle(downloader.hPipe);				
+							exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
 							break;
 						}
-						$TRACE(__TFAC__ "Wrote cid[0:%u]='%.*s' to Named pipe '%.*s'", status, status,
-						it->content_id, $ASC(&runparams.pipe_name));
+
+						$TRACE(__TFAC__ "Wrote CID '%s' to Named pipe '%.*s'", it->content_id, $ASC(&runparams.pipe_name));
+
 					}
-				
+					break;
+				}
+
+				$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in 5 seconds (%d/13)", i+1);
+				Sleep(5000);
+			}			
+			LeaveCriticalSection(&dloader_start);
+
+			if ( i >= 13 )
+				exit_flag = $LOG(STS$K_ERROR, "Failed to restart STM-Downloader %d times", i);
+		}
+		else /* One of STM-Agents stopped */
+		{			
+			/*
+			 * Find process with specific Handle in list and delete
+			 */ 
+			for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
+			{
+				if ( it->hProc == hchld_proc[i] )
+				{
+					$LOG(STS$K_INFO, "STM-Agent has stopped with PID = %d, sd = %d", it->pid, it->chan);
+	
+					/*
+					 * Close network channel I/O (socket descriptor)
+					 */	
+					if ( closesocket(it->chan) )
+						$LOG(STS$K_ERROR, "closesocket(%d) -> %d", it->chan, GetLastError());				
+
+					/*
+					 * Delete process info about agent from list
+					 */
+					strncpy(cid, it->content_id, STMS_K_MAXCIDLEN);						
+					agents.erase(it);
+
+					/*
+					 * Find another agents with same content_id
+					 */
+					status = 0;
+					for (std::list<PROC_INFO>::iterator itc = agents.begin(); itc != agents.end(); ++itc)
+					{
+						if ( status = !strncmp(itc->content_id, cid, STMS_K_MAXCIDLEN) )
+							break;
+					}
+
+					/*
+					 * Before sending content_id to Downloader check if it was not broken or Agents with the same id exist
+					 */
+					if ( !downloader.pid || status )
+						break;
+
+					/*
+					 * Send content id to Downloader for stop downloading
+					 */
+					WriteFile(downloader.hPipe, cid, STMS_K_MAXCIDLEN, &status, NULL);
+
+					if ( status != STMS_K_MAXCIDLEN )
+					{
+						CloseHandle(downloader.hPipe);				
+						exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runparams.pipe_name), GetLastError());
+						break;
+					}
+
+					$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named Pipe '%.*s'", status, status, cid, $ASC(&runparams.pipe_name));
+	
+					break;
 				}
 			}
-		}
-		LeaveCriticalSection(&dloader_start);
-	}
+	  	}		
+	}	
+		
+	$LOG(STS$K_SUCCESS, "Process monitor was stopped");
 
-	if ( i == RSTCOUNT )
-		exit_flag = $LOG(STS$K_ERROR, "Cannot start Downloader %d times, aborting", RSTCOUNT);
-
-	$LOG(exit_flag, "Downloader monitor was stopped");
 	return 0;
 }
 
@@ -420,6 +498,9 @@ PROCESS_INFORMATION pi;
 	if ( !downloader.pid )
 		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
 
+	if ( hchl_count >= CHLD_COUNT )
+		return $LOG(STS$K_SUCCESS, "Failed to start Agent, count limit");
+
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
 	memset(&pi, 0, sizeof(pi));
@@ -439,7 +520,8 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
+		//(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
+		(LPTSTR)TEXT("STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -452,6 +534,10 @@ PROCESS_INFORMATION pi;
 		return $LOG(STS$K_FATAL, "Starting STM-Agent process failure : %d", GetLastError());	
 
 	agent.pid = pi.dwProcessId;
+	agent.chan = client_sock;
+	agent.hProc = pi.hProcess;	
+	hchld_proc[hchl_count++] = pi.hProcess;
+
 	agents.push_back(agent);
 
 	return $LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
@@ -526,8 +612,8 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	/*
 	 * Start monitor of child processes
 	 */
-//	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
-//		return $LOG(STS$K_FATAL, "Starting downloader monitor failure : %d", GetLastError());
+	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
+		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
 
 	/*
 	 * Main cycle of waiting incoming connection and send answer
