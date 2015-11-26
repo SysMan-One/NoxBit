@@ -28,6 +28,7 @@
 *	 9-OCT-2015	RRL	Added path separator validation of the .spool parameter.
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *	23-NOV-2015	RRL	Reduced  calling malloc/free in way to fight memory leak problem.
+*	25-NOV-2015	RRL	Added -log=<logfile> option.
 *--
 */
 
@@ -63,19 +64,22 @@
 
 
 typedef struct	_runp	{ /* A global configuration vector */
-	ASC		spool;	/* A directory root to keep accumulated files	*/
+	ASC		log,	/* Log file name				*/
+			spool;	/* A directory root to keep accumulated files	*/
 
 	unsigned	trace,	/* Produce extensible diagnostic output		*/
 			prog, vers;/* A program id and version code for RPC service*/
 	} RUNP;
 
 RUNP runp = {
+		{0},		/* STDOUT is  the default device		*/
 		{$ASCINI("/tmp/")},
 		1,
 		STMREG_PROG, STMREG_VERS_1
 };
 
 OPTS	optstbl [] = {
+	{$ASCINI("log"),	&runp.spool, sizeof(runp.log.sts),	OPTS$K_STR},
 	{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),	OPTS$K_STR},
 	{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),	OPTS$K_OPT},
 	{$ASCINI("prog"),	&runp.prog, sizeof(runp.prog),		OPTS$K_INT},
@@ -324,6 +328,9 @@ SVCXPRT *transp;
 
 	if ( ! (1 & (status = chkparams ())) )
 		return	status;
+
+	if ( $ASCLEN(&runp.log) )
+		__starlet$setlogfile($ASCPTR(&runp.log));
 
 	/*
 	 * ONC RPC initialization

@@ -40,6 +40,7 @@
 *	12-NOV-2015	RRL	Improving performance by using initial session setting, disabled DHT and LSD,
 *				added internal libtorrent's diagnostincs (alerting);
 *				moved unloader() from thread to main loop to reduce a process quant slicing.
+*	25-NOV-2015	RRL	Added -log=<logfile> option.
 *
 *--
 */
@@ -86,15 +87,17 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 #define	STMS$K_PORTMIN	6881	/* A port range is supposed to be used as main port of the	*/
 #define	STMS$K_PORTMAX	16881	/* STM-Pusher							*/
 
-typedef struct	_runparams	{ /* A global configuration vector */
-	ASC		spool;	/* A directory root to keep accumulated files	*/
+typedef struct	_runp	{ /* A global configuration vector */
+	ASC		log,	/* Log file name				*/
+			spool;	/* A directory root to keep accumulated files	*/
 
 	unsigned	trace,	/* Produce extensible diagnostic output		*/
 			seeder;	/* Start in seeder mode				*/
 	time_t		rescan;	/* An interval to rescan .torrent files		*/
-	} RUNPARAMS;
+	} RUNP;
 
-RUNPARAMS runparams = {
+RUNP runp = {
+		{0},		/* STDOUT is  default output device		*/
 		{$ASCINI("")},
 		1,
 		1,
@@ -105,10 +108,11 @@ RUNPARAMS runparams = {
  * Command line arguments table
  */
 OPTS	optstbl [] = {
-		{$ASCINI("spool"),	&runparams.spool, sizeof(runparams.spool.sts),		OPTS$K_STR},
-		{$ASCINI("trace"),	&runparams.trace, sizeof(runparams.trace),		OPTS$K_OPT},
-		{$ASCINI("seeder"),	&runparams.seeder, sizeof(runparams.seeder),		OPTS$K_OPT},
-		{$ASCINI("rescan"),	&runparams.rescan, sizeof(runparams.rescan),		OPTS$K_INT},
+		{$ASCINI("log"),	&runp.log, sizeof(runp.log.sts),		OPTS$K_STR},
+		{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),		OPTS$K_STR},
+		{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),		OPTS$K_OPT},
+		{$ASCINI("seeder"),	&runp.seeder, sizeof(runp.seeder),		OPTS$K_OPT},
+		{$ASCINI("rescan"),	&runp.rescan, sizeof(runp.rescan),		OPTS$K_INT},
 		OPTS_NULL	/* EOL	*/
 };
 
@@ -126,7 +130,7 @@ bool yes(libtorrent::torrent_status const&) { return true; }
  *	start monitoring for file events to catch new .torrent file and start recsaning/reload on this event.clear
  *
  * Implicit input:
- *	runparams:	a configuration vector
+ *	runp:	a configuration vector
  *
  * Implicit output:
  *	s:		added new torrent's object into the session object
@@ -149,7 +153,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 */
 	if ( 0 > (pfd.fd = inotify_init()) )
 		status = $LOG(STS$K_FATAL, "inotify_init() -> %d", errno);
-	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&runparams.spool), IN_CLOSE_WRITE)) )
+	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&runp.spool), IN_CLOSE_WRITE)) )
 		status = $LOG(STS$K_FATAL, "inotify_add_watch() -> %d", errno);
 	else if ( 0 > fcntl(pfd.fd, F_SETFL, O_NONBLOCK) )
 		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
@@ -164,9 +168,9 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Prepare to scan directory
 	 */
-	if ( !(dir = opendir ($ASCPTR(&runparams.spool))) )
+	if ( !(dir = opendir ($ASCPTR(&runp.spool))) )
 		{
-		$LOG(STS$K_ERROR, "opendir(%s) -> %d", $ASCPTR(&runparams.spool), errno);
+		$LOG(STS$K_ERROR, "opendir(%s) -> %d", $ASCPTR(&runp.spool), errno);
 
 		exit_flag = status;
 		return	NULL;
@@ -184,8 +188,8 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * Initalize a new torrent object
 		 */
 		add_torrent_params tp;
-		tp.save_path = $ASCPTR(&runparams.spool);
-		tp.name = $ASCPTR(&runparams.spool);
+		tp.save_path = $ASCPTR(&runp.spool);
+		tp.name = $ASCPTR(&runp.spool);
 		tp.name += dent->d_name;
 		tp.flags = add_torrent_params::flag_seed_mode;
 		//tp.flags |= add_torrent_params::flag_super_seeding;
@@ -222,7 +226,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * If it is not first loop, then we start monitoring for file events;
 		 * at the time we catch a fact of event, and we ignoring a file name in the event
 		 */
-		if( 0 >  (status = poll(&pfd, 1, runparams.rescan * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, runp.rescan * 1000)) )
 			{
 			$LOG(STS$K_ERROR, "poll() -> %d", errno);
 			continue;
@@ -256,15 +260,15 @@ struct pollfd pfd = {0, POLLIN, 0};
 				if ( !strstr(event->name, ".torrent") )
 					continue;
 
-//				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runparams.spool), event->len, event->name);
+//				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runp.spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
 				 */
 				add_torrent_params tp;
 
-				tp.save_path = $ASCPTR(&runparams.spool);
-				tp.name = $ASCPTR(&runparams.spool);
+				tp.save_path = $ASCPTR(&runp.spool);
+				tp.name = $ASCPTR(&runp.spool);
 				tp.name += event->name;
 
 				tp.flags = 0;
@@ -334,7 +338,7 @@ int	i = 0;
  * Description: check torrent status, unload torrents with deleted files.
  *
  * Implicit input:
- *	runparams:	a configuration vector
+ *	runp:	a configuration vector
  *
  * Implicit output:
  *	s:		removed torrent's object from the session object
@@ -415,7 +419,7 @@ char	fspec[NAME_MAX];
  *  Description: check run-time parameters.
  *
  *  Implicit input:
- *	runparams:	a parameters vector
+ *	runp:	a parameters vector
  *
  *  Output:
  *	NONE.
@@ -430,8 +434,8 @@ int	chkparams	(void)
 	/*
 	 * Check and add path separator at end of directory specification
 	 */
-	if ( runparams.spool.sts[runparams.spool.len - 1] != __PATH_SEPARATOR )
-		runparams.spool.sts[runparams.spool.len++] = __PATH_SEPARATOR;
+	if ( runp.spool.sts[runp.spool.len - 1] != __PATH_SEPARATOR )
+		runp.spool.sts[runp.spool.len++] = __PATH_SEPARATOR;
 
 	return	STS$K_SUCCESS;
 }
@@ -456,6 +460,9 @@ std::deque<alert*> alerts;
 
 	if ( ! (1 & (status = chkparams ())) )
 		return	status;
+
+	if ( $ASCLEN(&runp.log) )
+		__starlet$setlogfile($ASCPTR(&runp.log));
 
 	/*
 	 * Initalize BitTorrent session
@@ -530,7 +537,7 @@ std::deque<alert*> alerts;
 	  */
 	 while ( !exit_flag )
 		 {
-		 for (status = runparams.rescan + 3; status = ::sleep(status); );
+		 for (status = runp.rescan + 3; status = ::sleep(status); );
 
 		 /*
 		  * Display alerts ...

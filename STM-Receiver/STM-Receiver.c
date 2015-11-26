@@ -66,6 +66,7 @@
 *	12-NOV-2015	RRL	Some code cleanuping from unused stuff, moved purger() from thread to a main loop
 *				to reduce process's quantum slicing.
 *	17-NOV-2015	RRL	Added support of receiving stream by capturing multicast traffic.
+*	25-NOV-2015	RRL	Added -log=<logfile> option.
 *
 *
 *--
@@ -115,7 +116,8 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 #define	STMS$K_SRCMCAST		1	/* Source is UDP Multicast		*/
 
 typedef struct	_runparams	{ /* A global configuration vector */
-	ASC		spool,			/* A directory root to keep accumulated files	*/
+	ASC		log,			/* Log file name				*/
+			spool,			/* A directory root to keep accumulated files	*/
 			chname,			/* A channel readable name string		*/
 			cid,			/* A channel id string, used internaly		*/
 			source;			/* An URI of source of videostream		*/
@@ -142,6 +144,7 @@ typedef struct	_runparams	{ /* A global configuration vector */
 	} RUNPARAMS;
 
 RUNPARAMS runp = {
+		{0},				/* STDOUT is the default output device		*/
 		{$ASCINI("/tmp")},
 		{$ASCINI("UNDEF")},
 		{$ASCINI("UNDEF")},
@@ -162,6 +165,7 @@ RUNPARAMS runp = {
 };
 
 OPTS	optstbl [] = {
+	{$ASCINI("log"),	&runp.log, sizeof(runp.log.sts),		OPTS$K_STR},
 	{$ASCINI("source"),	&runp.source, sizeof(runp.source.sts),		OPTS$K_STR},
 	{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),		OPTS$K_STR},
 	{$ASCINI("chname"),	&runp.chname, sizeof(runp.chname.sts),		OPTS$K_STR},
@@ -988,6 +992,10 @@ pthread_t rtid, ptid;
 	 */
 	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return	status;
+
+	if ( $ASCLEN(&runp.log) )
+		__starlet$setlogfile($ASCPTR(&runp.log));
+
 
 	/*
 	 * Check for presence mandatory parameters, validate & compute run params

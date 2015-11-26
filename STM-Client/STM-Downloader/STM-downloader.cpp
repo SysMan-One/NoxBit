@@ -136,6 +136,7 @@ const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
 	"  options:	-host		- address of host for update torrents\n"
+	"		-log		- log file name"
 	"		-dir		- where were store temp files\n"
 //	"		-pipe_name	- for internal use\n"
 	"		-keep		- time to keep files before delete\n"
@@ -363,8 +364,9 @@ int tor_monitor()
 int	i = 0;
 std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
-time_t	now;
+time_t	now, past;
 std::vector<libtorrent::peer_info> peers;
+error_code ec;
 
 	if ( ths.empty() )
 		return	STS$K_SUCCESS;
@@ -380,7 +382,7 @@ std::vector<libtorrent::peer_info> peers;
 		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d bytes  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)", i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
-		th->get_peer_info(peers);
+		(*th).get_peer_info(peers);
 
 		for (std::vector<peer_info>::const_iterator pi = peers.begin(); pi != peers.end(); pi++)
 			$TRACE(__TFAC__ "%15s:%-5u, fl:%08.8x, s:%08.8x, Dn:%9d octets, Up:%9d octets, UA:'%s'",
@@ -391,8 +393,9 @@ std::vector<libtorrent::peer_info> peers;
 		 * Remove old torrent
 		 */
 		time(&now);
+		past = now - runp.keep;
 
-		if ( (now - runp.keep) > st.added_time ) // && st.is_finished && torrent does_not_seeding
+		if ( past > st.added_time ) // && st.is_finished && torrent does_not_seeding
 			s.remove_torrent(*th);
 	}
 
