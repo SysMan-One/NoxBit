@@ -379,7 +379,7 @@ std::vector<libtorrent::peer_info> peers;
 		st = th->status();
 
 #ifdef	__TRACE__
-		$TRACE(__TFAC__ "#%-3d %-24s Size:%9I64d bytes  Dn:%9I64d (%8d b/s)  Up:%9I64d (%8d b/s)", i,
+		$TRACE(__TFAC__ "#%-3d %-24s Size:%9I64d bytes  Dn:%9I64d (%8d b/s)  Up:%9I64d (%8d b/s)", i++,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
 		th->get_peer_info(peers);
