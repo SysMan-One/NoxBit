@@ -81,6 +81,7 @@ const char _usage [] =
 {
 	"STM-Agent	<options list>\n"
 	"  options:	-dir		- where were store temp files\n"
+	"		-log		- log file name"
 //	"		-cid		- for internal use\n"
 	"		-trace		- additional tracing\n"
 	"		-sd=<sd>	"

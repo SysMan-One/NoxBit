@@ -136,6 +136,7 @@ const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
 	"  options:	-host		- address of host for update torrents\n"
+	"		-log		- log file name"
 	"		-dir		- where were store temp files\n"
 //	"		-pipe_name	- for internal use\n"
 	"		-keep		- time to keep files before delete\n"
