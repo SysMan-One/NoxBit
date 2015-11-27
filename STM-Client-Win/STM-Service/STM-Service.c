@@ -1,9 +1,18 @@
 /*
+ * ++
  *
- *  Modification history:
- *	27-JUL-2015	RRL	Added check & restart has been crashed process functionality.
- *	29-JUL-2015	RRL	Removed debug and unusefull stuff.
- *	30-JUL-2015	RRL	TIMOUT - an interval of checking alive processes ...
+ *  ENVIRONMENT: MS Windows
+ *
+ *  ABSTRACT: This is a Windoze's service module, supposed to be used to start and restart (if need) the STM-Hypervisor process.
+ *
+ *  AUTHOR: Ruslan R. Laishev
+ *
+ *  CREATION DATE: 03-NOV-2015
+ *
+ *  MODIFICATION HISTORY:
+ *	26-NOV-2015	Initial coding.
+ *	27-NOV-2015	Removed unused stuff.
+ *--
  */
 #include	<windows.h>
 #include	<stdlib.h>
@@ -34,19 +43,14 @@ struct security_attributes
 	SECURITY_DESCRIPTOR sd;
 };
 
-/* @RRL: a structure to keep process creation/live data, process creation context block	*/
-
 #define	TIMEOUT	(15 * 1000)	/* Interval in milliseconds of alive process checking	*/
 
-typedef	struct pcb {
-		STARTUPINFO	start_info;
-	PROCESS_INFORMATION	proc_info;
+STARTUPINFO	start_info;
+PROCESS_INFORMATION	proc_info;
 struct security_attributes	sa;
-		char		command_line[MAX_PATH], log_fspec[MAX_PATH];
-	} PCB;
-
-/* Global array to keep live processes information	*/
-PCB	pcb;
+char		command_line[MAX_PATH],
+		log_fspec[MAX_PATH];
+DWORD		port = 0;
 
 
 /*
@@ -68,7 +72,7 @@ PCB	pcb;
 ** Globals
 */
 static HANDLE exit_event = NULL;
-WORD	port;
+DWORD	port;
 char	exe_path[MAX_PATH] = "STM-Hypervisor";
 
 /* clear an object */
@@ -169,7 +173,7 @@ struct security_attributes sa;
 }
 
 
-int	start_stms_instances	(PCB *pcb)
+int	start_stms_instances	(void)
 {
 int	i = 0;
 HANDLE	log_handle;
@@ -178,52 +182,52 @@ DWORD	exit_code = 0;
 	/*
 	** If it is not a first start - check firstly that process has not be started 
 	*/
-	if ( pcb->proc_info.dwProcessId && pcb->proc_info.dwThreadId )
+	if ( proc_info.dwProcessId && proc_info.dwThreadId )
 		{
-		if ( GetExitCodeProcess(pcb->proc_info.hProcess, &exit_code) )
+		if ( GetExitCodeProcess(proc_info.hProcess, &exit_code) )
 			{
 			if ( exit_code == STILL_ACTIVE )
 				return	1;
 
 			MSG(M_SYSERR, "StarLet-TV instance has stoped, exe='%s', cmdline='%s', exit_code=0x%x(%d)",
-					exe_path, pcb->command_line, exit_code, exit_code);
+					exe_path, command_line, exit_code, exit_code);
 			}
 		else	{
 			MSG(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x, tid=0x%x",
-				exe_path, pcb->command_line, pcb->proc_info.dwProcessId, pcb->proc_info.dwThreadId);
+				exe_path, command_line, proc_info.dwProcessId, proc_info.dwThreadId);
 
 			return	1;
 			}
 		}
 
-	MSG(M_INFO, "Starting StarLet-TV instance process , exe='%s', cmdline='%s'", exe_path, pcb->command_line);
+	MSG(M_INFO, "Starting StarLet-TV instance process , exe='%s', cmdline='%s'", exe_path, command_line);
 		
 	/* Open logfile as stdout/stderr for soon-to-be-spawned subprocess */
-	log_handle = CreateFile (pcb->log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &pcb->sa.sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	log_handle = CreateFile (log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &sa.sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
 	if ( log_handle == INVALID_HANDLE_VALUE )
-		MSG (M_SYSERR, "Cannot open logfile '%s'", pcb->log_fspec); 
+		MSG (M_SYSERR, "Cannot open logfile '%s'", log_fspec); 
 
 	/* Append to logfile - set file pointer to EOF */
 	if ( SetFilePointer (log_handle, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER )
 		{
-		MSG (M_SYSERR, "Cannot seek to end of logfile: %s", pcb->log_fspec);
+		MSG (M_SYSERR, "Cannot seek to end of logfile: %s", log_fspec);
 		CloseHandle (log_handle);
 		}
 
 	/* Update SYS$OUPUT/SYS$ERROR ... */
-	pcb->start_info.hStdOutput = pcb->start_info.hStdError = log_handle;
+	start_info.hStdOutput = start_info.hStdError = log_handle;
 
 	/*
 	** Create an StarLet Streaming-system instance process
 	*/
-	if ( !CreateProcess(exe_path, pcb->command_line, NULL, NULL, TRUE, CREATE_NEW_CONSOLE, NULL, NULL, &pcb->start_info, &pcb->proc_info) )
+	if ( !CreateProcess(exe_path, command_line, NULL, NULL, TRUE, CREATE_NEW_CONSOLE, NULL, NULL, &start_info, &proc_info) )
 		{
-		MSG (M_SYSERR, "CreateProcess failed, exe='%s', cmdline='%s'", exe_path, pcb->command_line);
+		MSG (M_SYSERR, "CreateProcess failed, exe='%s', cmdline='%s'", exe_path, command_line);
 		}
 	else	{
 		MSG(M_INFO, "Created process , exe='%s', cmdline='%s', pid=0x%x, tid=0x%x", 
-			exe_path, pcb->command_line, pcb->proc_info.dwProcessId, pcb->proc_info.dwThreadId);
+			exe_path, command_line, proc_info.dwProcessId, proc_info.dwThreadId);
 		}
 
 	/*
@@ -240,7 +244,7 @@ DWORD	exit_code = 0;
 VOID ServiceStart (DWORD dwArgc, LPTSTR *lpszArgv)
 {
 unsigned status;
-DWORD	len, type, port = 0;
+DWORD	len, type;
 char	error_format_str[] = "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s",
 	error_format_dword[] = "Error querying registry key of type REG_DWORD: HKLM\\" REG_KEY "\\%s",
 	*cp;
@@ -249,7 +253,6 @@ HKEY stms_key;
 WIN32_FIND_DATA find_obj;
 char	buf[MAX_PATH];
 
-	memset( &pcb, 0, sizeof(pcb) );
 	ResetError ();
 
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
@@ -287,10 +290,10 @@ char	buf[MAX_PATH];
 	*/
 	if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
 		{
-		strcpy(pcb.log_fspec, cp);
-		strcat(pcb.log_fspec, "\\STMS-Service.log");
+		strcpy(log_fspec, cp);
+		strcat(log_fspec, "\\STMS-Service.log");
 		}
-	else	strcpy(pcb.log_fspec, "%TEMP%\\STM-Service.log");
+	else	strcpy(log_fspec, "%TEMP%\\STM-Service.log");
 
 	GetModuleFileName(0, buf, MAX_PATH);
 	MSG (M_INFO, "GetModuleFileName() -> %s", buf);
@@ -312,7 +315,7 @@ char	buf[MAX_PATH];
 		MSG (M_SYSERR, "Registry key 'HKLM\\" REG_KEY "' not found");
 		}
 	else	{
-		QUERY_REG_STRING ("log_dir", pcb.log_fspec);	/* get path to log directory */
+		QUERY_REG_STRING ("log_dir", log_fspec);	/* get path to log directory */
 		QUERY_REG_DWORD	("port", port);	/* get priority for spawned stms subprocesses */
 
 		RegCloseKey (stms_key);
@@ -327,27 +330,27 @@ char	buf[MAX_PATH];
 		}
 
 
-	stms_snprintf (pcb.command_line, MAX_PATH, "--service %s 1 ", EXIT_EVENT_NAME, find_obj.cFileName);
+	stms_snprintf (command_line, MAX_PATH, "--service %s 1 ", EXIT_EVENT_NAME, find_obj.cFileName);
 
 	/* Make security attributes struct for logfile handle so it can be inherited. */
-	if ( !init_security_attributes_allow_all (&pcb.sa) )
+	if ( !init_security_attributes_allow_all (&sa) )
 		{
 		MSG (M_SYSERR, "InitializeSecurityDescriptor  failed");
 		goto finish;
 		}
 
 	/* fill in STARTUPINFO struct */
-	GetStartupInfo(&pcb.start_info);
-	pcb.start_info.cb = sizeof(STARTUPINFO);
-	pcb.start_info.dwFlags = STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;
-	pcb.start_info.wShowWindow = SW_HIDE;
-	pcb.start_info.hStdInput = GetStdHandle(STD_INPUT_HANDLE); 
+	GetStartupInfo(&start_info);
+	start_info.cb = sizeof(STARTUPINFO);
+	start_info.dwFlags = STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;
+	start_info.wShowWindow = SW_HIDE;
+	start_info.hStdInput = GetStdHandle(STD_INPUT_HANDLE); 
 
 	/*
 	** We have prepared startup information for stms instance process,
 	** so got to starting ....
 	*/
-	start_stms_instances(&pcb);
+	start_stms_instances();
 
 	/* We are now fully started */
 	if ( !ReportStatusToSCMgr(SERVICE_RUNNING, NO_ERROR, 0) )
@@ -370,7 +373,7 @@ char	buf[MAX_PATH];
 			break;
 			}
 
-		start_stms_instances(&pcb);
+		start_stms_instances();
 		}
 
 finish:
