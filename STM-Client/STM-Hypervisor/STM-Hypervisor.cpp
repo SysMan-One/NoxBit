@@ -229,7 +229,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 					break;
 				}
 
-				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over shit pipe '%.*s'", status, status,
+				$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named pipe '%.*s'", status, status,
 				       it->content_id, $ASC(&runp.pipe_name));
 
 				break;
@@ -361,8 +361,10 @@ int status;
 			return $LOG(STS$K_FATAL, "Forking Downloader failure : %s", strerror(errno));
 
 		/* Child process branch (entry point) */
-		case 0:	{
-			char args[13][255], prog [] = "./STM-Downloader";
+		case 0:
+		{
+			//"../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader"
+			char args[13][255], prog [] = "../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader";
 
 			/*  Change current name of process gottent from parrent */
 			prctl(PR_SET_NAME, "STM-Downloader");
@@ -380,7 +382,7 @@ int status;
 
 			if ( execl(prog, prog, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "Starting %s failure : %d, %s", prog, errno, strerror(errno));
-			}
+		}
 		/* Parent (continue after switch) branch */
 		default:
 			/*
@@ -544,8 +546,10 @@ PROC_INFO agent;
 			return $LOG(STS$K_FATAL, "Forking Agent failure : %s", strerror(errno));
 
 		/* STM-agent branch (entry point) */
-		case 0:	{
-			char args[7][255], prog [] = "./STM-Agent";
+		case 0:
+		{
+			//"../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"
+			char args[7][255], prog [] = "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent";
 
 			prctl(PR_SET_NAME, "STM-Agent");
 
@@ -561,12 +565,12 @@ PROC_INFO agent;
 			if ( execl(prog, prog , args[0], args[1], args[2], args[3], args[4], NULL) == -1 )
 				return $LOG(STS$K_FATAL, "exec(%s, %s, %s, %s, %s) : %s",
 					prog, args[0], args[1], args[2], args[3], args[4], strerror(errno));
-			}
+		}
 			/* Main branch */
 		default:
 			$LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d, sd = %d", agent.pid, agent.fd);
 			agents.push_back(agent);
-		}
+	}
 
 	return STS$K_SUCCESS;
 }

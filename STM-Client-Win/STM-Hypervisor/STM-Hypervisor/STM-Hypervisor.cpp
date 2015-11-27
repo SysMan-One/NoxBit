@@ -15,10 +15,10 @@
  * MODIFICATION HISTORY:
  *
  *	25-NOV-2015	ARL	Fully realized child process monitor
+ *	27-NOV-2015	ARL	Add getting path of system %TEMP% folder if it exist
  *
  * --
  */
-#include "stdafx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <WinSock2.h>
@@ -41,24 +41,24 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runp			/* Configuration vector */
+struct	_runp					/* Configuration vector					*/
 {
-	int		port;		/* Port for accept local connections			*/
-	ASC		host,		/* A host address for RPC communication			*/
-			dir,		/* A directory root to keep accumulated files		*/
-			cid,		/* A channel id string, used internally			*/
-			pipe_name;	/* Name of the Named pipe				*/
-	time_t		keep;		/* A time to keep torrent/*.dat files in seconds	*/
-	unsigned int	trace,		/* Produce extensible diagnostic output			*/
-			port_min,	/* Bottom border of rang listen ports for libTorrent	*/
-			port_max,	/* Top border of rang listen ports for libTorrent	*/
-			time_update;	/* Interval for update torrent files on RPC		*/
+	int		port;			/* Port for accept local connections			*/
+	ASC		host,			/* A host address for RPC communication			*/
+			dir,			/* A directory root to keep accumulated files		*/
+			cid,			/* A channel id string, used internally			*/
+			pipe_name;		/* Name of the Named pipe				*/
+	time_t		keep;			/* A time to keep torrent/*.dat files in seconds	*/
+	unsigned int	trace,			/* Produce extensible diagnostic output			*/
+			port_min,		/* Bottom border of rang listen ports for libTorrent	*/
+			port_max,		/* Top border of rang listen ports for libTorrent	*/
+			time_update;		/* Interval for update torrent files on RPC		*/
 }
 runp =
 {
 		6689,
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("%TEMP%\\torrent")},
+		{$ASCINI("")},
 		{$ASCINI("ch33")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		120,
@@ -113,28 +113,28 @@ const char _usage [] =
  */
 typedef struct proc_info
 {
-    DWORD	pid;						/* pid of process						*/
-    HANDLE	hProc;						/* Handle of process						*/
-
-    union							/* store descriptor of named pipe for Downloader or
-								network I/O channel for STM-Agent				*/
+    DWORD	pid;				/* pid of process						*/
+    HANDLE	hProc;				/* Handle of process						*/
+    
+    union					/* store descriptor of named pipe for Downloader or
+						network I/O channel for STM-Agent				*/
     {
 	    int chan;
 	    HANDLE hPipe;
     };
 
-    char	content_id[STMS_K_MAXCIDLEN+1];			/* content_id							*/
+    char	content_id[STMS_K_MAXCIDLEN+1];	/* content_id							*/
 } PROC_INFO;
 
-PROC_INFO downloader;						/* Contains information about STM-Downloader process		*/
-CONDITION_VARIABLE	restart_dloader_sign;			/* For sent signal to restart Downloader			*/
-CRITICAL_SECTION	dloader_start;				/* Synchronize monitor and main thread				*/
-HANDLE			hchld_proc[CHLD_COUNT];			/* Array for save handles of all child processes		*/
+PROC_INFO downloader;				/* Contains information about STM-Downloader process		*/
+CONDITION_VARIABLE	restart_dloader_sign;	/* For sent signal to restart Downloader			*/
+CRITICAL_SECTION	dloader_start;		/* Synchronize monitor and main thread				*/
+HANDLE			hchld_proc[CHLD_COUNT];	/* Array for save handles of all child processes		*/
 DWORD			hchl_count = 1;
 
-int exit_flag = 0;						/* Global working flag						*/
+int exit_flag = 0;				/* Global working flag						*/
 
-std::list<PROC_INFO> agents;					/* Contains list of child Agent processes and its content_id	*/
+std::list<PROC_INFO> agents;			/* Contains list of child Agent processes and its content_id	*/
 
 
 /*
@@ -284,8 +284,8 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcessA(
-		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Debug\\STM-Downloader.exe"),	// application name
-		//(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
+		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
+		(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -339,7 +339,7 @@ PROCESS_INFORMATION pi;
  */
 DWORD WINAPI child_monitor (void *arg)
 {
-DWORD dTimeout = 5000, status = 0;
+DWORD dTimeout = 1000, status = 0;
 int i;
 char cid[STMS_K_MAXCIDLEN + 1];
 
@@ -426,7 +426,17 @@ char cid[STMS_K_MAXCIDLEN + 1];
 					 */
 					strncpy(cid, it->content_id, STMS_K_MAXCIDLEN);						
 					agents.erase(it);
-					hchld_proc[i] = NULL;
+
+					/*
+					 * Reorganize handles array
+					 */
+					hchl_count--;
+					if ( i < hchl_count )
+					{	
+						hchld_proc[i] = hchld_proc[hchl_count];						
+						hchld_proc[hchl_count] = NULL;
+					}
+					else hchld_proc[i] = NULL;
 
 					/*
 					 * Find another agents with same content_id
@@ -523,8 +533,8 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
-		//(LPTSTR)TEXT("STM-Agent.exe"),	// application name
+		//(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
+		(LPTSTR)TEXT("STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -540,7 +550,6 @@ PROCESS_INFORMATION pi;
 	agent.chan = client_sock;
 	agent.hProc = pi.hProcess;	
 	hchld_proc[hchl_count++] = pi.hProcess;
-
 	agents.push_back(agent);
 
 	return $LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
@@ -572,30 +581,37 @@ int	len = sizeof(remote),		/* length of address structure          */
 char	buf[1024], *tmp;
 HANDLE	monitor_tid;			/* Monitor of Downloader process	*/
 SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
-
-	/*
-	 * Parse arguments
-	 */
-	if ( argc < 2 )
-		return usage();
-
+	
 	/*
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
 	
 	/*
-	 * Initialization of STM_Downloader control objects
+	 * Initialization of STM_Downloader control objects and child monitor Event
 	 */
 	memset(&downloader, 0, sizeof(PROC_INFO));	
 	InitializeConditionVariable(&restart_dloader_sign);
 	InitializeCriticalSection (&dloader_start);
-
+	
 	/*
 	 * Create a passive TCP-socket
 	 */
 	if ( create_and_listen(&sock, runp.port) != STS$K_SUCCESS )
 		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", runp.port);
+
+	/*
+	 * Construct a path for directory
+	 */
+	if ( !$ASCLEN(&runp.dir) )
+	{
+		/*
+		 * Get %TEMP%/%TMP% variable environment path if exist
+		 */
+		if ( (tmp = getenv("TEMP")) || (tmp = getenv("TMP")) )
+			$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "%s\\vcache", tmp);
+		else	$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "C:\\vcache");
+	}
 
 	/*
 	 * Create directory for store *.dat files
@@ -727,7 +743,9 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		}
 	}
 
-//	WaitForSingleObject(monitor_tid, INFINITE);
+	CloseHandle(downloader.hPipe);
+	exit_flag = 1;
+	WaitForSingleObject(monitor_tid, INFINITE);
 	closesocket(sock);
 	return 0;
 }
