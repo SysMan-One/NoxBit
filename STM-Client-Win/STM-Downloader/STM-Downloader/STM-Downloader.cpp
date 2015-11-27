@@ -42,7 +42,6 @@
  *
  *--
  */
-#include "stdafx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,7 +81,7 @@ struct	_runp				/* Configuration vector */
 runp =
 {
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("%TEMP%\\torrent")},
+		{$ASCINI(".\\vcache")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		180,
 		1,
@@ -371,14 +370,14 @@ std::vector<libtorrent::peer_info> peers;
 	if ( ths.empty() )
 		return STS$K_SUCCESS;
 
-//	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
-//		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
+	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
+		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 
 	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; ++th)
 	{
 		st = th->status();
 
-#ifdef	__TRACE__
+#ifdef	___TRACE__
 		$TRACE(__TFAC__ "#%-3d %-24s Size:%9I64d bytes  Dn:%9I64d (%8d b/s)  Up:%9I64d (%8d b/s)", i++,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
 
@@ -390,7 +389,7 @@ std::vector<libtorrent::peer_info> peers;
 			pi->total_download, pi->total_upload, pi->client.c_str() );
 #endif
 
-/*
+
 		tor_add_ptr = localtime((const time_t*)&st.added_time);
 		a_olen = sprintf(a_out, lfmt,
 				tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
@@ -408,11 +407,11 @@ std::vector<libtorrent::peer_info> peers;
 		/*
 		 * Output statistic of torrent
 		 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
-		 *
+		 */
 		printf("%d | %s | %I64d bytes | %.*s | %.*s | %s | %d byte/s | %I64d bytes | %d byte/s | %I64d bytes | %d | %d\n",
 				i++, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
 				st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
-*/
+
 		/*
 		 * Remove old torrent
 		 */
@@ -571,7 +570,6 @@ std::deque<alert*> alerts;
 	/*
 	 * Process command line arguments
 	 */
-	//memset(optstbl, 0, sizeof(optstbl));
 	__starlet$getparams(argc, argv, optstbl);	
 	
 	/*
@@ -600,7 +598,7 @@ std::deque<alert*> alerts;
 		//| alert::stats_notification
 		);
 
-	s.stop_dht();
+	s.start_dht();
 	s.start_lsd ();
 	s.start_natpmp ();
 	s.start_upnp ();
@@ -612,18 +610,25 @@ std::deque<alert*> alerts;
 	$TRACE(__TFAC__ "libTorrent session listening on port: %d", s.listen_port ());
 
 	session_settings settings = s.settings();
+	
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
 	settings.always_send_user_agent = true;
 	settings.announce_to_all_trackers = true;
 	settings.announce_to_all_tiers = true;
-	settings.torrent_connect_boost = 64;
+	settings.torrent_connect_boost = 32;
 
 	settings.upload_rate_limit = settings.download_rate_limit = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
 	settings.user_agent = "WIN_Client/built at " __DATE__ " " __TIME__ ;
+	settings.always_send_user_agent = true;
+
+	settings.choking_algorithm = session_settings::auto_expand_choker;
+	settings.disk_cache_algorithm = session_settings::avoid_readback;
+	settings.volatile_read_cache = false;
+	settings.mixed_mode_algorithm = session_settings::prefer_tcp;	
 
 #if 1
 	settings.enable_outgoing_utp = false;
@@ -632,10 +637,10 @@ std::deque<alert*> alerts;
 	settings.enable_incoming_tcp = true;
 #endif
 
-	settings.active_downloads = 32;
-	settings.active_seeds = 32;
+	settings.active_downloads = 16;
+	settings.active_seeds = 16;
 
-	settings.upnp_ignore_nonrouters = true;
+	settings.upnp_ignore_nonrouters = false;
 
 	s.set_settings(settings);
 

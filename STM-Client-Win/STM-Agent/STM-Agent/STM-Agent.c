@@ -32,7 +32,7 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runp			/* Configuration vector					*/
+struct	_runp				/* Configuration vector					*/
 {
 	ASC		cid,		/* A channel id string, used internally			*/
 			dir;		/* A directory root to keep accumulated files		*/
@@ -43,7 +43,7 @@ struct	_runp			/* Configuration vector					*/
 runp =
 {
 		{$ASCINI("ch33")},
-		{$ASCINI("%TEMP\\torrent")},
+		{$ASCINI(".\\vcache")},
 		1,
 		-1
 };
@@ -65,7 +65,7 @@ const char _usage [] =
 	"  options:	-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
 	"		-trace		- additional tracing\n"
-	"example:	-dir=C:\temp -trace=1\n"
+	"example:	-dir=C:\\temp -trace=1\n"
 
 
 };
@@ -220,7 +220,7 @@ CRITICAL_SECTION read_crsec;
  */
 DWORD WINAPI scan_dir (void *arg)
 {	
-char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, DirSpec[MAX_PATH], szBuffer[1024 * 128], 
+char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], szBuffer[1024 * 128], 
 	szFileName[MAX_PATH] = {0}, buf [32], *cp;
 int	length, fd, wd, status = 0, i, fseq = 0;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
@@ -233,13 +233,13 @@ DWORD	BytesReturned, dwOffset = 0;
 	/*
 	 * Make a directory specification (construct files filter)
 	 */
-	memset(&DirSpec, 0 , sizeof(DirSpec));
-	sprintf(DirSpec, "%s\\*.dat", dirname);
+	memset(&PathMask, 0 , sizeof(PathMask));
+	sprintf(PathMask, "%s\\%s*.dat", dirname, $ASCPTR(&runp.cid));
 
 	/*
 	 * Scan given directory for *.dat files ...
 	 */
-	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(DirSpec, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
+	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
 		return $LOG(exit_flag = STS$K_ERROR, "[%d/%s] : FindFirstFile('%s') failure : %d", pid, $ASCPTR(&runp.cid), dirname, status);
 		
 	/* 
@@ -250,8 +250,8 @@ DWORD	BytesReturned, dwOffset = 0;
 		/*
 		 * Looking for <cid>*.dat files 
 		 */
-		if ( strnicmp(fspec.cFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
-			continue;
+	//	if ( strnicmp(fspec.cFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
+	//		continue;
 
 		/* 
 		 * Is the current file oldest then previous ? 
@@ -370,7 +370,7 @@ DWORD	BytesReturned, dwOffset = 0;
 		} while (pInfo->NextEntryOffset != 0);
 	}
 
-	return $LOG(STS$K_INFO, "[%d/%s] : Scanning thread for '%s' was stopped, status = %d, exit_flag = %d",
+	return exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Scanning thread for '%s' was stopped, status = %d, exit_flag = %d",
 		pid, $ASCPTR(&runp.cid), dirname, status, exit_flag);
 }
 
@@ -409,7 +409,7 @@ struct _stm_buf	*sbuf;
 	if ( send(client_sock, ans, sizeof(ans), 0) != sizeof(ans) )
 	{
 		closesocket(client_sock);
-		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
 	}
 
 	/*

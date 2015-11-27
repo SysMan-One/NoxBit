@@ -662,7 +662,13 @@ std::deque<alert*> alerts;
 	//settings.broadcast_lsd = true;
 	settings.user_agent = "Linux_client/built at " __DATE__ " " __TIME__ ;
 
-#if 1
+
+	settings.choking_algorithm = session_settings::auto_expand_choker;
+	settings.disk_cache_algorithm = session_settings::avoid_readback;
+	settings.volatile_read_cache = false;
+	settings.mixed_mode_algorithm = session_settings::prefer_tcp;
+
+#if 0
 	settings.enable_outgoing_utp = false;
 	settings.enable_incoming_utp = false;
 	settings.enable_outgoing_tcp = true;
