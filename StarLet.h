@@ -36,6 +36,7 @@
 **	24-NOV-2015	RRL	Fixed '\' and "\" -> '\\' and "\\"
 **	25-NOV-2015	RRL	Added __starlet$setlogfile () routine to set default file is supposed to be used for
 **				output in the $TRACE/$LOG/$DUMPHEX routines.
+**	27-NOV-2015	RRL	Added __starlet$pattern_match() declaration.
 **
 **
 */
@@ -824,6 +825,7 @@ typedef struct _opts	{
 
 int	__starlet$getparams	(int, char *[], OPTS *);
 int	__starlet$setlogfile	(const char *);
+int	__starlet$pattern_match	(char * str$, char * pattern$);
 
 
 #ifndef	WIN32

@@ -22,6 +22,7 @@
 **	25-NOV-2015	RRL	Added __starlet$setlogfile () routine to set default file is supposed to be used for
 **				output in the $TRACE/$LOG/$DUMPHEX routines;
 **				changed $TRACE/$LOG/$DUMPHEX routines to use 'logoutput' global file handler.
+**	27-NOV-2015	RRL	Added (stole from VMS Source listings) __starlet$pattern_match().
 **
 **
 */
@@ -498,6 +499,135 @@ int	__starlet$setlogfile	(
 
 
 
+/*
+	http://starlet.deltatelecom.ru/ovms82src/debug/lis/strings.lis
+
+                                Source Listing                  19-NOV-2004 08:39:18  Compaq C V6.5-001-48BCD           Page 42
+                                                                 4-MAR-2003 15:31:10  $1$DGA1016:[DEBUG_2.SRC]STRINGS.C;1
+*/
+
+/*++***********************************************************************/
+/*
+ * FUNCTION : C_STR$pattern_match
+ *
+ * FUNCTIONALITY :
+ *  This function is passed a pattern and a string to match against the
+ *  pattern.  The pattern may contain wildcards (*,%), where '*' matches
+ *  0 or more occurrences of anything, and '%' matches any one character.
+ *  In addition, a '\' in the pattern string will translate the next
+ *  character as literal.  This is a recursive routine.
+ *
+ * COMMUNICATION :
+ *
+ *  PROTOTYPE/PARAMETERS :
+ *      (see below)
+ *
+ *  RETURN VALUE :
+ *      int : success or failure
+ *
+ *  ERROR HANDLING :
+ *
+ * ALGORITHM :
+ *  establish a pointer to the first character in the magic string
+ *  and a pointer to the first character in the text string.
+ *
+ *   while there are still characters:
+ *    If the current character in the magic string is not a wild card
+ *    and they are different, then declare it a mismatch.  If they
+ *    point to identical characters, then advance each pointer by one
+ *    and go aroung the loop again.
+ *
+ *    If the magic string pointer points at a WILD_PERCENT, then advance
+ *    both pointers, regardless of what's in the test string.
+ *
+ *    If the magic pointer points to WILD_STAR, then try matching the
+ *    rest of the magic string at each character position in the text
+ *    string by calling C_STR$pattern_match (i.e. this function)
+ *    recursively.  If any of those succeed then declare this one a success.
+ *
+ * CAVEATS :
+ *  (1) pattern$ is assumed to be preprocessed, i.e, * replaced by WILD_STAR,
+ *     '%' replaced by WILD_PERCENT, '\<character>' by '<character>', etc.
+ *
+ *  (2) str$, however, is LITERAL, ie, it does not have wildcards or
+ *      '\<character>', etc.  *, %, and \ are given no special treatment.
+ *
+ * HISTORY :
+ *
+ *  V0 - V7
+ *
+ *  12-JUL-89   A. Seigel
+ *      (1) Created this function.
+ *
+ *  11-SEP-89   A. Seigel
+ *      (1) Fixed bug with literals (\) in pattern$.
+ *
+
+                       Source Listing                  19-NOV-2004 08:39:18  Compaq C V6.5-001-48BCD           Page 43
+                                                        4-MAR-2003 15:31:10  $1$DGA1016:[DEBUG_2.SRC]STRINGS.C;1
+
+ *  V8
+ *
+ *  24-MAY-1990        J. Bell
+ *      (1) ANSI-ized declaration.
+ *
+ *
+ *	27-NOV-2015	RRL	Some reformating.
+ */
+/*--***********************************************************************/
+
+#define WILD_PERCENT	'%'
+#define WILD_STAR	'*'
+
+
+
+int	__starlet$pattern_match	(
+		char	*	str$,        /* A LITERAL string to match */
+		char	*	pattern$     /* Pattern, with potential wildcards (*,%) to * match the string.*/
+				)
+{
+int done = FALSE, matched_to_eos;
+
+	while ( (*pattern$) && (!done) && (((*str$) && ( (*pattern$ == WILD_STAR))) || (*str$)) )
+		{
+		switch (*pattern$)
+			{
+			case WILD_STAR:
+				pattern$++;
+				matched_to_eos = FALSE;
+
+				while ( (*str$) && (!( matched_to_eos = __starlet$pattern_match (str$++, pattern$))) );
+
+				if ( matched_to_eos )
+					{
+					while ( *(str$++) );
+					while ( *(pattern$++) );
+					}
+				break;
+
+			case WILD_PERCENT:
+				pattern$++;	str$++;
+				break;
+
+			/*            case '\\':*/
+			/*                pattern$++;*/
+
+			default:
+				if (*str$ == *pattern$)
+					{
+					pattern$++;	str$++;
+					}
+				else	done = TRUE;
+			}
+		}
+
+	while ( *(pattern$++) == WILD_STAR);
+
+	return ( (*str$ == '\0') && (*pattern$ == '\0') );
+}
+/******************* end of C_STR$pattern_match *******************/
+
+
 #ifndef	WIN32
 #pragma GCC diagnostic pop
 #endif
@@ -531,7 +661,7 @@ DWORD WINAPI worker(void * arg)
 int	status, count, i;
 struct _stm_buf	* sbuf;
 
-	$LOG(STS$K_INFO, "tid:%08x running ...", GetCurrentThreadId());
+	$LOG(STS$K_INFO, "tid : %08x running ...", GetCurrentThreadId());
 
 	for (i = 0; ;i++)
 	{
@@ -551,6 +681,14 @@ int main (int argc, char *argv[])
 {
 int count, i;
 HANDLE scan_tid;
+
+
+	/*
+	**
+	*/
+	i = __starlet$pattern_match("Hello World!!!", "*llo*");
+
+
 
 
 	__starlet$getparams(argc, argv, opts);
