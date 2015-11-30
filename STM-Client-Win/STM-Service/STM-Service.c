@@ -10,8 +10,10 @@
  *  CREATION DATE: 03-NOV-2015
  *
  *  MODIFICATION HISTORY:
- *	26-NOV-2015	Initial coding.
- *	27-NOV-2015	Removed unused stuff.
+ *	26-NOV-2015	RRL	Initial coding.
+ *	27-NOV-2015	RRL	Removed unused stuff.
+ *	30-NOV-2015	RRL	Set service as "Autostart" during installing with "-install" command;
+ *				removed stuff related to event notification of state of child process.
  *--
  */
 #include	<windows.h>
@@ -51,16 +53,6 @@ struct security_attributes	sa;
 char		command_line[MAX_PATH],
 		log_fspec[MAX_PATH];
 DWORD		port = 0;
-
-
-/*
- * This event is initially created in the non-signaled
- * state.  It will transition to the signaled state when
- * we have received a terminate signal from the Service
- * Control Manager which will cause an asynchronous call
- * of ServiceStop below.
- */
-#define EXIT_EVENT_NAME "StarLet-TV_exit_1"
 
 /*
  * Which registry key in HKLM should
@@ -193,8 +185,8 @@ DWORD	exit_code = 0;
 					exe_path, command_line, exit_code, exit_code);
 			}
 		else	{
-			MSG(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x, tid=0x%x",
-				exe_path, command_line, proc_info.dwProcessId, proc_info.dwThreadId);
+			MSG(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
+				exe_path, command_line, proc_info.dwProcessId, proc_info.dwProcessId, proc_info.dwThreadId, proc_info.dwThreadId);
 
 			return	1;
 			}
@@ -226,8 +218,8 @@ DWORD	exit_code = 0;
 		MSG (M_SYSERR, "CreateProcess failed, exe='%s', cmdline='%s'", exe_path, command_line);
 		}
 	else	{
-		MSG(M_INFO, "Created process , exe='%s', cmdline='%s', pid=0x%x, tid=0x%x", 
-			exe_path, command_line, proc_info.dwProcessId, proc_info.dwThreadId);
+		MSG(M_INFO, "Created process , exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
+			exe_path, command_line, proc_info.dwProcessId, proc_info.dwProcessId, proc_info.dwThreadId, proc_info.dwThreadId);
 		}
 
 	/*
@@ -250,7 +242,6 @@ char	error_format_str[] = "Error querying registry key of type REG_SZ: HKLM\\" R
 	*cp;
 
 HKEY stms_key;
-WIN32_FIND_DATA find_obj;
 char	buf[MAX_PATH];
 
 	ResetError ();
@@ -258,24 +249,6 @@ char	buf[MAX_PATH];
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
 		MSG (M_ERR, "ReportStatusToSCMgr #1 failed");
-		goto finish;
-		}
-
-	/*
-	* Create our exit event
-	*/
-	if ( !(exit_event = create_event (EXIT_EVENT_NAME, false, false, true)) )
-		{
-		MSG (M_ERR, "CreateEvent failed");
-		goto finish;
-		}	
-
-	/*
-	* If exit event is already signaled, it means we were not  shut down properly.
-	*/
-	if ( WaitForSingleObject (exit_event, 0) != WAIT_TIMEOUT )
-		{
-		MSG (M_ERR, "Exit event is already signaled -- we were not shut down properly");
 		goto finish;
 		}
 
@@ -330,7 +303,7 @@ char	buf[MAX_PATH];
 		}
 
 
-	stms_snprintf (command_line, MAX_PATH, "--service %s 1 ", EXIT_EVENT_NAME, find_obj.cFileName);
+	//stms_snprintf (command_line, MAX_PATH, "--service %s 1 ", EXIT_EVENT_NAME, find_obj.cFileName);
 
 	/* Make security attributes struct for logfile handle so it can be inherited. */
 	if ( !init_security_attributes_allow_all (&sa) )

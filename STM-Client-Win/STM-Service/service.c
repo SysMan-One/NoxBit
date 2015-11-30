@@ -31,13 +31,13 @@ FUNCTIONS:
 
 #include "config-msvc.h"
 
-#include <windows.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <process.h>
-#include <tchar.h>
+#include	<windows.h>
+#include	<stdio.h>
+#include	<stdlib.h>
+#include	<process.h>
+#include	<tchar.h>
 
-#include "service.h"
+#include	"service.h"
 
 // internal variables
 SERVICE_STATUS          ssStatus;       // current status of the service
@@ -76,55 +76,48 @@ LPTSTR GetLastErrorText( LPTSTR lpszBuf, DWORD dwSize );
 //
 int __cdecl main(int argc, char **argv)
 {
-   SERVICE_TABLE_ENTRY dispatchTable[] =
-   {
-      { TEXT(SZSERVICENAME), (LPSERVICE_MAIN_FUNCTION)service_main},
-      { NULL, NULL}
-   };
+SERVICE_TABLE_ENTRY dispatchTable[] = {
+	{ TEXT(SZSERVICENAME), (LPSERVICE_MAIN_FUNCTION)service_main},
+	{ NULL, NULL} };
 
-   if ( (argc > 1) &&
-        ((*argv[1] == '-') || (*argv[1] == '/')) )
-   {
-      if ( _stricmp( "install", argv[1]+1 ) == 0 )
-      {
-         return CmdInstallService();
-      }
-      else if ( _stricmp( "remove", argv[1]+1 ) == 0 )
-      {
-         return CmdRemoveService();
-      }
-	  else if ( _stricmp( "start", argv[1]+1 ) == 0)
-	  {
-		  return CmdStartService();
-      }
-      else if ( _stricmp( "debug", argv[1]+1 ) == 0 )
-      {
-         bDebug = TRUE;
-         CmdDebugService(argc, argv);
-      }
-      else
-      {
-         goto dispatch;
-      }
-      return 0;
-   }
+	if ( (argc > 1) && ((*argv[1] == '-') || (*argv[1] == '/')) )
+		{
+		if ( !_stricmp( "install", argv[1] + 1 ) )
+			return CmdInstallService();
 
-   // if it doesn't match any of the above parameters
-   // the service control manager may be starting the service
-   // so we must call StartServiceCtrlDispatcher
-   dispatch:
-   // this is just to be friendly
-   printf( "%s -install          to install the service\n", SZAPPNAME );
-   printf( "%s -start			 to start the service\n", SZAPPNAME );
-   printf( "%s -remove           to remove the service\n", SZAPPNAME );
-   printf( "%s -debug <params>   to run as a console app for debugging\n", SZAPPNAME );
-   printf( "\nStartServiceCtrlDispatcher being called.\n" );
-   printf( "This may take several seconds.  Please wait.\n" );
+		if ( !_stricmp( "remove", argv[1] + 1 ) )
+			return CmdRemoveService();
 
-   if (!StartServiceCtrlDispatcher(dispatchTable))
-      AddToMessageLog(MSG_FLAGS_ERROR, TEXT("StartServiceCtrlDispatcher failed."));
+		if ( !_stricmp( "start", argv[1] + 1 ) )
+			return CmdStartService();
 
-   return 0;
+		if ( !_stricmp( "debug", argv[1] + 1 ) )
+			{
+			bDebug = TRUE;
+			CmdDebugService(argc, argv);
+			}
+		else	goto dispatch;
+
+		return 0;
+		}
+
+	// if it doesn't match any of the above parameters
+	// the service control manager may be starting the service
+	// so we must call StartServiceCtrlDispatcher
+dispatch:
+
+	// this is just to be friendly
+	printf( "%s -install          to install the service\n", SZAPPNAME );
+	printf( "%s -start			 to start the service\n", SZAPPNAME );
+	printf( "%s -remove           to remove the service\n", SZAPPNAME );
+	printf( "%s -debug <params>   to run as a console app for debugging\n", SZAPPNAME );
+	printf( "\nStartServiceCtrlDispatcher being called.\n" );
+	printf( "This may take several seconds.  Please wait.\n" );
+
+	if (!StartServiceCtrlDispatcher(dispatchTable))
+		AddToMessageLog(MSG_FLAGS_ERROR, TEXT("StartServiceCtrlDispatcher failed."));
+
+	return 0;
 }
 
 
@@ -258,36 +251,29 @@ BOOL ReportStatusToSCMgr(DWORD dwCurrentState,
                          DWORD dwWin32ExitCode,
                          DWORD dwWaitHint)
 {
-   static DWORD dwCheckPoint = 1;
-   BOOL fResult = TRUE;
+static DWORD dwCheckPoint = 1;
+BOOL fResult = TRUE;
 
 
-   if ( !bDebug ) // when debugging we don't report to the SCM
-   {
-      if (dwCurrentState == SERVICE_START_PENDING)
-         ssStatus.dwControlsAccepted = 0;
-      else
-         ssStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP;
+	if ( !bDebug ) // when debugging we don't report to the SCM
+		{
+		ssStatus.dwControlsAccepted = (dwCurrentState == SERVICE_START_PENDING) ? 0 : SERVICE_ACCEPT_STOP;
 
-      ssStatus.dwCurrentState = dwCurrentState;
-      ssStatus.dwWin32ExitCode = dwWin32ExitCode;
-      ssStatus.dwWaitHint = dwWaitHint;
+		ssStatus.dwCurrentState = dwCurrentState;
+		ssStatus.dwWin32ExitCode = dwWin32ExitCode;
+		ssStatus.dwWaitHint = dwWaitHint;
 
-      if ( ( dwCurrentState == SERVICE_RUNNING ) ||
-           ( dwCurrentState == SERVICE_STOPPED ) )
-         ssStatus.dwCheckPoint = 0;
-      else
-         ssStatus.dwCheckPoint = dwCheckPoint++;
+		ssStatus.dwCheckPoint = ( ( dwCurrentState == SERVICE_RUNNING ) ||  ( dwCurrentState == SERVICE_STOPPED ) ) 
+			? 0 : dwCheckPoint++;
 
 
-      // Report the status of the service to the service control manager.
-      //
-      if (!(fResult = SetServiceStatus( sshStatusHandle, &ssStatus)))
-      {
-         AddToMessageLog(MSG_FLAGS_ERROR, TEXT("SetServiceStatus"));
-      }
-   }
-   return fResult;
+		// Report the status of the service to the service control manager.
+		//
+		if (!(fResult = SetServiceStatus( sshStatusHandle, &ssStatus)))
+			AddToMessageLog(MSG_FLAGS_ERROR, TEXT("SetServiceStatus"));
+	}
+
+	return fResult;
 }
 
 
@@ -307,47 +293,42 @@ BOOL ReportStatusToSCMgr(DWORD dwCurrentState,
 //
 void AddToMessageLog(DWORD flags, LPTSTR lpszMsg)
 {
-   TCHAR szMsg [(sizeof(SZSERVICENAME) / sizeof(TCHAR)) + 100 ];
-   HANDLE  hEventSource;
-   LPCSTR  lpszStrings[2];
+TCHAR szMsg [(sizeof(SZSERVICENAME) / sizeof(TCHAR)) + 100 ];
+HANDLE  hEventSource;
+LPCSTR  lpszStrings[2];
 
-   if ( !bDebug )
-   {
-     if (flags & MSG_FLAGS_SYS_CODE)
-      dwErr = GetLastError();
-     else
-       dwErr = 0;
+	if ( !bDebug )
+		{
+		dwErr = (flags & MSG_FLAGS_SYS_CODE) ?  GetLastError() : 0;
 
-      // Use event logging to log the error.
-      //
-      hEventSource = RegisterEventSource(NULL, TEXT(SZSERVICENAME));
+		// Use event logging to log the error.
+		//
+		hEventSource = RegisterEventSource(NULL, TEXT(SZSERVICENAME));
 
-      _stprintf(szMsg, TEXT("%s error: %d"), TEXT(SZSERVICENAME), (int)dwErr);
-      lpszStrings[0] = szMsg;
-      lpszStrings[1] = lpszMsg;
+		_stprintf(szMsg, TEXT("%s error: %d"), TEXT(SZSERVICENAME), (int)dwErr);
+		lpszStrings[0] = szMsg;
+		lpszStrings[1] = lpszMsg;
 
-      if (hEventSource != NULL)
-      {
-         ReportEvent(hEventSource, // handle of event source
-		     // event type
-                     (flags & MSG_FLAGS_ERROR)
-		       ? EVENTLOG_ERROR_TYPE : EVENTLOG_INFORMATION_TYPE,
-                     0,                    // event category
-                     0,                    // event ID
-                     NULL,                 // current user's SID
-                     2,                    // strings in lpszStrings
-                     0,                    // no bytes of raw data
-                     lpszStrings,          // array of error strings
-                     NULL);                // no raw data
+		if (hEventSource != NULL)
+			{
+			ReportEvent(hEventSource, // handle of event source		
+				(flags & MSG_FLAGS_ERROR) ? EVENTLOG_ERROR_TYPE : EVENTLOG_INFORMATION_TYPE, // event type
+				0,                    // event category
+				0,                    // event ID
+				NULL,                 // current user's SID
+				2,                    // strings in lpszStrings
+				0,                    // no bytes of raw data
+				lpszStrings,          // array of error strings
+				NULL);                // no raw data
 
-         (VOID) DeregisterEventSource(hEventSource);
-      }
-   }
+			(VOID) DeregisterEventSource(hEventSource);
+			}
+		}
 }
 
 void ResetError (void)
 {
-  dwErr = 0;
+	dwErr = 0;
 }
 
 ///////////////////////////////////////////////////////////////////
@@ -371,62 +352,60 @@ void ResetError (void)
 //
 int CmdInstallService()
 {
-   SC_HANDLE   schService;
-   SC_HANDLE   schSCManager;
+SC_HANDLE   schService;
+SC_HANDLE   schSCManager;
+TCHAR szPath[512];
+int ret = 0;
 
-   TCHAR szPath[512];
+	if ( GetModuleFileName( NULL, szPath+1, 510 ) == 0 )
+		{
+		_tprintf(TEXT("Unable to install %s - %s\n"), TEXT(SZSERVICEDISPLAYNAME), GetLastErrorText(szErr, 256));
+		return 1;
+		}
 
-   int ret = 0;
+	szPath[0] = '\"';
+	strcat(szPath, "\"");
 
-   if ( GetModuleFileName( NULL, szPath+1, 510 ) == 0 )
-   {
-      _tprintf(TEXT("Unable to install %s - %s\n"), TEXT(SZSERVICEDISPLAYNAME), GetLastErrorText(szErr, 256));
-      return 1;
-   }
-   szPath[0] = '\"';
-   strcat(szPath, "\"");
-
-   schSCManager = OpenSCManager(
-                               NULL,                   // machine (NULL == local)
-                               NULL,                   // database (NULL == default)
+	schSCManager = OpenSCManager( NULL,	// machine (NULL == local)
+                               NULL,		// database (NULL == default)
                                SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE  // access required
                                );
-   if ( schSCManager )
-   {
-      schService = CreateService(
-                                schSCManager,               // SCManager database
-                                TEXT(SZSERVICENAME),        // name of service
-                                TEXT(SZSERVICEDISPLAYNAME), // name to display
-                                SERVICE_QUERY_STATUS,         // desired access
-                                SERVICE_WIN32_OWN_PROCESS,  // service type
-				SERVICE_DEMAND_START,        // start type -- alternative: SERVICE_AUTO_START
-                                SERVICE_ERROR_NORMAL,       // error control type
-                                szPath,                     // service's binary
-                                NULL,                       // no load ordering group
-                                NULL,                       // no tag identifier
+	if ( schSCManager )
+		{
+		schService = CreateService( schSCManager,	// SCManager database
+                                TEXT(SZSERVICENAME),		// name of service
+                                TEXT(SZSERVICEDISPLAYNAME),	// name to display
+                                SERVICE_QUERY_STATUS,		// desired access
+                                SERVICE_WIN32_OWN_PROCESS,	// service type
+
+				SERVICE_AUTO_START, 
+				//SERVICE_DEMAND_START,		// start type -- alternative: SERVICE_AUTO_START
+                                SERVICE_ERROR_NORMAL,		// error control type
+                                szPath,				// service's binary
+                                NULL,				// no load ordering group
+                                NULL,				// no tag identifier
                                 NULL,				//TEXT(SZDEPENDENCIES),       // dependencies
-                                NULL,                       // LocalSystem account
-                                NULL);                      // no password
+                                NULL,				// LocalSystem account
+                                NULL);				// no password
 
-      if ( schService )
-      {
-         _tprintf(TEXT("%s installed.\n"), TEXT(SZSERVICEDISPLAYNAME) );
-         CloseServiceHandle(schService);
-      }
-      else
-      {
-         _tprintf(TEXT("CreateService failed - %s\n"), GetLastErrorText(szErr, 256));
-	 ret = 1;
-      }
+		if ( schService )
+			{
+			_tprintf(TEXT("%s installed.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+			 CloseServiceHandle(schService);
+			}
+		 else	{
+			_tprintf(TEXT("CreateService failed - %s\n"), GetLastErrorText(szErr, 256));
+			ret = 1;
+			}
 
-      CloseServiceHandle(schSCManager);
-   }
-   else
-     {
-      _tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
-       ret = 1;
-     }
-   return ret;
+		CloseServiceHandle(schSCManager);
+		}
+	else	{
+	      _tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
+	       ret = 1;
+		}
+
+	return ret;
 }
 
 //
@@ -444,49 +423,37 @@ int CmdInstallService()
 
 int CmdStartService()
 {
-  int ret = 0;
+int ret = 0;
+SC_HANDLE schSCManager;
+SC_HANDLE schService;
 
-  SC_HANDLE schSCManager;
-  SC_HANDLE schService;
+	// Open a handle to the SC Manager database. 
+	if ( ! (schSCManager = OpenSCManager( NULL, NULL, SC_MANAGER_ALL_ACCESS)) )
+		{
+		_tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
+		ret = 1;
+		}
 
-
-    // Open a handle to the SC Manager database. 
-    schSCManager = OpenSCManager( 
-       NULL,                    // local machine 
-       NULL,                    // ServicesActive database 
-       SC_MANAGER_ALL_ACCESS);  // full access rights 
-   
-    if (NULL == schSCManager) {
-       _tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
-       ret = 1;
-    }
-
-    schService = OpenService( 
-        schSCManager,          // SCM database 
-        SZSERVICENAME,         // service name
-        SERVICE_ALL_ACCESS); 
-
-    if (schService == NULL) {
-      _tprintf(TEXT("OpenService failed - %s\n"), GetLastErrorText(szErr,256));
-       ret = 1;
-    }
+	if ( !(schService = OpenService( schSCManager, SZSERVICENAME, SERVICE_ALL_ACCESS)) )
+		{
+		_tprintf(TEXT("OpenService failed - %s\n"), GetLastErrorText(szErr,256));
+		ret = 1;
+		}
  
-    if (!StartService(
-            schService,  // handle to service 
-            0,           // number of arguments 
-            NULL) )      // no arguments 
-    {
-      _tprintf(TEXT("StartService failed - %s\n"), GetLastErrorText(szErr,256));
-       ret = 1;
-    }
-    else
-	{
+	if ( !StartService ( schService, 0, NULL) )
+		{
+		_tprintf(TEXT("StartService failed - %s\n"), GetLastErrorText(szErr,256));
+		ret = 1;
+		}
+	else	{
 		_tprintf(TEXT("Service Started\n"));
-       ret = 0;
-	}
-    CloseServiceHandle(schService); 
-    CloseServiceHandle(schSCManager);
-    return ret;
+		ret = 0;
+		}
+
+	CloseServiceHandle(schService); 
+	CloseServiceHandle(schSCManager);
+
+	return ret;
 }
 
 //
@@ -504,17 +471,11 @@ int CmdStartService()
 //
 int CmdRemoveService()
 {
-   SC_HANDLE   schService;
-   SC_HANDLE   schSCManager;
+SC_HANDLE   schService;
+SC_HANDLE   schSCManager;
+int ret = 0;
 
-   int ret = 0;
-
-   schSCManager = OpenSCManager(
-                               NULL,                   // machine (NULL == local)
-                               NULL,                   // database (NULL == default)
-                               SC_MANAGER_CONNECT   // access required
-                               );
-   if ( schSCManager )
+	if ( schSCManager = OpenSCManager (NULL, NULL, SC_MANAGER_CONNECT) )
    {
       schService = OpenService(schSCManager, TEXT(SZSERVICENAME), DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS);
 
@@ -600,32 +561,30 @@ int CmdRemoveService()
 //
 void CmdDebugService(int argc, char ** argv)
 {
-   DWORD dwArgc;
-   LPTSTR *lpszArgv;
+DWORD dwArgc;
+LPTSTR *lpszArgv;
 
 #ifdef UNICODE
-   lpszArgv = CommandLineToArgvW(GetCommandLineW(), &(dwArgc) );
-   if (NULL == lpszArgv)
-   {
-       // CommandLineToArvW failed!!
-       _tprintf(TEXT("CmdDebugService CommandLineToArgvW returned NULL\n"));
-       return;
-   }
+	   lpszArgv = CommandLineToArgvW(GetCommandLineW(), &(dwArgc) );
+	   if (NULL == lpszArgv)
+		{
+	       // CommandLineToArvW failed!!
+	       _tprintf(TEXT("CmdDebugService CommandLineToArgvW returned NULL\n"));
+	       return;
+		}
 #else
-   dwArgc   = (DWORD) argc;
-   lpszArgv = argv;
+	   dwArgc   = (DWORD) argc;
+	   lpszArgv = argv;
 #endif
 
-   _tprintf(TEXT("Debugging %s.\n"), TEXT(SZSERVICEDISPLAYNAME));
-
-   SetConsoleCtrlHandler( ControlHandler, TRUE );
-
-   ServiceStart( dwArgc, lpszArgv );
+	_tprintf(TEXT("Debugging %s.\n"), TEXT(SZSERVICEDISPLAYNAME));
+	SetConsoleCtrlHandler( ControlHandler, TRUE );
+	ServiceStart( dwArgc, lpszArgv );
 
 #ifdef UNICODE
 // Must free memory allocated for arguments
 
-   GlobalFree(lpszArgv);
+	GlobalFree(lpszArgv);
 #endif // UNICODE
 
 }
@@ -647,17 +606,18 @@ void CmdDebugService(int argc, char ** argv)
 //
 BOOL WINAPI ControlHandler ( DWORD dwCtrlType )
 {
-   switch ( dwCtrlType )
-   {
-   case CTRL_BREAK_EVENT:  // use Ctrl+C or Ctrl+Break to simulate
-   case CTRL_C_EVENT:      // SERVICE_CONTROL_STOP in debug mode
-      _tprintf(TEXT("Stopping %s.\n"), TEXT(SZSERVICEDISPLAYNAME));
-      ServiceStop();
-      return TRUE;
-      break;
+	switch ( dwCtrlType )
+		{
+		   case CTRL_BREAK_EVENT:  // use Ctrl+C or Ctrl+Break to simulate
+		   case CTRL_C_EVENT:      // SERVICE_CONTROL_STOP in debug mode
+			      _tprintf(TEXT("Stopping %s.\n"), TEXT(SZSERVICEDISPLAYNAME));
+			      ServiceStop();
+				return TRUE;
+				break;
 
-   }
-   return FALSE;
+		}
+
+	return FALSE;
 }
 
 //
@@ -676,28 +636,22 @@ BOOL WINAPI ControlHandler ( DWORD dwCtrlType )
 //
 LPTSTR GetLastErrorText( LPTSTR lpszBuf, DWORD dwSize )
 {
-   DWORD dwRet;
-   LPTSTR lpszTemp = NULL;
+DWORD dwRet;
+LPTSTR lpszTemp = NULL;
 
-   dwRet = FormatMessage( FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |FORMAT_MESSAGE_ARGUMENT_ARRAY,
-                          NULL,
-                          GetLastError(),
-                          LANG_NEUTRAL,
-                          (LPTSTR)&lpszTemp,
-                          0,
-                          NULL );
+	dwRet = FormatMessage( FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |FORMAT_MESSAGE_ARGUMENT_ARRAY,
+                          NULL, GetLastError(), LANG_NEUTRAL, (LPTSTR)&lpszTemp, 0, NULL );
 
-   // supplied buffer is not long enough
-   if ( !dwRet || ( (long)dwSize < (long)dwRet+14 ) )
-      lpszBuf[0] = TEXT('\0');
-   else
-   {
-      lpszTemp[lstrlen(lpszTemp)-2] = TEXT('\0');  //remove cr and newline character
-      _stprintf( lpszBuf, TEXT("%s (0x%x)"), lpszTemp, (int)GetLastError() );
-   }
+	// supplied buffer is not long enough
+	if ( !dwRet || ( (long)dwSize < (long)dwRet+14 ) )
+		lpszBuf[0] = TEXT('\0');
+	else	{
+		lpszTemp[lstrlen(lpszTemp)-2] = TEXT('\0');  //remove cr and newline character
+		_stprintf( lpszBuf, TEXT("%s (0x%x)"), lpszTemp, (int) GetLastError() );
+		}
 
-   if ( lpszTemp )
-      LocalFree((HLOCAL) lpszTemp );
+	if ( lpszTemp )
+		LocalFree((HLOCAL) lpszTemp );
 
-   return lpszBuf;
+	return lpszBuf;
 }
