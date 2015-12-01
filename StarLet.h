@@ -37,7 +37,7 @@
 **	25-NOV-2015	RRL	Added __starlet$setlogfile () routine to set default file is supposed to be used for
 **				output in the $TRACE/$LOG/$DUMPHEX routines.
 **	27-NOV-2015	RRL	Added __starlet$pattern_match() declaration.
-**
+**	 1-DEC-2015	RRL	Fixed bug with inconsistency of returned values by $REMQ* macros due checking entries count w/o covering by lock.
 **
 */
 
@@ -391,15 +391,21 @@ ENTRY *	_entleft, * _entright = NULL;
 	if ( !_que || !ent || !count )
 		return	SS$_ACCVIO;
 
-	if ( !(*count = _que->count) )
-		return LIB$_QUEWASEMP;
-
 	/*
 	 * Acquire lock
 	 */
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
 		return	SS$_CANCEL;
 
+	if ( !(*count = _que->count) )
+		{
+		__starlet$unlockspin(&_que->lock);
+		return LIB$_QUEWASEMP;
+		}
+
+	/*
+	** Main work ...
+	*/
 	if ( _entright = _que->tail )
 		{
 		if ( _entleft = _entright->left )
@@ -450,15 +456,21 @@ ENTRY *	_entleft = NULL, * _entright;
 	if ( !_que || !ent || !count )
 		return	SS$_ACCVIO;
 
-	if ( !(*count = _que->count) )
-		return LIB$_QUEWASEMP;
-
 	/*
 	 * Acquire lock
 	 */
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
 		return	SS$_CANCEL;
 
+	if ( !(*count = _que->count) )
+		{
+		__starlet$unlockspin(&_que->lock);
+		return LIB$_QUEWASEMP;
+		}
+
+	/*
+	** Main work ...
+	*/
 	if ( _entleft = _que->head )
 		{
 		if ( _entright = _entleft->right )
@@ -511,14 +523,17 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	if ( !_que || !ent )
 		return	SS$_ACCVIO;
 
-	if ( !(_que->count) )
-		return LIB$_QUEWASEMP;
-
 	/*
 	 * Acquire lock
 	 */
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
 		return	SS$_CANCEL;
+
+	if ( !(_que->count) )
+		{
+		__starlet$unlockspin(&_que->lock);
+		return LIB$_QUEWASEMP;
+		}
 
 	/*
 	 * Lookup in the queue an entry with a given address
@@ -594,14 +609,18 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	if ( !_que || !ent )
 		return	SS$_ACCVIO;
 
-	if ( !(_que->count) )
-		return LIB$_QUEWASEMP;
 
 	/*
 	 * Acquire lock
 	 */
 	if ( !(1 & __starlet$lockspin( &_que->lock)) )
 		return	SS$_CANCEL;
+
+	if ( !(_que->count) )
+		{
+		__starlet$unlockspin(&_que->lock);
+		return LIB$_QUEWASEMP;
+		}
 
 	/*
 	 * Lookup in the queue an entry with a given address
@@ -725,7 +744,7 @@ inline static int __starlet$max (int x, int y)
 
 
 
-/* Return a result of checking value in the given range, 0 - out of range, 1 - is in range */
+/* Return a result of checking value in the given range, 0/false - out of range, 1/true - is in range */
 inline static int __starlet$isinrange (int x, int __min__, int __max__ )
 {
 int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
@@ -733,11 +752,11 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
 }
 
-/* Return result of checking value betwen two border: min and max	*/
+/* Return result of checking value between two borders: min and max	*/
 #define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, __min__, __max__)
 
 
-/* Return value bound to left or right border	*/
+/* Return value bound to left or right border eg. x = [min; max]	*/
 inline static int __starlet$range (int x, int	__min__, int __max__ )
 {
 int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
@@ -748,7 +767,7 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 	return	x;
 }
 
-/* Return value bound to left or right border	*/
+/* Return value bound to left or right border eg. x = [min; max]	*/
 #define	$RANGE(x, __min__, __max__)	__starlet$range(x, __min__, __max__)
 
 
