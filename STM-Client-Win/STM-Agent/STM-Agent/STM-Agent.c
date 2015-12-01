@@ -11,7 +11,10 @@
  *  CREATION DATE: 03-NOV-2015
  *
  *  MODIFICATION HISTORY:
- *		NONE	
+ *		
+ *	01-NOV-2015	ARL	Fixed bug, when received notify by ReadDirectoryChanges which was not interested,
+ *				referred to infinity DO/While loop, because dwOffset was not increased 
+ *				(scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continie in compare notify with cid)
  *
  * --
  */
@@ -245,7 +248,8 @@ DWORD	BytesReturned, dwOffset = 0;
 	/* 
 	 * Looking for a latest stream file for the <CID> 
 	 */
-	do
+	for (status = 1; hFile != INVALID_HANDLE_VALUE && status; status = FindNextFile(hFile, &fspec))
+	//do
 	{
 		/*
 		 * Looking for <cid>*.dat files 
@@ -265,7 +269,7 @@ DWORD	BytesReturned, dwOffset = 0;
 		fspec2 = fspec;
 		sprintf(fname, "%s\\%s", dirname, fspec2.cFileName);
 	}
-	while ( FindNextFile(hFile, &fspec) );
+	//while ( FindNextFile(hFile, &fspec) );
 
 	/*
 	 * Open latest file in directory
@@ -326,7 +330,11 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */
 			if ( !strstr(szFileName, ".dat") || strnicmp(szFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
+			{
+
+				dwOffset += pInfo->NextEntryOffset;
 				continue;
+			}
 
 			if ( cp = strstr(szFileName, "---") )
 			{
