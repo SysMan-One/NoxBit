@@ -12,7 +12,7 @@
  *
  *  MODIFICATION HISTORY:
  *		
- *	01-NOV-2015	ARL	Fixed bug, when received notify by ReadDirectoryChanges which was not interested,
+ *	01-DEC-2015	ARL	Fixed bug, when received notify by ReadDirectoryChanges which was not interested,
  *				referred to infinity DO/While loop, because dwOffset was not increased 
  *				(scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continie in compare notify with cid)
  *
