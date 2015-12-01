@@ -16,6 +16,8 @@
  *
  *	25-NOV-2015	ARL	Fully realized child process monitor
  *	27-NOV-2015	ARL	Add getting path of system %TEMP% folder if it exist
+ *	27-NOV-2015	ARL	Fixed incorrect index 'i' in child_monitor()
+ *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childs from gotten dir
  *
  * --
  */
@@ -88,7 +90,8 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 /*
  * Array for send params to child processes
  */
-char args[MAX_PATH];
+char	args[MAX_PATH],
+	path[MAX_PATH];
 
 const char _usage [] =
 {
@@ -242,6 +245,7 @@ int start_downloader_process()
 int status;
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
+char dwnld_path[MAX_PATH];
 
 	/*
 	 * Start STM-Downloader process if not exist
@@ -275,6 +279,7 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Prepare command line arguments
 	 */
+	sprintf(dwnld_path, "%s\\STM-Downloader.exe", path);
 	sprintf(args, "STM-Downloader.exe -host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -port_min=%d -port_max=%d -time_update=%d",
 			  $ASC(&runp.host), $ASC(&runp.dir), $ASC(&runp.pipe_name), runp.keep, 
 			  runp.trace, runp.port_min, runp.port_max, runp.time_update);
@@ -284,8 +289,9 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcessA(
+		(LPTSTR)dwnld_path,
 		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
-		(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
+		//(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -504,6 +510,7 @@ int start_streamer_process(char* content_id, int client_sock)
 PROC_INFO agent = {0};
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
+char agent_path[MAX_PATH];
 
 	/*
 	 *  Is downloader started successfully?
@@ -526,6 +533,7 @@ PROCESS_INFORMATION pi;
 	/*
 	 * Prepare params for STM-Agent
 	 */
+	sprintf(agent_path, "%s\\STM-Agent.exe", path);
 	sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runp.cid), $ASC(&runp.dir), runp.trace);
 	$TRACE(__TFAC__ "Command Line for STM-Agent: %s", args);
 
@@ -533,8 +541,9 @@ PROCESS_INFORMATION pi;
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
+		(LPTSTR)agent_path,
 		//(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
-		(LPTSTR)TEXT("STM-Agent.exe"),	// application name
+		//(LPTSTR)TEXT("STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -601,17 +610,31 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", runp.port);
 
 	/*
+	 * Get Path for current module
+	 */
+	if ( !GetModuleFileName(0, path, MAX_PATH))
+		return $LOG(STS$K_FATAL, "GetModuleFileName() error -> %d", GetLastError());
+
+	$TRACE(__TFAC__ "Path to module : %s", path);
+
+	if ( tmp = strrchr(path, '\\') )
+		*tmp = '\0';
+	else path[0] = '\0';
+
+	/*
 	 * Construct a path for directory
 	 */
 	if ( !$ASCLEN(&runp.dir) )
 	{
 		/*
-		 * Get %TEMP%/%TMP% variable environment path if exist
+		 * Get %TEMP%/%TMP% variable environment path if exist or create local folder
 		 */
 		if ( (tmp = getenv("TEMP")) || (tmp = getenv("TMP")) )
 			$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "%s\\vcache", tmp);
-		else	$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "C:\\vcache");
-	}
+		else	$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "%s\\vcache", path);
+	}	
+
+	$TRACE(__TFAC__ "Cache dir : %.*s", $ASC(&runp.dir));
 
 	/*
 	 * Create directory for store *.dat files

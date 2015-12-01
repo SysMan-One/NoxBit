@@ -400,7 +400,7 @@ DWORD dTimeout = IOTMO;
 CRITICAL_SECTION send_crsec;
 struct _stm_buf	*sbuf;
 
-	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending videodata on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), client_sock);
+	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending video data on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), client_sock);
 	InitializeCriticalSection(&send_crsec);
 
 	/*
@@ -463,7 +463,7 @@ struct _stm_buf	*sbuf;
 		if ( (count == (IOBUFCNT - 1)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
 		{
 			WakeConditionVariable(&start_reading_sign);
-			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d.", pid, $ASCPTR(&runp.cid), count);
+			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count);
 		}
 	}
 
