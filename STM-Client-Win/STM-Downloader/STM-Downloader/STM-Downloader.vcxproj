@@ -48,7 +48,7 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <Optimization>Disabled</Optimization>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;WIN32_LEAN_AND_MEAN;_WIN32_WINNT=0x0500;_CRT_SECURE_NO_DEPRECATE;UNICODE;BOOST_ASIO_HASH_MAP_BUCKETS=1021;BOOST_FILESYSTEM_VERSION=2;WITH_SHIPPED_GEOIP_H;TORRENT_BUILDING_SHARED;BOOST_ASIO_SEPARATE_COMPILATION;BOOST_ASIO_ENABLE_CANCELIO;TORRENT_USE_TOMMATH;_ITERATOR_DEBUG_LEVEL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;WIN32_LEAN_AND_MEAN;_WIN32_WINNT=0x0500;_CRT_SECURE_NO_DEPRECATE;UNICODE;BOOST_ASIO_HASH_MAP_BUCKETS=1021;BOOST_FILESYSTEM_VERSION=2;WITH_SHIPPED_GEOIP_H;TORRENT_BUILDING_SHARED;BOOST_ASIO_SEPARATE_COMPILATION;BOOST_ASIO_ENABLE_CANCELIO;TORRENT_USE_TOMMATH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\Libs\ONC-RPC;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>

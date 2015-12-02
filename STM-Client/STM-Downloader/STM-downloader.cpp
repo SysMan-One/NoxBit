@@ -108,7 +108,7 @@ struct	_runp			/* Configuration vector */
 runp =
 {		{0},			/* STDOUT is default output device			*/
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("/tmp/torrent")},
+		{$ASCINI("/tmp/vcache")},
 		{$ASCINI("/tmp/stm-dwnldr-pipe")},
 		60,
 		1,
@@ -343,6 +343,7 @@ char	buf[NAME_MAX];
 	}
 	closedir (dir);
 }
+
 
 /*
  *
