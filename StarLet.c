@@ -22,7 +22,8 @@
 **	25-NOV-2015	RRL	Added __starlet$setlogfile () routine to set default file is supposed to be used for
 **				output in the $TRACE/$LOG/$DUMPHEX routines;
 **				changed $TRACE/$LOG/$DUMPHEX routines to use 'logoutput' global file handler.
-**	27-NOV-2015	RRL	Added (stole from VMS Source listings) __starlet$pattern_match().
+**	27-NOV-2015	RRL	Added (stolen from VMS Source listings) __starlet$pattern_match().
+**	 2-DEC-2015	RRL	Added TRUE/FALSE definitions for *ix environment.
 **
 **
 */
@@ -126,7 +127,7 @@ OPTS	*optp;
 
 
 #if WIN32
-			if ( !(strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #else
 			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #endif
@@ -502,8 +503,8 @@ int	__starlet$setlogfile	(
 /*
 	http://starlet.deltatelecom.ru/ovms82src/debug/lis/strings.lis
 
-                                Source Listing                  19-NOV-2004 08:39:18  Compaq C V6.5-001-48BCD           Page 42
-                                                                 4-MAR-2003 15:31:10  $1$DGA1016:[DEBUG_2.SRC]STRINGS.C;1
+				Source Listing                  19-NOV-2004 08:39:18  Compaq C V6.5-001-48BCD           Page 42
+								 4-MAR-2003 15:31:10  $1$DGA1016:[DEBUG_2.SRC]STRINGS.C;1
 */
 
 /*++***********************************************************************/
@@ -563,8 +564,8 @@ int	__starlet$setlogfile	(
  *      (1) Fixed bug with literals (\) in pattern$.
  *
 
-                       Source Listing                  19-NOV-2004 08:39:18  Compaq C V6.5-001-48BCD           Page 43
-                                                        4-MAR-2003 15:31:10  $1$DGA1016:[DEBUG_2.SRC]STRINGS.C;1
+		       Source Listing                  19-NOV-2004 08:39:18  Compaq C V6.5-001-48BCD           Page 43
+							4-MAR-2003 15:31:10  $1$DGA1016:[DEBUG_2.SRC]STRINGS.C;1
 
  *  V8
  *
@@ -579,6 +580,13 @@ int	__starlet$setlogfile	(
 #define WILD_PERCENT	'%'
 #define WILD_STAR	'*'
 
+#ifndef	FALSE
+#define	FALSE	0
+#endif
+
+#ifndef	TRUE
+#define	TRUE	1
+#endif
 
 
 int	__starlet$pattern_match	(
@@ -626,7 +634,7 @@ int done = FALSE, matched_to_eos;
 	return ( (*str$ == '\0') && (*pattern$ == '\0') );
 }
 /******************* end of C_STR$pattern_match *******************/
-
+
 
 #ifndef	WIN32
 #pragma GCC diagnostic pop
@@ -677,7 +685,7 @@ struct _stm_buf	* sbuf;
 }
 
 
-int main (int argc, char *argv[])
+int	main (int argc, char *argv[])
 {
 int count, i;
 HANDLE scan_tid;
@@ -692,7 +700,7 @@ HANDLE scan_tid;
 
 
 	__starlet$getparams(argc, argv, opts);
-	__starlet$setlogfile("logfile2.log");
+//	__starlet$setlogfile("logfile2.log");
 
 
 	//InitializeSRWLock(&free_bufs.lock);
