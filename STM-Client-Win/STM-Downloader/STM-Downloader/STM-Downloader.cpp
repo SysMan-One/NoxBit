@@ -674,7 +674,7 @@ std::deque<alert*> alerts;
 		 */
 		s.pop_alerts(&alerts);
 
-		for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
+		for (std::deque<alert*>::iterator  a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			switch( (*a)->type() )
 			{
 				case	717:

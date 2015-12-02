@@ -11,7 +11,10 @@
  *  CREATION DATE: 03-NOV-2015
  *
  *  MODIFICATION HISTORY:
- *		NONE	
+ *		
+ *	01-DEC-2015	ARL	Fixed bug, when received notify by ReadDirectoryChanges which was not interested,
+ *				referred to infinity DO/While loop, because dwOffset was not increased 
+ *				(scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continie in compare notify with cid)
  *
  * --
  */
@@ -245,7 +248,8 @@ DWORD	BytesReturned, dwOffset = 0;
 	/* 
 	 * Looking for a latest stream file for the <CID> 
 	 */
-	do
+	for (status = 1; hFile != INVALID_HANDLE_VALUE && status; status = FindNextFile(hFile, &fspec))
+	//do
 	{
 		/*
 		 * Looking for <cid>*.dat files 
@@ -265,7 +269,7 @@ DWORD	BytesReturned, dwOffset = 0;
 		fspec2 = fspec;
 		sprintf(fname, "%s\\%s", dirname, fspec2.cFileName);
 	}
-	while ( FindNextFile(hFile, &fspec) );
+	//while ( FindNextFile(hFile, &fspec) );
 
 	/*
 	 * Open latest file in directory
@@ -326,7 +330,11 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */
 			if ( !strstr(szFileName, ".dat") || strnicmp(szFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
+			{
+
+				dwOffset += pInfo->NextEntryOffset;
 				continue;
+			}
 
 			if ( cp = strstr(szFileName, "---") )
 			{
@@ -400,7 +408,7 @@ DWORD dTimeout = IOTMO;
 CRITICAL_SECTION send_crsec;
 struct _stm_buf	*sbuf;
 
-	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending videodata on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), client_sock);
+	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending video data on net I/O chan=%d ...", pid, $ASCPTR(&runp.cid), client_sock);
 	InitializeCriticalSection(&send_crsec);
 
 	/*
@@ -463,7 +471,7 @@ struct _stm_buf	*sbuf;
 		if ( (count == (IOBUFCNT - 1)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
 		{
 			WakeConditionVariable(&start_reading_sign);
-			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d.", pid, $ASCPTR(&runp.cid), count);
+			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count);
 		}
 	}
 

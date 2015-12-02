@@ -70,7 +70,7 @@ runp =
 		6689,
 		{0},			/* STDOUT is default output defice			*/
 		{$ASCINI("185.74.220.78")},
-		{$ASCINI("/tmp/torrent")},
+		{$ASCINI("/tmp/vcache")},
 		{$ASCINI("StarLet")},
 		{$ASCINI("/tmp/dwnldr-pipe")},
 		180,

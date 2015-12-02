@@ -60,7 +60,7 @@ runp =
 {
 		{0},			/* STDOUT is default output device			*/
 		{$ASCINI("StarLet")},
-		{$ASCINI("/tmp/torrent")},
+		{$ASCINI("/tmp/vcache")},
 		0,
 		-1
 };
