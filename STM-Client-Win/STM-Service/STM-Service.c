@@ -14,6 +14,7 @@
  *	27-NOV-2015	RRL	Removed unused stuff.
  *	30-NOV-2015	RRL	Set service as "Autostart" during installing with "-install" command;
  *				removed stuff related to event notification of state of child process.
+ *	 2-DEC-2015	RRL	Added child process termination during Stopping Service.
  *--
  */
 #include	<windows.h>
@@ -39,31 +40,28 @@
 #define ABOVE_NORMAL_PRIORITY_CLASS 0x00008000
 #endif
 
+#define	TIMEOUT	(15 * 1000)	/* Interval in milliseconds of alive process checking	*/
+
 struct security_attributes
 {
 	SECURITY_ATTRIBUTES sa;
 	SECURITY_DESCRIPTOR sd;
-};
+} sa;
 
-#define	TIMEOUT	(15 * 1000)	/* Interval in milliseconds of alive process checking	*/
-
-STARTUPINFO	start_info;
-PROCESS_INFORMATION	proc_info;
-struct security_attributes	sa;
+STARTUPINFO	si;
+PROCESS_INFORMATION	pi;
 char		command_line[MAX_PATH],
 		log_fspec[MAX_PATH];
 DWORD		port = 0;
 
 /*
- * Which registry key in HKLM should
- * we get config info from?
+ * Which registry key in HKLM should we get config info from?
  */
 #define REG_KEY "SOFTWARE\\StarLet-TV"
 
 /*
 ** Globals
 */
-static HANDLE exit_event = NULL;
 DWORD	port;
 char	exe_path[MAX_PATH] = "STM-Hypervisor";
 
@@ -174,9 +172,9 @@ DWORD	exit_code = 0;
 	/*
 	** If it is not a first start - check firstly that process has not be started 
 	*/
-	if ( proc_info.dwProcessId && proc_info.dwThreadId )
+	if ( pi.dwProcessId && pi.dwThreadId )
 		{
-		if ( GetExitCodeProcess(proc_info.hProcess, &exit_code) )
+		if ( GetExitCodeProcess(pi.hProcess, &exit_code) )
 			{
 			if ( exit_code == STILL_ACTIVE )
 				return	1;
@@ -186,7 +184,7 @@ DWORD	exit_code = 0;
 			}
 		else	{
 			MSG(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
-				exe_path, command_line, proc_info.dwProcessId, proc_info.dwProcessId, proc_info.dwThreadId, proc_info.dwThreadId);
+				exe_path, command_line, pi.dwProcessId, pi.dwProcessId, pi.dwThreadId, pi.dwThreadId);
 
 			return	1;
 			}
@@ -208,18 +206,18 @@ DWORD	exit_code = 0;
 		}
 
 	/* Update SYS$OUPUT/SYS$ERROR ... */
-	start_info.hStdOutput = start_info.hStdError = log_handle;
+	si.hStdOutput = si.hStdError = log_handle;
 
 	/*
 	** Create an StarLet Streaming-system instance process
 	*/
-	if ( !CreateProcess(exe_path, command_line, NULL, NULL, TRUE, CREATE_NEW_CONSOLE, NULL, NULL, &start_info, &proc_info) )
+	if ( !CreateProcess(exe_path, command_line, NULL, NULL, TRUE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi) )
 		{
 		MSG (M_SYSERR, "CreateProcess failed, exe='%s', cmdline='%s'", exe_path, command_line);
 		}
 	else	{
 		MSG(M_INFO, "Created process , exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
-			exe_path, command_line, proc_info.dwProcessId, proc_info.dwProcessId, proc_info.dwThreadId, proc_info.dwThreadId);
+			exe_path, command_line, pi.dwProcessId, pi.dwProcessId, pi.dwThreadId, pi.dwThreadId);
 		}
 
 	/*
@@ -276,10 +274,10 @@ char	buf[MAX_PATH];
 		*cp = '\0';
 	else	buf[0] = '\0';
 
-	MSG (M_INFO, "Exe path %s", buf);
+	MSG (M_INFO, "Path to .exe : '%s'", buf);
 
 	stms_snprintf(exe_path, MAX_PATH, "%s\\%s", buf, "STM-Hypervisor.exe");
-	MSG (M_INFO, "Exe path %s", buf);
+	MSG (M_INFO, "Executable filespec: '%s'", exe_path);
 
 
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
@@ -294,16 +292,11 @@ char	buf[MAX_PATH];
 		RegCloseKey (stms_key);
 		}
 
-	
-
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
 		MSG (M_ERR, "ReportStatusToSCMgr #3 failed");
 		goto finish;
 		}
-
-
-	//stms_snprintf (command_line, MAX_PATH, "--service %s 1 ", EXIT_EVENT_NAME, find_obj.cFileName);
 
 	/* Make security attributes struct for logfile handle so it can be inherited. */
 	if ( !init_security_attributes_allow_all (&sa) )
@@ -313,14 +306,14 @@ char	buf[MAX_PATH];
 		}
 
 	/* fill in STARTUPINFO struct */
-	GetStartupInfo(&start_info);
-	start_info.cb = sizeof(STARTUPINFO);
-	start_info.dwFlags = STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;
-	start_info.wShowWindow = SW_HIDE;
-	start_info.hStdInput = GetStdHandle(STD_INPUT_HANDLE); 
+	GetStartupInfo(&si);
+	si.cb = sizeof(STARTUPINFO);
+	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); 
 
 	/*
-	** We have prepared startup information for stms instance process,
+	** We have prepared startup information for STMS instance process,
 	** so got to starting ....
 	*/
 	start_stms_instances();
@@ -337,27 +330,48 @@ char	buf[MAX_PATH];
 	*/
 	while (1)
 		{
-		if ( ( WAIT_OBJECT_0 == (status = WaitForSingleObject (exit_event, TIMEOUT))) )
+		if ( ( WAIT_OBJECT_0 == (status = WaitForSingleObject (pi.hProcess, TIMEOUT))) )
 			break;
 
 		if ( status != WAIT_TIMEOUT )
 			{
-			MSG (M_ERR, "Wait for shutdown signal failed");
+			MSG (M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
 			break;
 			}
 
 		start_stms_instances();
 		}
 
-finish:
-	ServiceStop ();
+finish:	/*
+	**  Send termination signal to the process, wait for exit ...
+	*/
+	{
+	HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pi.dwProcessId);
 
-	if (exit_event)
-		CloseHandle (exit_event);
+	if (hp == NULL)
+		MSG (M_SYSERR, "OpenProcess() -> %d", GetLastError());
+
+	if ( !TerminateProcess(hp, 0) )
+		{
+		MSG (M_SYSERR, "TerminateProcess() -> %d", GetLastError());
+		}
+	else if ( WAIT_OBJECT_0 == (status = WaitForSingleObject (hp, TIMEOUT)) )
+		{
+		MSG (M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
+		}
+	}
+
+	// Close process and thread handles. 
+	CloseHandle( pi.hProcess );
+	CloseHandle( pi.hThread );
+
+
+	ServiceStop ();
 }
 
 VOID ServiceStop()
 {
-	if (exit_event)
-		SetEvent(exit_event);
+	// Close process and thread handles. 
+	CloseHandle( pi.hProcess );
+	CloseHandle( pi.hThread );
 } 
