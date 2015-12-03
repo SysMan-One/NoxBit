@@ -38,6 +38,9 @@
 **				output in the $TRACE/$LOG/$DUMPHEX routines.
 **	27-NOV-2015	RRL	Added __starlet$pattern_match() declaration.
 **	 1-DEC-2015	RRL	Fixed bug with inconsistency of returned values by $REMQ* macros due checking entries count w/o covering by lock.
+**	 3-DEC-2015	RRL	Fixed bug in the __starlet$insqhead() : que->tail pointer did not modified!
+**				removed redundancy 'if' from _starlet$remq*() routines;
+**				added checking for NULL of returned addresses.
 **
 */
 
@@ -55,8 +58,9 @@
 extern "C" {
 #endif
 
-
+#include	<assert.h>
 #include	<time.h>
+
 #include	"ssdef.h"
 #include	"libdef.h"
 
@@ -192,8 +196,6 @@ typedef	struct	__queue	{
 #pragma	pack	(pop)
 
 
-
-
 /* Logging facility	*/
 #ifndef	__FAC__
 	#define	__FAC__	"UTILS"
@@ -215,8 +217,6 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
 #else
 	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
 #endif
-
-
 
 /*
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
@@ -246,8 +246,6 @@ int	status;
 	return	i ? SS$_NORMAL : SS$_ABORT;
 #endif
 }
-
-
 
 /*
  * Description: Release has been set lock flag, set the lock value to 0.
@@ -318,7 +316,6 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	return	__starlet$unlockspin(&_que->lock);
 }
 
-
 /*
  * Description: Insert a new entry at head of the queue
  *
@@ -352,8 +349,8 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	*count = _que->count;
 
 	if ( _entold = _que->head )
-		_entold->left	= (ENTRY *) ent;
-	else	_que->head = (ENTRY *) ent;
+		_entold->left	= _entnew;
+	else	_que->tail = _entnew;
 
 	_entnew->right	= _entold;
 	_entnew->left	= NULL;
@@ -414,23 +411,23 @@ ENTRY *	_entleft, * _entright = NULL;
 		_que->tail = _entleft;
 		}
 
-	if ( _que->count )
-		_que->count--;
+	*ent	= _entright;
 
 	/*
 	 * Reset head & tail if queue is empty
 	 */
-	if ( !_que->count )
+	if ( !(--_que->count) )
 		_que->head = _que->tail = NULL;
-
-	*ent	= _entright;
 
 	/*
 	 * Release the spinlock
 	 */
-	return	__starlet$unlockspin(&_que->lock);
-}
+	__starlet$unlockspin(&_que->lock);
 
+	assert(_entright);
+
+	return	_entright ? SS$_NORMAL : SS$_ABORT;
+}
 
 /*
  * Description: Remove an entry from the head of the queue
@@ -479,27 +476,26 @@ ENTRY *	_entleft = NULL, * _entright;
 		_que->head = _entright;
 		}
 
-	if ( _que->count )
-		_que->count--;
+	*ent	= _entleft;
 
 	/*
 	 * Reset head & tail if queue is empty
 	 */
-	if ( !_que->count )
+	if ( !(--_que->count) )
 		_que->head = _que->tail = NULL;
-
-
-	*ent	= _entleft;
 
 	/*
 	 * Release the spinlock
 	 */
-	return	__starlet$unlockspin(&_que->lock);
+	__starlet$unlockspin(&_que->lock);
+
+	assert(_entleft);
+
+	return	_entleft ? SS$_NORMAL : SS$_ABORT;
 }
 
-
 /*
- * Description: Move an existen entry a top of queue.
+ * Description: Move an existen entry at head of queue.
  *
  * Input:
  *	que:	A pointer to QUEUE structure
@@ -545,7 +541,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 		}
 
 	/*
-	 * Is the entry already at top ?
+	 * Is the entry already on head of the queue?
 	 */
 	if ( !i )
 		return	__starlet$unlockspin(&_que->lock);
@@ -556,7 +552,6 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	if ( !entp )
 		{
 		__starlet$unlockspin(&_que->lock);
-
 		return	STS$K_ERROR;
 		}
 
@@ -564,13 +559,14 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	 * Exclude has been found entry from the chain
 	 */
 	if ( _entleft = entp->left )
-		_entleft->right = _entright;
+		_entleft->right = entp->right;
+	else	assert ( entp->left );	/* left link can be only on first entry! */
 
 	if ( _entright= entp->right )
-		_entright->left = _entleft;
+		_entright->left = entp->left;
 
 	/*
-	 * Put has beend found entry at haed of tail
+	 * Put has been found entry at head of tail
 	 */
 	entp->right = _que->head;
 	entp->left = NULL;
@@ -581,8 +577,6 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	 */
 	return	__starlet$unlockspin(&_que->lock);
 }
-
-
 
 /*
  * Description: Move an existen entry to end of queue.
@@ -609,7 +603,6 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	if ( !_que || !ent )
 		return	SS$_ACCVIO;
 
-
 	/*
 	 * Acquire lock
 	 */
@@ -632,7 +625,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 		}
 
 	/*
-	 * Is the entry already at top ?
+	 * Is the entry already at tail ?
 	 */
 	if ( i == _que->count )
 		return	__starlet$unlockspin(&_que->lock);
@@ -642,9 +635,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	 */
 	if ( !entp )
 		{
-		/* Release the spinlock, return WARNING condition status */
 		__starlet$unlockspin(&_que->lock);
-
 		return	STS$K_ERROR;
 		}
 
@@ -656,6 +647,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 
 	if ( _entright= entp->right )
 		_entright->left = _entleft;
+	else assert( entp->right );	/* Right link can be on the last entry ! */
 
 	/*
 	 * Put has beend found entry at tail of queue

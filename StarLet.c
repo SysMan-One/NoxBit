@@ -661,28 +661,60 @@ struct _stm_buf				/* One item of Stream buffer			*/
 	char buf[IOBUFSZ];		/* Buffer itself				*/
 } _stm_buf_area[IOBUFCNT];		/* We declare a static buffers area		*/
 
-QUEUE	free_bufs = QUEUE_INITIALIZER;
+QUEUE	free_bufs = QUEUE_INITIALIZER,
+	busy_bufs = QUEUE_INITIALIZER;
 
 
-DWORD WINAPI worker(void * arg)
+DWORD WINAPI worker_f2b (void *arg)
 {
 int	status, count, i;
 struct _stm_buf	* sbuf;
 
 	$LOG(STS$K_INFO, "tid : %08x running ...", GetCurrentThreadId());
 
-	for (i = 0; ;i++)
-	{
+	for (i = 0; i < 10000 * 500; i++)
+		{
+		if ( !(i %  10000) )
+			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
+
 		if ( !(1 & (status = $REMQHEAD(&free_bufs, &sbuf, &count))) )
 			return	$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d", status);
 
-		if ( !(1 & (status = status = $INSQHEAD(&free_bufs, sbuf, &count))) )
-			return	$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
 
-		if ( !(i %  1000) )
-			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
-	}
+		if ( !sbuf )
+			$LOG(STS$K_FATAL, "sbuf == NULL");
+
+
+		if ( !(1 & (status = status = $INSQTAIL(&busy_bufs, sbuf, &count))) )
+			return	$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
+		}
 }
+
+DWORD WINAPI worker_b2f (void *arg)
+{
+	int	status, count, i;
+	struct _stm_buf	* sbuf;
+
+	$LOG(STS$K_INFO, "tid : %08x running ...", GetCurrentThreadId());
+
+	for (i = 0; i < 10000 * 500; i++)
+		{
+		if ( !(i %  10000) )
+			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
+
+		if ( !(1 & (status = $REMQHEAD(&busy_bufs, &sbuf, &count))) )
+			return	$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d", status);
+
+
+		if ( !sbuf )
+			$LOG(STS$K_FATAL, "sbuf == NULL");
+
+
+		if ( !(1 & (status = status = $INSQTAIL(&free_bufs, sbuf, &count))) )
+			return	$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
+		}
+}
+
 
 
 int	main (int argc, char *argv[])
@@ -713,11 +745,18 @@ HANDLE scan_tid;
 
 	for (i = 0; i <  32; i++)
 		{
-		if ( (scan_tid = CreateThread(NULL, 0, worker, NULL, 0, NULL)) == NULL )
+		if ( (scan_tid = CreateThread(NULL, 0, worker_f2b, NULL, 0, NULL)) == NULL )
 			return $LOG(STS$K_ERROR, "Creation streaming thread was failed : %d", GetLastError());
 		}
 
-	WaitForSingleObject(scan_tid, INFINITE);
+
+	for (i = 0; i <  32; i++)
+		{
+		if ( (scan_tid = CreateThread(NULL, 0, worker_b2f, NULL, 0, NULL)) == NULL )
+			return $LOG(STS$K_ERROR, "Creation streaming thread was failed : %d", GetLastError());
+		}
+
+	WaitForSingleObject(scan_tid, 30 * 1000);
 
 	return STS$K_SUCCESS;
 }
