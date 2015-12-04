@@ -39,6 +39,8 @@
  *				Fully adopted for WIN32 platform
  *				Added conversion of time_t to FileTime for compare current time with LastWriteFileTime in purger thread
  *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents
+ *	03-DEC-2015	ARL	sleep() in downloader function after every loop iteration changed to SleepConditionVariable()
+ *				Added WakeConditionVariable to read_from_pipe thread after receiving new cid
  *
  *--
  */
@@ -106,14 +108,14 @@ OPTS optstbl [] =
 const char _usage [] =
 {
 	"STM-Downloader	<options list>\n"
-	"  options:	-host		- address of host for update torrents\n"
+	"  options:	-host		- address of host for update stream-files\n"
 	"		-dir		- where were store temp files\n"
 //	"		-pipe_name	- for internal use\n"
 	"		-keep		- time to keep files before delete\n"
 	"		-trace		- additional tracing\n"
-	"		-port_min	- bottom border of range ports for torrent engine\n"
-	"		-port_max	- top border of range ports for torrent engine\n"
-	"		-time_update	- interval in seconds for update torrents\n\n"
+	"		-port_min	- bottom border of range ports for download-engine\n"
+	"		-port_max	- top border of range ports for download-engine\n"
+	"		-time_update	- interval in seconds for update stream-files\n\n"
 	"example:	-keep=60 -port=6689 -host=192.168.1.1\n"
 };
 
@@ -144,12 +146,9 @@ session s;					/* Torrent Engine Session				*/
 session_settings settings;			/* Session for libTorrent session			*/
 error_code ec;					/* Store errors of working Engine			*/
 int exit_flag = 0;				/* Downloader working flag				*/
-CONDITION_VARIABLE start_purge_sign;		/* Used to performs signal for purger thread		*/
+CONDITION_VARIABLE new_cid_sign;		/* Used to performs signal for purger thread		*/
 CRITICAL_SECTION pipe_crsec;			/* Synchronization of pipe thread and downloader	*/
 
-#define	IOTMO	5				/* I/O Timeouts in milliseconds				*/
-#define	IOWAIT	15				/* I/O Timeouts if no active torrents in milliseconds	*/
-DWORD iotmo = IOWAIT;				/* Store current timeout				*/
 struct timeval rpcretrytmo = {3, 0};		/* An interval to retry to send RPC messages over UDP	*/
 
 
@@ -268,12 +267,14 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 						$TRACE(__TFAC__ "Content_id '%.*s' added", bytes, cid);
 					}
 				}
-				LeaveCriticalSection(&pipe_crsec);		
+				LeaveCriticalSection(&pipe_crsec);
+				WakeConditionVariable(&new_cid_sign);
 			}
 		}
 		else exit_flag = $LOG(STS$K_FATAL, "ReadFile('%.*s') -> %d : %d", $ASC(&runp.pipe_name), bytes, GetLastError());
 	}
 
+	WakeConditionVariable(&new_cid_sign);
 	return 0;
 }
 
@@ -296,7 +297,6 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 int purger ()
 {
 char	buf[MAX_PATH], DirSpec[MAX_PATH];
-DWORD	dTimeout = iotmo * 1000;
 CRITICAL_SECTION sleep_crsec;
 WIN32_FIND_DATAA fspec;
 HANDLE hFind;
@@ -361,7 +361,6 @@ time_t now;
 struct tm *tor_add_ptr, *tor_compl_ptr;
 char	lfmt [32] = {"%02u-%02u-%04u %02u:%02u:%02u"}, a_out[128], c_out[128];
 unsigned a_olen, c_olen;
-DWORD dTimeout = iotmo * 1000;
 std::vector<libtorrent::peer_info> peers;
 
 	/*
@@ -444,6 +443,8 @@ DWORD WINAPI downloader(void *arg)
 {
 int status = 0, retlen = 0;
 char *tmp;
+DWORD dTimeout = runp.time_update * 1000;
+int allocation_mode = libtorrent::storage_mode_sparse;
 
 /*
  * Declarations for use ONC RPC
@@ -464,9 +465,7 @@ int netchan = RPC_ANYSOCK;
 	remhost.sin_family = AF_INET;
 	remhost.sin_port = 0;	
 
-	/*
-	 * Main loop of waiting new content_ids and requesting new/updating exist torrents
-	 */
+	/* Main loop of waiting new content_ids and requesting new/updating exist torrents */
 	while ( !exit_flag )
 	{
 		/* Is the RPC session need to be initialize/reinitialized */
@@ -490,15 +489,9 @@ int netchan = RPC_ANYSOCK;
 		EnterCriticalSection(&pipe_crsec);
 
 		if ( cids.empty() )
-		{
-			iotmo = IOWAIT;
-			$TRACE(__TFAC__ "Waiting content_id, iotmo = %d", iotmo);			
-		}
-		else iotmo = IOTMO;
+			$TRACE(__TFAC__ "Waiting first content_id..");			
 
-		/*
-		 * Updating torrent files
-		 */
+		/* Updating torrent files */
 		for (std::list<char*>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 		{
 			/* Request torrent info, corresponding 'content_id' */
@@ -531,10 +524,9 @@ int netchan = RPC_ANYSOCK;
 				continue;
 			}
 
-			/* 
-			 * Construct torrent params and add it to session 
-			 */
+			/* Construct torrent params and add it to session */
 			tp.save_path = $ASCPTR(&runp.dir);
+			tp.storage_mode = (storage_mode_t)allocation_mode;
 			tp.flags = add_torrent_params::flag_sequential_download;			
 			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
 
@@ -544,15 +536,16 @@ int netchan = RPC_ANYSOCK;
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
 			else save_torrent(th, ans);
 		}
+
+		status = SleepConditionVariableCS(&new_cid_sign, &pipe_crsec, dTimeout);
 		LeaveCriticalSection(&pipe_crsec);
 
-		/* Nothing to do - sleep...  - using libtorrent::sleep(msec) */
-		sleep(runp.time_update * 1000);
+		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+			status = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
 	}
 
 	clnt_destroy(clnt);
-	exit_flag = $LOG(status, "Downloader was stopped, exit_flag = %d, status = %d", exit_flag, status);
-	WakeAllConditionVariable(&start_purge_sign);
+	exit_flag = $LOG(status, "Downloader was stopped, exit_flag = %d, status = %d", exit_flag, status);	
 	return 0;
 }
 
@@ -627,6 +620,8 @@ std::deque<alert*> alerts;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
 	settings.disk_cache_algorithm = session_settings::avoid_readback;
+	//settings.disk_cache_algorithm = session_settings::lru;
+	
 	settings.volatile_read_cache = false;
 	settings.mixed_mode_algorithm = session_settings::prefer_tcp;	
 
@@ -640,7 +635,7 @@ std::deque<alert*> alerts;
 	settings.active_downloads = 16;
 	settings.active_seeds = 16;
 
-	settings.upnp_ignore_nonrouters = false;
+	settings.upnp_ignore_nonrouters = false;	
 
 	s.set_settings(settings);
 

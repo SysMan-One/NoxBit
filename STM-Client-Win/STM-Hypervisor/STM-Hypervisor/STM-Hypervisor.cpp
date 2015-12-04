@@ -17,7 +17,7 @@
  *	25-NOV-2015	ARL	Fully realized child process monitor
  *	27-NOV-2015	ARL	Add getting path of system %TEMP% folder if it exist
  *	27-NOV-2015	ARL	Fixed incorrect index 'i' in child_monitor()
- *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childs from gotten dir
+ *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childes from gotten dir
  *
  * --
  */
@@ -63,7 +63,7 @@ runp =
 		{$ASCINI("")},
 		{$ASCINI("ch33")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		120,
+		240,
 		1,
 		6881,
 		6889,
@@ -97,15 +97,15 @@ const char _usage [] =
 {
 	"STM-Client	<options list>\n"
 	"  options:	-port		- local port for accept connections\n"
-	"		-host		- address of host for update torrents\n"
+	"		-host		- address of host for update stream-files\n"
 	"		-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
 //	"		-pipe_name	- for internal use\n"
 	"		-keep		- time to keep files before delete\n"
 	"		-trace		- additional tracing\n"
-	"		-port_min	- bottom border of range ports for torrent engine\n"
-	"		-port_max	- top border of range pors for torrent engine\n"
-	"		-time_update	- interval in seconds for update torrents\n\n"
+	"		-port_min	- bottom border of range ports for download-engine\n"
+	"		-port_max	- top border of range ports for download-engine\n"
+	"		-time_update	- interval in seconds for update stream-files\n\n"
 	"example:	-port=6689\n"
 	"		-keep=60 -port=6689 -host=192.168.1.1\n"
 };

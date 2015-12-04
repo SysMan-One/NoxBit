@@ -249,14 +249,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * Looking for a latest stream file for the <CID> 
 	 */
 	for (status = 1; hFile != INVALID_HANDLE_VALUE && status; status = FindNextFile(hFile, &fspec))
-	//do
 	{
-		/*
-		 * Looking for <cid>*.dat files 
-		 */
-	//	if ( strnicmp(fspec.cFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
-	//		continue;
-
 		/* 
 		 * Is the current file oldest then previous ? 
 		 */
@@ -269,7 +262,6 @@ DWORD	BytesReturned, dwOffset = 0;
 		fspec2 = fspec;
 		sprintf(fname, "%s\\%s", dirname, fspec2.cFileName);
 	}
-	//while ( FindNextFile(hFile, &fspec) );
 
 	/*
 	 * Open latest file in directory
@@ -299,8 +291,8 @@ DWORD	BytesReturned, dwOffset = 0;
 	}
 
 	/*
-	 * Now we will wait new files via WIN notify mechanism
-	 * For realize it we need to Open target dir with flag FILE_LIS_DIRECTORY 
+	 * Now we will wait new files via WINAPI notify mechanism
+	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
 	 * and wait notifications by using ReadDirectoryChanges(...)
 	 */
 	if ( (hNotify = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
@@ -317,7 +309,7 @@ DWORD	BytesReturned, dwOffset = 0;
 		{		
 			pInfo = (FILE_NOTIFY_INFORMATION*)&szBuffer[dwOffset];
 
-			if ( pInfo->Action != FILE_ACTION_MODIFIED )
+			if ( pInfo->Action != (FILE_ACTION_MODIFIED/* | FILE_ACTION_ADDED*/) )
 				continue;	
 
 			/*
@@ -331,7 +323,6 @@ DWORD	BytesReturned, dwOffset = 0;
 			 */
 			if ( !strstr(szFileName, ".dat") || strnicmp(szFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
 			{
-
 				dwOffset += pInfo->NextEntryOffset;
 				continue;
 			}
@@ -355,7 +346,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, szFileName);
-			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ/*FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE*/, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{				
 				/*
 				*  Reading file to stream buffer

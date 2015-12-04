@@ -364,7 +364,7 @@ int status;
 		case 0:
 		{
 			//"../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader"
-			char args[13][255], prog [] = "../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader";
+			char args[13][255], prog [] = "./STM-Downloader";
 
 			/*  Change current name of process gottent from parrent */
 			prctl(PR_SET_NAME, "STM-Downloader");
@@ -549,7 +549,7 @@ PROC_INFO agent;
 		case 0:
 		{
 			//"../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"
-			char args[7][255], prog [] = "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent";
+			char args[7][255], prog [] = "./STM-Agent";
 
 			prctl(PR_SET_NAME, "STM-Agent");
 
