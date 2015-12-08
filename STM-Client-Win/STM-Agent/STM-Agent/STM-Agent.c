@@ -16,6 +16,8 @@
  *				referred to infinity DO/While loop, because dwOffset was not increased 
  *				(scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continie in compare notify with cid)
  *	08-DEC-2015	ARL	Added Event for stopping Agent if no stream files was in dir after specified time (exit on timeout) 
+ *	08-DEC-2015	ARL	Fixed bug with high CPU usage (scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continue in checking notify type:
+ *				pInfo->Action != (FILE_ACTION_MODIFIED)
  *
  * --
  */
