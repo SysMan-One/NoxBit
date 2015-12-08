@@ -18,6 +18,7 @@
  *	27-NOV-2015	ARL	Add getting path of system %TEMP% folder if it exist
  *	27-NOV-2015	ARL	Fixed incorrect index 'i' in child_monitor()
  *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childes from gotten dir
+ *	08-DEC-2015	ARL	Added creation of Job object for terminate all child process if STM-Hypervisor was stopped/get killed/broken
  *
  * --
  */
@@ -63,7 +64,7 @@ runp =
 		{$ASCINI("")},
 		{$ASCINI("ch33")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		240,
+		120,
 		1,
 		6881,
 		6889,
@@ -134,6 +135,7 @@ CONDITION_VARIABLE	restart_dloader_sign;	/* For sent signal to restart Downloade
 CRITICAL_SECTION	dloader_start;		/* Synchronize monitor and main thread				*/
 HANDLE			hchld_proc[CHLD_COUNT];	/* Array for save handles of all child processes		*/
 DWORD			hchl_count = 1;
+HANDLE			hJob;
 
 int exit_flag = 0;				/* Global working flag						*/
 
@@ -309,6 +311,12 @@ char dwnld_path[MAX_PATH];
 	downloader.pid = pi.dwProcessId;
 	downloader.hProc = pi.hProcess;
 	hchld_proc[0] = pi.hProcess;
+
+	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
+	{
+		CloseHandle(downloader.hPipe);
+		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
+	}
 
 	$LOG(STS$K_SUCCESS, "Downloader was started with pid=%d", downloader.pid);
 			
@@ -561,6 +569,9 @@ char agent_path[MAX_PATH];
 	hchld_proc[hchl_count++] = pi.hProcess;
 	agents.push_back(agent);
 
+	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
+		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
+
 	return $LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
 }
 
@@ -584,17 +595,31 @@ char agent_path[MAX_PATH];
  */
 int main(int argc, char* argv[])
 {
-struct sockaddr_in remote;		/* client socket address structure      */
-int	len = sizeof(remote),		/* length of address structure          */
+struct sockaddr_in remote;				/* client socket address structure      */
+int	len = sizeof(remote),				/* length of address structure          */
 	sock, client_sock = 0, i, status = 0;
 char	buf[1024], *tmp;
-HANDLE	monitor_tid;			/* Monitor of Downloader process	*/
-SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
+HANDLE	monitor_tid;					/* Monitor of Downloader process	*/
+JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 	
 	/*
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	/*
+	 * Create Job for kill all child process if Hypervisor will be killed/stopped/broken
+	 */
+	if ( (hJob = CreateJobObject(NULL, NULL)) == NULL )
+		return $LOG(STS$K_FATAL, "CreateJobObject() failure -> %d", GetLastError());
+
+	/*
+	 * Set object flag for killing all process if job closed
+	 */
+	jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	
+	if ( !SetInformationJobObject(hJob, JOBOBJECTINFOCLASS::JobObjectExtendedLimitInformation, &jeli, sizeof(jeli)) )
+		return $LOG(STS$K_FATAL, "SetInformationJobObject() failure -> %d", GetLastError());	
 	
 	/*
 	 * Initialization of STM_Downloader control objects and child monitor Event
@@ -767,6 +792,7 @@ SECURITY_ATTRIBUTES pipe_attrs;		/*					*/
 	}
 
 	CloseHandle(downloader.hPipe);
+	CloseHandle(hJob);
 	exit_flag = 1;
 	WaitForSingleObject(monitor_tid, INFINITE);
 	closesocket(sock);

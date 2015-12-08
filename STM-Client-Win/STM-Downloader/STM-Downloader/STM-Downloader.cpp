@@ -146,8 +146,10 @@ session s;					/* Torrent Engine Session				*/
 session_settings settings;			/* Session for libTorrent session			*/
 error_code ec;					/* Store errors of working Engine			*/
 int exit_flag = 0;				/* Downloader working flag				*/
-CONDITION_VARIABLE new_cid_sign;		/* Used to performs signal for purger thread		*/
-CRITICAL_SECTION pipe_crsec;			/* Synchronization of pipe thread and downloader	*/
+CONDITION_VARIABLE	new_cid_sign,		/* Used to performs signal for purger thread		*/
+			wait_sign;		/* For main cycle waiting				*/
+CRITICAL_SECTION	pipe_crsec,		/* Synchronization of pipe thread and downloader	*/
+			wait_crsec;		/* For wait_sign condition				*/
 
 struct timeval rpcretrytmo = {3, 0};		/* An interval to retry to send RPC messages over UDP	*/
 
@@ -275,6 +277,8 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 	}
 
 	WakeConditionVariable(&new_cid_sign);
+	WakeConditionVariable(&wait_sign);
+	//TerminateProcess(GetCurrentProcess(), exit_flag);
 	return 0;
 }
 
@@ -572,6 +576,11 @@ std::deque<alert*> alerts;
 		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
 
 	InitializeCriticalSection(&pipe_crsec);
+	InitializeConditionVariable(&new_cid_sign);
+
+	InitializeCriticalSection(&wait_crsec);
+	InitializeConditionVariable(&wait_sign);
+
 	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));	
 
 	/*
@@ -655,12 +664,7 @@ std::deque<alert*> alerts;
 	 * Display diagnostic and remove old files
 	 */
 	while ( !exit_flag )
-	{
-		/*
-		 * Using libtorrent sleep(msec) function
-		 */
-		sleep(3000);
-
+	{	
 		tor_monitor();
 		purger();
 
@@ -669,7 +673,7 @@ std::deque<alert*> alerts;
 		 */
 		s.pop_alerts(&alerts);
 
-		for (std::deque<alert*>::iterator  a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
+		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			switch( (*a)->type() )
 			{
 				case	717:
@@ -679,19 +683,27 @@ std::deque<alert*> alerts;
 				default:
 					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
 			}
-	}
+
+		EnterCriticalSection(&wait_crsec);
+		status = SleepConditionVariableCS(&wait_sign, &wait_crsec, 3000);
+		LeaveCriticalSection(&wait_crsec);
+
+		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+			status = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
+	}		
 
 	/*
 	 *  Wait Downloader thread
 	 */	
-	WaitForSingleObject(dwnldr_tid, INFINITE);
+	WaitForSingleObject(dwnldr_tid, 200);
 	TerminateThread(pipe_tid, 0);
 
 	/*
 	 * Clean all resources
-	 */
-	s.abort();
+	 */	
 	CloseHandle(hPipe);
+	s.abort();
+
 	return STS$K_SUCCESS;
 }
 

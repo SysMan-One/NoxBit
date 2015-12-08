@@ -15,6 +15,7 @@
  *	01-DEC-2015	ARL	Fixed bug, when received notify by ReadDirectoryChanges which was not interested,
  *				referred to infinity DO/While loop, because dwOffset was not increased 
  *				(scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continie in compare notify with cid)
+ *	08-DEC-2015	ARL	Added Event for stopping Agent if no stream files was in dir after specified time (exit on timeout) 
  *
  * --
  */
@@ -86,6 +87,7 @@ DWORD	pid;				/* pid of process				*/
 char	content_id[STMS_K_MAXCIDLEN];	/* content_id					*/
 
 int	exit_flag;			/* Global 'stop working' flag			*/
+HANDLE	hRDCEvent;			/* Event for ReadDirectoryChangesW timeout	*/
 
 
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
@@ -116,7 +118,6 @@ int usage ()
 	puts(_usage);
 	return STS$K_WARN;
 }
-
 
 /*
  *++
@@ -223,12 +224,12 @@ CRITICAL_SECTION read_crsec;
  */
 DWORD WINAPI scan_dir (void *arg)
 {	
-char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], szBuffer[1024 * 128], 
-	szFileName[MAX_PATH] = {0}, buf [32], *cp;
+char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
+	FileName[MAX_PATH] = {0}, buf[32], *cp;
 int	length, fd, wd, status = 0, i, fseq = 0;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
-HANDLE	hNotify, hFile;
+HANDLE	hNotify, hFile, hDir;
 DWORD	BytesReturned, dwOffset = 0;
 
 	$LOG(STS$K_SUCCESS, "[%d/%s] : Starting scanning thread for '%s' ...", pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir));
@@ -295,19 +296,25 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
 	 * and wait notifications by using ReadDirectoryChanges(...)
 	 */
-	if ( (hNotify = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
-		exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", dirname, GetLastError());		
+	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
+		exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", dirname, GetLastError());	
 
 	/*
 	 * Wait new files via notify mechanism
 	 */
-	while ( !exit_flag && ReadDirectoryChangesW(hNotify, &szBuffer, sizeof(szBuffer), TRUE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
+	while ( !exit_flag )
 	{		
+		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), TRUE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
+		{
+			exit_flag = $LOG(STS$K_FATAL, "ReadDirectoryChangesW('%s') failure -> %d", dirname, GetLastError());
+			continue;
+		}
+
 		dwOffset = 0;
 
 		do 
 		{		
-			pInfo = (FILE_NOTIFY_INFORMATION*)&szBuffer[dwOffset];
+			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
 
 			if ( pInfo->Action != (FILE_ACTION_MODIFIED/* | FILE_ACTION_ADDED*/) )
 				continue;	
@@ -315,19 +322,24 @@ DWORD	BytesReturned, dwOffset = 0;
 			/*
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
 			 */
-			WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, szFileName, sizeof(szFileName)/sizeof(char), NULL, NULL);
-			szFileName[pInfo->FileNameLength/2] = 0;
+			WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
+			FileName[pInfo->FileNameLength/2] = 0;
 
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */
-			if ( !strstr(szFileName, ".dat") || strnicmp(szFileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
+			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
 			{
 				dwOffset += pInfo->NextEntryOffset;
 				continue;
 			}
 
-			if ( cp = strstr(szFileName, "---") )
+			/*
+			 * Received notify is wanted - Signal Event for prevent destroy this thread
+			 */
+			SetEvent(hRDCEvent);
+
+			if ( cp = strstr(FileName, "---") )
 			{
 				if ( sscanf(cp, "---%08[^\n.]", buf) )
 				{
@@ -340,12 +352,12 @@ DWORD	BytesReturned, dwOffset = 0;
 					}
 					else	fseq = atoi(buf);
 				}
-			}
+			}		
 
 			/*
 			 * Open next file in directory
 			 */
-			sprintf(fname, "%s\\%s", dirname, szFileName);
+			sprintf(fname, "%s\\%s", dirname, FileName);
 			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ/*FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE*/, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{				
 				/*
@@ -479,6 +491,7 @@ int main (int argc, char *argv[])
 int count, status, i;
 HANDLE scan_tid, strm_tid;
 WSADATA WsaData;
+MSG msg;      
 
 	pid = GetCurrentProcessId();
 
@@ -492,6 +505,12 @@ WSADATA WsaData;
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	/*
+	 * Create Event for ReadDirectoryChangesW
+	 */
+	if ( (hRDCEvent = CreateEvent(NULL, FALSE, FALSE, TEXT("RDCEvent"))) == NULL )
+		return $LOG(STS$K_FATAL, "CreateEvent() failure -> %d", GetLastError());
 
 	/*
 	 * Initialize WSA
@@ -529,10 +548,27 @@ WSADATA WsaData;
 		closesocket(runp.chan);
 		return $LOG(STS$K_ERROR, "[%d/%s] : Creation streaming thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
 	}
+	
+	/*
+	 * Monitor scan_dir thread and terminate it no stream files in dir after specified time (exit on timeout) 
+	 */
+	while ( !exit_flag )
+	{
+		status = WaitForSingleObject(hRDCEvent, 13 * 13000);
+
+		if ( status == WAIT_TIMEOUT )
+		{
+			TerminateThread(scan_tid, 0);
+			exit_flag = $LOG(STS$K_ERROR, "Waiting stream timeout, aborting...");
+		}
+		else if ( status == WAIT_FAILED )
+			$LOG(STS$K_ERROR, "WaitForSingleObject() failed -> %d", GetLastError());
+	}
 
 	WaitForSingleObject(strm_tid, INFINITE);
 	WaitForSingleObject(scan_tid, INFINITE);
 
 	closesocket(runp.chan);
+	CloseHandle(hRDCEvent);
 	return STS$K_SUCCESS;
 }
