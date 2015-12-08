@@ -229,7 +229,7 @@ char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer
 int	length, fd, wd, status = 0, i, fseq = 0;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
-HANDLE	hNotify, hFile, hDir;
+HANDLE	hFile, hDir;
 DWORD	BytesReturned, dwOffset = 0;
 
 	$LOG(STS$K_SUCCESS, "[%d/%s] : Starting scanning thread for '%s' ...", pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir));
@@ -304,6 +304,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	 */
 	while ( !exit_flag )
 	{		
+		//if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME, &BytesReturned, NULL, NULL) )
 		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), TRUE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
 		{
 			exit_flag = $LOG(STS$K_FATAL, "ReadDirectoryChangesW('%s') failure -> %d", dirname, GetLastError());
@@ -316,8 +317,12 @@ DWORD	BytesReturned, dwOffset = 0;
 		{		
 			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
 
-			if ( pInfo->Action != (FILE_ACTION_MODIFIED/* | FILE_ACTION_ADDED*/) )
-				continue;	
+			//if ( pInfo->Action != (FILE_ACTION_ADDED) )
+			if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
+			{
+				dwOffset += pInfo->NextEntryOffset;
+				continue;
+			}	
 
 			/*
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
@@ -338,6 +343,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Received notify is wanted - Signal Event for prevent destroy this thread
 			 */
 			SetEvent(hRDCEvent);
+			//Sleep(5000);
 
 			if ( cp = strstr(FileName, "---") )
 			{
@@ -358,7 +364,8 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, FileName);
-			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ/*FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE*/, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
+			//if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{				
 				/*
 				*  Reading file to stream buffer
@@ -478,6 +485,7 @@ struct _stm_buf	*sbuf;
 		}
 	}
 
+	SetEvent(hRDCEvent);
 	return exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Streaming thread %d was stopped, status = %d, exit_flag = %d",
 		pid, $ASCPTR(&runp.cid), client_sock, status, exit_flag);	
 }
@@ -566,6 +574,7 @@ MSG msg;
 	}
 
 	WaitForSingleObject(strm_tid, INFINITE);
+	TerminateThread(scan_tid, 0);
 	WaitForSingleObject(scan_tid, INFINITE);
 
 	closesocket(runp.chan);
