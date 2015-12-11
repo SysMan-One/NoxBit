@@ -18,7 +18,7 @@
  *	27-NOV-2015	ARL	Add getting path of system %TEMP% folder if it exist
  *	27-NOV-2015	ARL	Fixed incorrect index 'i' in child_monitor()
  *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childes from gotten dir
- *	08-DEC-2015	ARL	Added creation of Job object for terminate all child process if STM-Hypervisor was stopped/get killed/broken
+ *	08-DEC-2015	ARL	Added creation of Job object for terminating all child process if STM-Hypervisor was stopped/get killed/broken
  *
  * --
  */
@@ -794,7 +794,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 	CloseHandle(downloader.hPipe);
 	CloseHandle(hJob);
 	exit_flag = 1;
-	WaitForSingleObject(monitor_tid, INFINITE);
+	WaitForSingleObject(monitor_tid, 300);
 	closesocket(sock);
 	return 0;
 }

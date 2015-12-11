@@ -31,8 +31,6 @@
  *
  *	15-SEP-2015	ARL	Added libTorrent engine for downloading
  *	24-SEP-2015	ARL	Added run params and its parsing
- *	 9-OCT-2015	RRL	Changed read_from_pipe () to return a length of the gottent content_id;
- *				some changes in diagnostic outputs;
  *	27-OCT-2015	RRL	Moved RPC Initialization from main() to downloader ();
  *				some other cosmetic changes.
  *	19-NOV-2015	ARL	Added DENUG functions show_peers, save_torrent and show_alerts
@@ -41,6 +39,8 @@
  *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents
  *	03-DEC-2015	ARL	sleep() in downloader function after every loop iteration changed to SleepConditionVariable()
  *				Added WakeConditionVariable to read_from_pipe thread after receiving new cid
+ *	09-DEC-2015	ARL	Change mode of space allocation for files - all space allocated after adding torrent
+ *	11-DEC-2015	ARL	Changed displaying statistic about downloading files 
  *
  *--
  */
@@ -268,6 +268,9 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 						cids.push_back(tmp);
 						$TRACE(__TFAC__ "Content_id '%.*s' added", bytes, cid);
 					}
+
+					if ( s.is_paused() )
+						s.resume();
 				}
 				LeaveCriticalSection(&pipe_crsec);
 				WakeConditionVariable(&new_cid_sign);
@@ -373,26 +376,26 @@ std::vector<libtorrent::peer_info> peers;
 	if ( ths.empty() )
 		return STS$K_SUCCESS;
 
-	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
-		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
+//	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
+//		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 
 	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; ++th)
 	{
 		st = th->status();
 
-#ifdef	___TRACE__
-		$TRACE(__TFAC__ "#%-3d %-24s Size:%9I64d bytes  Dn:%9I64d (%8d b/s)  Up:%9I64d (%8d b/s)", i++,
-			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
+#ifdef	__TRACE__
+		$TRACE(__TFAC__ "#%-3d %-24s Size: %9I64d bytes  Dn: %9I64d (%8d b/s)  Up: %9I64d (%8d b/s)  Time: %3d sec", i,
+			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate, (st.completed_time ? st.completed_time - st.added_time : -1));
 
-		th->get_peer_info(peers);
+		(*th).get_peer_info(peers);
 
 		for (std::vector<peer_info>::const_iterator pi = peers.begin(); pi != peers.end(); pi++)
-			$TRACE(__TFAC__ "%15s:%-5u, fl:%08.8x, s:%08.8x, Dn:%9I64d bytes, Up:%9I64d bytes, UA:'%s'",
-			pi->ip.address().to_string(ec).c_str (), pi->ip.port(), pi->flags, pi->source,
-			pi->total_download, pi->total_upload, pi->client.c_str() );
+			$TRACE(__TFAC__ "%15s:%-5u, fl: %08.8x, s: %08.8x, Dn: %9I64d bytes, Up: %9I64d bytes, UA:'%s'",
+				pi->ip.address().to_string(ec).c_str (), pi->ip.port(), pi->flags, pi->source,
+				pi->total_download, pi->total_upload, pi->client.c_str() );
 #endif
 
-
+#if 0
 		tor_add_ptr = localtime((const time_t*)&st.added_time);
 		a_olen = sprintf(a_out, lfmt,
 				tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
@@ -414,6 +417,7 @@ std::vector<libtorrent::peer_info> peers;
 		printf("%d | %s | %I64d bytes | %.*s | %.*s | %s | %d byte/s | %I64d bytes | %d byte/s | %I64d bytes | %d | %d\n",
 				i++, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
 				st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
+#endif
 
 		/*
 		 * Remove old torrent
@@ -448,7 +452,7 @@ DWORD WINAPI downloader(void *arg)
 int status = 0, retlen = 0;
 char *tmp;
 DWORD dTimeout = runp.time_update * 1000;
-int allocation_mode = libtorrent::storage_mode_sparse;
+int allocation_mode = libtorrent::storage_mode_allocate;
 
 /*
  * Declarations for use ONC RPC
@@ -493,7 +497,11 @@ int netchan = RPC_ANYSOCK;
 		EnterCriticalSection(&pipe_crsec);
 
 		if ( cids.empty() )
+		{
+			if ( !s.is_paused() )  
+				s.pause();
 			$TRACE(__TFAC__ "Waiting first content_id..");			
+		}
 
 		/* Updating torrent files */
 		for (std::list<char*>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
@@ -600,12 +608,13 @@ std::deque<alert*> alerts;
 		//| alert::stats_notification
 		);
 
-	s.start_dht();
+	//s.start_dht();
+	s.stop_dht();
 	s.start_lsd ();
 	s.start_natpmp ();
 	s.start_upnp ();
 
-	s.listen_on(std::make_pair(0,0), ec);
+	s.listen_on(std::make_pair(0, 0), ec);
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 
@@ -624,7 +633,7 @@ std::deque<alert*> alerts;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "WIN_Client/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet TV win32 Client/X.01/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -644,7 +653,7 @@ std::deque<alert*> alerts;
 	settings.active_downloads = 16;
 	settings.active_seeds = 16;
 
-	settings.upnp_ignore_nonrouters = false;	
+	settings.upnp_ignore_nonrouters = false;	 
 
 	s.set_settings(settings);
 
@@ -695,8 +704,9 @@ std::deque<alert*> alerts;
 	/*
 	 *  Wait Downloader thread
 	 */	
-	WaitForSingleObject(dwnldr_tid, 200);
+	WaitForSingleObject(dwnldr_tid, 300);
 	TerminateThread(pipe_tid, 0);
+	WaitForSingleObject(pipe_tid, 300);
 
 	/*
 	 * Clean all resources

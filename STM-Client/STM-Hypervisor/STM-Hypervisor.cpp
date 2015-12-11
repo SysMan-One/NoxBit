@@ -45,7 +45,7 @@
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="		/* Name of param that contains address of rpc host	*/
-#define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
+#define RSTCOUNT	13		/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -364,7 +364,7 @@ int status;
 		case 0:
 		{
 			//"../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader"
-			char args[13][255], prog [] = "./STM-Downloader";
+			char args[13][255], prog [] = "../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader";
 
 			/*  Change current name of process gottent from parrent */
 			prctl(PR_SET_NAME, "STM-Downloader");
@@ -549,7 +549,7 @@ PROC_INFO agent;
 		case 0:
 		{
 			//"../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"
-			char args[7][255], prog [] = "./STM-Agent";
+			char args[7][255], prog [] = "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent";
 
 			prctl(PR_SET_NAME, "STM-Agent");
 
@@ -609,7 +609,6 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 
 	if ( $ASCLEN(&runp.log) )
 		__starlet$setlogfile($ASCPTR(&runp.log));
-
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents

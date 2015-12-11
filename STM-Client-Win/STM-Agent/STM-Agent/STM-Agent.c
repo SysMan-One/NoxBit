@@ -18,6 +18,7 @@
  *	08-DEC-2015	ARL	Added Event for stopping Agent if no stream files was in dir after specified time (exit on timeout) 
  *	08-DEC-2015	ARL	Fixed bug with high CPU usage (scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continue in checking notify type:
  *				pInfo->Action != (FILE_ACTION_MODIFIED)
+ *	10-DEC-2015	ARL	Fixed bug with few times open one file after receiving notifies about writing file (scan_dir() function)
  *
  * --
  */
@@ -38,12 +39,12 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runp				/* Configuration vector					*/
+struct	_runp					/* Configuration vector				*/
 {
-	ASC		cid,		/* A channel id string, used internally			*/
-			dir;		/* A directory root to keep accumulated files		*/
-	int		trace,		/* Produce extensible diagnostic output			*/
-			chan;		/* Descriptor of I/O network channel			*/
+	ASC		cid,			/* A channel id string, used internally		*/
+			dir;			/* A directory root to keep accumulated files	*/
+	int		trace,			/* Produce extensible diagnostic output		*/
+			chan;			/* Descriptor of I/O network channel		*/
 
 }
 runp =
@@ -85,30 +86,30 @@ static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 				"\r\n"
 			  };
 
-DWORD	pid;				/* pid of process				*/
-char	content_id[STMS_K_MAXCIDLEN];	/* content_id					*/
+DWORD	pid;					/* pid of process				*/
+char	content_id[STMS_K_MAXCIDLEN];		/* content_id					*/
 
-int	exit_flag;			/* Global 'stop working' flag			*/
-HANDLE	hRDCEvent;			/* Event for ReadDirectoryChangesW timeout	*/
+int	exit_flag;				/* Global 'stop working' flag			*/
+HANDLE	hRDCEvent;				/* Event for ReadDirectoryChangesW timeout	*/
 
 
-#define	IOBUFSZ		4096		/* A size of single buffer			*/
-#define	IOBUFCNT	4096		/* A total number of buffers			*/
-#define NBUFCNT		128		/* A total number of network output buffers	*/
-#define	IOTMO		1000		/* I/O timeout in milliseconds			*/
+#define	IOBUFSZ		4096			/* A size of single buffer			*/
+#define	IOBUFCNT	4096			/* A total number of buffers			*/
+#define NBUFCNT		128			/* A total number of network output buffers	*/
+#define	IOTMO		1000			/* I/O timeout in milliseconds			*/
 
-struct _stm_buf				/* One item of Stream buffer			*/
+struct _stm_buf					/* One item of Stream buffer			*/
 {
-	ENTRY	links;			/* Left, right links, used by queue macros	*/
-	int	len;			/* Actual length of data in the buffer		*/
-	int	ref;			/* Count of reference				*/
-	char buf[IOBUFSZ];		/* Buffer itself				*/
-} _stm_buf_area[IOBUFCNT];		/* We declare a static buffers area		*/
+	ENTRY	links;				/* Left, right links, used by queue macros	*/
+	int	len;				/* Actual length of data in the buffer		*/
+	int	ref;				/* Count of reference				*/
+	char buf[IOBUFSZ];			/* Buffer itself				*/
+} _stm_buf_area[IOBUFCNT];			/* We declare a static buffers area		*/
 
 QUEUE	free_bufs = QUEUE_INITIALIZER,
 	busy_bufs = QUEUE_INITIALIZER;
 
-/* Primitives used to performs signaling	*/
+/* Primitives used to performs signaling */
 CONDITION_VARIABLE	start_reading_sign,
 			start_sending_sign;
 
@@ -120,6 +121,7 @@ int usage ()
 	puts(_usage);
 	return STS$K_WARN;
 }
+
 
 /*
  *++
@@ -227,7 +229,7 @@ CRITICAL_SECTION read_crsec;
 DWORD WINAPI scan_dir (void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
-	FileName[MAX_PATH] = {0}, buf[32], *cp;
+	FileName[MAX_PATH] = {0}, prevFile[MAX_PATH] = {0}, buf[32], *cp;
 int	length, fd, wd, status = 0, i, fseq = 0;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
@@ -298,16 +300,18 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
 	 * and wait notifications by using ReadDirectoryChanges(...)
 	 */
-	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
+	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
 		exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", dirname, GetLastError());	
 
 	/*
 	 * Wait new files via notify mechanism
 	 */
 	while ( !exit_flag )
-	{		
-		//if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME, &BytesReturned, NULL, NULL) )
-		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), TRUE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
+	{
+		$TRACE(__TFAC__ "[%d/%s] : Waiting new file...", pid,  $ASCPTR(&runp.cid));
+
+		//if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, &BytesReturned, NULL, NULL) )
+		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
 		{
 			exit_flag = $LOG(STS$K_FATAL, "ReadDirectoryChangesW('%s') failure -> %d", dirname, GetLastError());
 			continue;
@@ -335,17 +339,18 @@ DWORD	BytesReturned, dwOffset = 0;
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */
-			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
+			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) || !strcmp(FileName, prevFile) )
 			{
 				dwOffset += pInfo->NextEntryOffset;
 				continue;
-			}
+			}			
 
 			/*
 			 * Received notify is wanted - Signal Event for prevent destroy this thread
 			 */
 			SetEvent(hRDCEvent);
-			//Sleep(5000);
+			$TRACE(__TFAC__ "[%d/%s] : Received notify about file '%s'", pid,  $ASCPTR(&runp.cid), FileName);
+			//Sleep(1000);
 
 			if ( cp = strstr(FileName, "---") )
 			{
@@ -356,22 +361,25 @@ DWORD	BytesReturned, dwOffset = 0;
 					if ( fseq > atoi(buf) )
 					{
 						$LOG (STS$K_ERROR, "[%d/%s] : '%s' out of sequence (expected > %u)", pid, $ASCPTR(&runp.cid), buf, fseq);
+						dwOffset += pInfo->NextEntryOffset;
 						continue;
 					}
 					else	fseq = atoi(buf);
 				}
 			}		
-
+			
 			/*
 			 * Open next file in directory
 			 */
-			sprintf(fname, "%s\\%s", dirname, FileName);
+			sprintf(fname, "%s\\%s", dirname, FileName);			
 			//if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
-			{				
+			{
+				strcpy(prevFile, FileName);
+
 				/*
-				*  Reading file to stream buffer
-				*/
+				 *  Reading file to stream buffer
+				 */
 				$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runp.cid), fname);
 				if ( read_stream(hFile) == STS$K_ERROR )
 					$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, GetLastError());
@@ -380,18 +388,16 @@ DWORD	BytesReturned, dwOffset = 0;
 				$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runp.cid), fname);
 			}
 			else if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
-			{
 				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, status);
-				continue;
-			}
 
 			// More than one change may happen at the same time. Load the next change and continue...
 			dwOffset += pInfo->NextEntryOffset;
-		} while (pInfo->NextEntryOffset != 0);
+		} 
+		while (pInfo->NextEntryOffset != 0);
 	}
 
 	return exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Scanning thread for '%s' was stopped, status = %d, exit_flag = %d",
-		pid, $ASCPTR(&runp.cid), dirname, status, exit_flag);
+							pid, $ASCPTR(&runp.cid), dirname, status, exit_flag);
 }
 
 
@@ -403,7 +409,7 @@ DWORD	BytesReturned, dwOffset = 0;
  *      (Processed in separate thread)
  *
  *  INPUT:
- *	arg - pointer to socket descriptor of client
+ *	arg - pointer to socket descriptor of client 
  *
  *  OUTPUT:
  *	NONE
@@ -516,6 +522,9 @@ MSG msg;
 	 */
 	__starlet$getparams(argc, argv, optstbl);
 
+	$LOG(STS$K_INFO, "Starting agent, pid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, runp.chan,
+		$ASCLEN(&runp.cid), $ASC(&runp.cid));
+
 	/*
 	 * Create Event for ReadDirectoryChangesW
 	 */
@@ -528,10 +537,7 @@ MSG msg;
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
 		return $LOG(STS$K_FATAL, "WSAStartup(2.2) :  %d", GetLastError());
 
-	$TRACE(__TFAC__ "WSAStartup(2.2) : SUCCESS");
-
-	$LOG(STS$K_INFO, "Starting agent, pid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, runp.chan,
-		$ASCLEN(&runp.cid), $ASC(&runp.cid));
+	$TRACE(__TFAC__ "WSAStartup(2.2) : SUCCESS");	
 
 	/*
 	 * Free buffer pool pre initialization
@@ -564,7 +570,7 @@ MSG msg;
 	 */
 	while ( !exit_flag )
 	{
-		status = WaitForSingleObject(hRDCEvent, 13 * 13000);
+		status = WaitForSingleObject(hRDCEvent, 5 * 60000);
 
 		if ( status == WAIT_TIMEOUT )
 		{
@@ -575,9 +581,9 @@ MSG msg;
 			$LOG(STS$K_ERROR, "WaitForSingleObject() failed -> %d", GetLastError());
 	}
 
-	WaitForSingleObject(strm_tid, INFINITE);
+	WaitForSingleObject(strm_tid, 300);
 	TerminateThread(scan_tid, 0);
-	WaitForSingleObject(scan_tid, INFINITE);
+	WaitForSingleObject(scan_tid, 300);
 
 	closesocket(runp.chan);
 	CloseHandle(hRDCEvent);
