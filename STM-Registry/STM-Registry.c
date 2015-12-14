@@ -29,6 +29,7 @@
 *	20-OCT-2015	RRL	Code reorganizing to move out of command line arguments processing.
 *	23-NOV-2015	RRL	Reduced  calling malloc/free in way to fight memory leak problem.
 *	25-NOV-2015	RRL	Added -log=<logfile> option.
+*	14-DEC-2015	RRL	Replaced strstr() with __starlet$pattern_match ().
 *--
 */
 
@@ -160,7 +161,8 @@ char tfspec[NAME_MAX], tfspec2[NAME_MAX];
 		if ( status = strncasecmp (dent->d_name, req->cid.CID_val, req->cid.CID_len) )
 			continue;
 
-		if ( !strstr(dent->d_name, ".torrent") )
+
+		if ( !__starlet$pattern_match (dent->d_name, "*.torrent") )
 			continue;
 
 		sprintf(tfspec, "%.*s%s", $ASC(&runp.spool), dent->d_name);

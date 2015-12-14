@@ -67,6 +67,8 @@
 *				to reduce process's quantum slicing.
 *	17-NOV-2015	RRL	Added support of receiving stream by capturing multicast traffic.
 *	25-NOV-2015	RRL	Added -log=<logfile> option.
+*	14-DEC-2015	RRL	Removed LZO2 stuff due ineffective block-oriented compression on the short blocks;
+*				changed stream2file () to use file numbering starting with clock.
 *
 *
 *--
@@ -76,6 +78,8 @@
 #include	<stdlib.h>
 #include	<time.h>
 #include	<string.h>
+
+
 
 
 #if WIN32
@@ -718,11 +722,20 @@ int	stream2file	(
 			)
 {
 static	int fout = 0;
-static unsigned filelen = 0, chunklen = 0;
+static unsigned filelen = 0, chunklen = 0, seq = 0;
 static	struct timespec stime = {0,0}, etime = {0,0};
 unsigned restbytes = 0, status;
 static	SHA_CTX sha1;
 char	sfspec[256];
+
+	/*
+	 * Initialize file's sequence numbering ...
+	 */
+	if ( ! seq )
+		{
+		clock_gettime(CLOCK_MONOTONIC, &stime);
+		seq = stime.tv_sec;
+		}
 
 
 	if ( !fout )
@@ -736,15 +749,16 @@ char	sfspec[256];
 					/* Save a start time of mediastream capturing	*/
 		clock_gettime(CLOCK_MONOTONIC, &stime);
 
-		sprintf(sfspec, "%.*s%.*s-%08x.dat", $ASC(&runp.spool),$ASC(&runp.cid), stime.tv_sec);
-		sprintf(tfspec, "%.*s%.*s-%08x.torrent", $ASC(&runp.spool),$ASC(&runp.cid), stime.tv_sec);
+		sprintf(sfspec, "%.*s%.*s---%010u.dat", $ASC(&runp.spool),$ASC(&runp.cid), stime.tv_sec);
+		sprintf(tfspec, "%.*s%.*s---%010u.torrent", $ASC(&runp.spool),$ASC(&runp.cid), stime.tv_sec);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		sprintf(sfname, "%.*s-%08x.dat", $ASC(&runp.cid), stime.tv_sec);
+		sprintf(sfname, "%.*s---%010u.dat", $ASC(&runp.cid), stime.tv_sec);
 
 		hashidx = 0;
+		seq++;
 
 		/*
 		 * Create file ...
@@ -870,6 +884,8 @@ int	status, idleloops;
 char	buf[8192];
 struct pollfd pfd = {0, POLLIN, 0};
 
+	$LOG(STS$K_INFO, "Starting receiver thread ...");
+
 	while ( !exit_flag )
 		{
 		/*
@@ -947,6 +963,9 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 		} /* while ( !exit_flag ) */
 
+
+	$LOG(STS$K_INFO, "Stop receiver thread, status = %d, exit_flag = %d", status, exit_flag);
+
 	return	NULL;
 }
 
@@ -972,12 +991,13 @@ char	buf[16384];
 
 	return	STS$K_SUCCESS;
 }
+
 #endif
 
 int	main	(int argc, char *argv[])
 {
 int	status;
-pthread_t rtid, ptid;
+pthread_t rtid;
 
 	/*
 	 * Is there a minimum arguments?
