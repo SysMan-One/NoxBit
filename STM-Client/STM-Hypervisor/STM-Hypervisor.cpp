@@ -45,7 +45,7 @@
 #include	"STM-RPC/STM_Reqs.h"
 
 #define RPC_HOST	"r_h="		/* Name of param that contains address of rpc host	*/
-#define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
+#define RSTCOUNT	13		/* Count of trying of restarting Downloader		*/
 
 
 /*
@@ -609,7 +609,6 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 
 	if ( $ASCLEN(&runp.log) )
 		__starlet$setlogfile($ASCPTR(&runp.log));
-
 
 	/*
 	 * Register own signal handler for recieving SIGCHLD signal form STM-Downloader and STM-Agents

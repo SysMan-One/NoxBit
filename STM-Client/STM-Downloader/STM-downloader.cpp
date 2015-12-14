@@ -380,8 +380,9 @@ error_code ec;
 		st = th->status();
 
 #ifdef	__TRACE__
-		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d bytes  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)", i,
-			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate);
+		$TRACE(__TFAC__ "#%-3d %-24s Size:%9d bytes  Dn:%9d (%8d b/s)  Up:%9d (%8d b/s)  Time: %3d sec", i,
+			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate,
+			(st.completed_time ? st.completed_time - st.added_time : -1));
 
 		(*th).get_peer_info(peers);
 
@@ -661,7 +662,7 @@ std::deque<alert*> alerts;
 	settings.rate_limit_utp = false;
 
 	//settings.broadcast_lsd = true;
-	settings.user_agent = "Linux_client/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet TV Linux Client/X.01/built at " __DATE__ " " __TIME__ ;
 
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
