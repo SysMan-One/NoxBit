@@ -85,7 +85,7 @@ runp =
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI(".\\vcache")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		180,
+		120,
 		1,
 		6881,
 		6889,
@@ -379,7 +379,7 @@ std::vector<libtorrent::peer_info> peers;
 //	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
 //		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
 
-	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; ++th)
+	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; ++th, i++)
 	{
 		st = th->status();
 
@@ -624,7 +624,6 @@ std::deque<alert*> alerts;
 	
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
-	settings.always_send_user_agent = true;
 	settings.announce_to_all_trackers = true;
 	settings.announce_to_all_tiers = true;
 	settings.torrent_connect_boost = 32;
