@@ -41,6 +41,7 @@
 *				added internal libtorrent's diagnostincs (alerting);
 *				moved unloader() from thread to main loop to reduce a process quant slicing.
 *	25-NOV-2015	RRL	Added -log=<logfile> option.
+*	14-DEC-2015	RRL	Replaced strstr() with __starlet$pattern_match ()
 *
 *--
 */
@@ -181,7 +182,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 */
 	while ( dent = readdir (dir) )
 		{
-		if ( !strstr(dent->d_name, ".torrent") )
+		if ( !__starlet$pattern_match (dent->d_name, "*.torrent") )
 			continue;
 
 		/*
@@ -257,7 +258,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				{
 //				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
 
-				if ( !strstr(event->name, ".torrent") )
+				if ( !__starlet$pattern_match (event->name, "*.torrent") )
 					continue;
 
 //				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runp.spool), event->len, event->name);

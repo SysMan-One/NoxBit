@@ -206,7 +206,7 @@ DWORD	exit_code = 0;
 		}
 
 	/* Update SYS$OUPUT/SYS$ERROR ... */
-	si.hStdOutput = si.hStdError = log_handle;
+	//si.hStdOutput = si.hStdError = log_handle;
 
 	/*
 	** Create an StarLet Streaming-system instance process

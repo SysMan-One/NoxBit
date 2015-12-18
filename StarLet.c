@@ -678,15 +678,17 @@ struct _stm_buf	* sbuf;
 			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
 
 		if ( !(1 & (status = $REMQHEAD(&free_bufs, &sbuf, &count))) )
-			return	$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d", status);
-
+			{
+			$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d, count = %d", status, count);
+			continue;
+			}
 
 		if ( !sbuf )
 			$LOG(STS$K_FATAL, "sbuf == NULL");
 
 
 		if ( !(1 & (status = status = $INSQTAIL(&busy_bufs, sbuf, &count))) )
-			return	$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
+			$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
 		}
 }
 
@@ -703,7 +705,10 @@ DWORD WINAPI worker_b2f (void *arg)
 			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
 
 		if ( !(1 & (status = $REMQHEAD(&busy_bufs, &sbuf, &count))) )
-			return	$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d", status);
+			{
+			$LOG(STS$K_ERROR, "$REMQHEAD() ->  %d, count = %d", status, count);
+			continue;
+			}
 
 
 		if ( !sbuf )
@@ -711,7 +716,7 @@ DWORD WINAPI worker_b2f (void *arg)
 
 
 		if ( !(1 & (status = status = $INSQTAIL(&free_bufs, sbuf, &count))) )
-			return	$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
+			$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
 		}
 }
 
@@ -756,10 +761,9 @@ HANDLE scan_tid;
 			return $LOG(STS$K_ERROR, "Creation streaming thread was failed : %d", GetLastError());
 		}
 
-	WaitForSingleObject(scan_tid, 30 * 1000);
+	WaitForSingleObject(scan_tid, INFINITE);
 
 	return STS$K_SUCCESS;
 }
-
 
 #endif
