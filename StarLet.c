@@ -24,6 +24,7 @@
 **				changed $TRACE/$LOG/$DUMPHEX routines to use 'logoutput' global file handler.
 **	27-NOV-2015	RRL	Added (stolen from VMS Source listings) __starlet$pattern_match().
 **	 2-DEC-2015	RRL	Added TRUE/FALSE definitions for *ix environment.
+**	18-DEC-2015	RRL	Fixed garbage output in the __starlet$dumphex ().
 **
 **
 */
@@ -51,8 +52,10 @@
 #include	<arpa/inet.h>
 #endif
 
-
+#ifndef	__TRACE__
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
+#endif
+
 #include	"StarLet.h"
 
 
@@ -234,10 +237,9 @@ void	__starlet$dumphex	(
 		unsigned short	srclen
 			)
 {
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] "},
-	out[80];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] Dump of %u octets follows:"}, out[80];
 unsigned char *srcp = (unsigned char *) src, low, high;
-int olen, i, j;
+int olen = 0, i, j;
 struct tm *tm_ptr;
 struct timespec now;
 
@@ -250,11 +252,11 @@ struct timespec now;
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900 + tm_ptr->tm_year,
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
-		__fi, __li);
+		__fi, __li, srclen);
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
-	fwrite (out, sizeof(out) , 1, logoutput ? logoutput : stdout);
+	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
 
 	memset(out, ' ', sizeof(out));
 
@@ -731,6 +733,8 @@ HANDLE scan_tid;
 	/*
 	**
 	*/
+	i = __starlet$pattern_match("ch33---0010904935.torrent", "*.torrent");
+
 	i = __starlet$pattern_match("Hello World!!!", "*llo*");
 
 
