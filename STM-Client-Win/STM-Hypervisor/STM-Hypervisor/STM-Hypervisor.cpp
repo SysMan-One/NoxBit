@@ -68,7 +68,7 @@ runp =
 		1,
 		6881,
 		6889,
-		5,
+		3,
 };
 
 OPTS optstbl [] =
@@ -291,8 +291,8 @@ char dwnld_path[MAX_PATH];
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcessA(
-		//(LPTSTR)dwnld_path,
-		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
+		(LPTSTR)dwnld_path,
+		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
 		//(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
@@ -307,6 +307,7 @@ char dwnld_path[MAX_PATH];
 		CloseHandle(downloader.hPipe);
 		return $LOG(STS$K_FATAL, "CreateProcess('STM-Downloader.exe') : %d", GetLastError());	
 	}
+	//CREATE_BREAKAWAY_FROM_JOB
 
 	downloader.pid = pi.dwProcessId;
 	downloader.hProc = pi.hProcess;
@@ -549,8 +550,8 @@ char agent_path[MAX_PATH];
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		//(LPTSTR)agent_path,
-		(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
+		(LPTSTR)agent_path,
+		//(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
 		//(LPTSTR)TEXT("STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable

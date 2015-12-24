@@ -92,7 +92,7 @@
 /*
  * Declarations for use command line arguments
  */
-struct	_runp			/* Configuration vector */
+struct	_runp				/* Configuration vector */
 {
 	ASC		log,		/* Log file name					*/
 			host,		/* A host address for RPC communication			*/
@@ -670,7 +670,7 @@ std::deque<alert*> alerts;
 	settings.volatile_read_cache = false;
 	settings.mixed_mode_algorithm = session_settings::prefer_tcp;
 
-#if 0
+#if 1
 	settings.enable_outgoing_utp = false;
 	settings.enable_incoming_utp = false;
 	settings.enable_outgoing_tcp = true;

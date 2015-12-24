@@ -19,6 +19,8 @@
  *	08-DEC-2015	ARL	Fixed bug with high CPU usage (scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continue in checking notify type:
  *				pInfo->Action != (FILE_ACTION_MODIFIED)
  *	10-DEC-2015	ARL	Fixed bug with few times open one file after receiving notifies about writing file (scan_dir() function)
+ *	15-DEC-2015	ARL	Files sequence checking moved after trying to open file ( inside if CreateFile(FILE_SHARE_READ) )
+ *	18-DEC-2015	ARL	'Do/While' loop of processing ReadDirectoryChangesW notifies changed to 'For' loop
  *
  * --
  */
@@ -197,7 +199,7 @@ CRITICAL_SECTION read_crsec;
 			/*
 			 * Number of busy buffers is 12.5% / 25% / 50% / 75% / 100%
 			 */			
-			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - IOBUFCNT/4)) || (count == IOBUFCNT-1) )
+			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - IOBUFCNT/4)) || (count == IOBUFCNT) )
 			{
 				WakeConditionVariable(&start_sending_sign);
 				$TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count);
@@ -230,7 +232,7 @@ DWORD WINAPI scan_dir (void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
 	FileName[MAX_PATH] = {0}, prevFile[MAX_PATH] = {0}, buf[32], *cp;
-int	length, fd, wd, status = 0, i, fseq = 0;
+int	length, fd, wd, status = 0, i, fseq = 0, nextOffset = 0;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
 HANDLE	hFile, hDir;
@@ -272,17 +274,17 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * Open latest file in directory
 	 */
 	if ( fname[0] )
-	{
-		if ( cp = strstr(fname, "---") )
-		{
-			if ( sscanf(cp, "---%08[^\n.]", buf) )
-				fseq = atoi(buf);
-
-			$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fname, fseq);
-		}
-
+	{		
 		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 		{
+			if ( cp = strstr(fname, "---") )
+			{
+				if ( sscanf(cp, "---%10[^\n.]", buf) )
+					fseq = atoi(buf);
+
+				$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fname, fseq);
+			}
+
 			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runp.cid),  fname);
 
 			if ( read_stream(hFile) == STS$K_ERROR )
@@ -310,25 +312,19 @@ DWORD	BytesReturned, dwOffset = 0;
 	{
 		$TRACE(__TFAC__ "[%d/%s] : Waiting new file...", pid,  $ASCPTR(&runp.cid));
 
-		//if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, &BytesReturned, NULL, NULL) )
 		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
 		{
 			exit_flag = $LOG(STS$K_FATAL, "ReadDirectoryChangesW('%s') failure -> %d", dirname, GetLastError());
 			continue;
 		}
 
-		dwOffset = 0;
-
-		do 
-		{		
+		for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
+		{		 
 			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
+			nextOffset = (pInfo->NextEntryOffset == 0);
 
-			//if ( pInfo->Action != (FILE_ACTION_ADDED) )
 			if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
-			{
-				dwOffset += pInfo->NextEntryOffset;
 				continue;
-			}	
 
 			/*
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
@@ -340,42 +336,37 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */
 			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) || !strcmp(FileName, prevFile) )
-			{
-				dwOffset += pInfo->NextEntryOffset;
 				continue;
-			}			
 
 			/*
 			 * Received notify is wanted - Signal Event for prevent destroy this thread
 			 */
 			SetEvent(hRDCEvent);
 			$TRACE(__TFAC__ "[%d/%s] : Received notify about file '%s'", pid,  $ASCPTR(&runp.cid), FileName);
-			//Sleep(1000);
 
-			if ( cp = strstr(FileName, "---") )
-			{
-				if ( sscanf(cp, "---%08[^\n.]", buf) )
-				{
-					$TRACE(__TFAC__ "[%d/%s] : Current Seq. No = %d, new Seq. No = %s", pid, $ASCPTR(&runp.cid), fseq, buf);
-
-					if ( fseq > atoi(buf) )
-					{
-						$LOG (STS$K_ERROR, "[%d/%s] : '%s' out of sequence (expected > %u)", pid, $ASCPTR(&runp.cid), buf, fseq);
-						dwOffset += pInfo->NextEntryOffset;
-						continue;
-					}
-					else	fseq = atoi(buf);
-				}
-			}		
-			
 			/*
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, FileName);			
-			//if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{
 				strcpy(prevFile, FileName);
+
+				if ( cp = strstr(FileName, "---") )
+				{
+					if ( sscanf(cp, "---%10[^\n.]", buf) )
+					{
+						$TRACE(__TFAC__ "[%d/%s] : Current Seq. No = %d, new Seq. No = %s", pid, $ASCPTR(&runp.cid), fseq, buf);
+
+						if ( fseq > atoi(buf) )
+						{
+							$LOG (STS$K_ERROR, "[%d/%s] : '%s' out of sequence (expected > %u)", pid, $ASCPTR(&runp.cid), buf, fseq);
+							CloseHandle(hFile);
+							continue;
+						}
+						else fseq = atoi(buf);
+					}
+				}	
 
 				/*
 				 *  Reading file to stream buffer
@@ -389,11 +380,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			}
 			else if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
 				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, status);
-
-			// More than one change may happen at the same time. Load the next change and continue...
-			dwOffset += pInfo->NextEntryOffset;
 		} 
-		while (pInfo->NextEntryOffset != 0);
 	}
 
 	return exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Scanning thread for '%s' was stopped, status = %d, exit_flag = %d",
@@ -486,7 +473,7 @@ struct _stm_buf	*sbuf;
 		/*
 		 * Number of free buffers 100% / 90% / 75% / 50% - send signal
 		 */
-		if ( (count == (IOBUFCNT - 1)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
+		if ( (count == IOBUFCNT) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
 		{
 			WakeConditionVariable(&start_reading_sign);
 			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count);
