@@ -59,6 +59,12 @@
 extern "C" {
 #endif
 
+
+#ifndef	__MODULE__
+#define	__MODULE__	NULL
+#endif
+
+
 #include	<assert.h>
 #include	<time.h>
 
@@ -213,11 +219,11 @@ typedef	struct	__queue	{
 #define STS$K_UNDEF	5
 
 unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
-unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *func, unsigned line, ...);
+unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *mod, const char *func, unsigned line, ...);
 
 
 #ifdef	_DEBUG
-	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
+	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __MODULE__, __FUNCTION__ , __LINE__ , ## __VA_ARGS__)
 #else
 	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
 #endif
@@ -768,10 +774,10 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
 
 /* Tracing facility	*/
-void	starlet$trace	(const char *fmt, const char *func, unsigned line, ...);
+void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned line, ...);
 
 #ifdef	__TRACE__
-	#define $TRACE(fmt, ...)	starlet$trace(fmt, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
+	#define $TRACE(fmt, ...)	starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
 #else
 	#define $TRACE(fmt, ...)	;
 #endif
@@ -873,6 +879,14 @@ unsigned char    l = 0, h = 0;
 		*(hex+1)= (l < 10) ? l + '0' : l + 'a' - 10;
 		}
 }
+
+/**
+
+  @code
+  dgsdfsdf
+
+  @endcode
+  */
 
 #define	$BIN2HEX(s, d, l)	__starlet$bin2hex((char *) s, (char *) d, unsigned short l)
 
