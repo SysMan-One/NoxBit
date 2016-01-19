@@ -32,11 +32,11 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro			*/
+//#define		__TRACE__		/* Enable $TRACE facility macro			*/
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "AGENT "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
-#include	"STM-RPC/STM_Reqs.h"
+#define		STMS_K_MAXCIDLEN 64
 
 /*
  * Declarations for use command line arguments
@@ -51,8 +51,8 @@ struct	_runp					/* Configuration vector				*/
 }
 runp =
 {
-		{$ASCINI("ch33")},
-		{$ASCINI(".\\vcache")},
+		{$ASCINI("MatchTV")},
+		{$ASCINI("d:\\zz\\vcache")},
 		1,
 		-1
 };
@@ -82,10 +82,28 @@ const char _usage [] =
 /*
  * Header of answer which will be sent to client
  */
-static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
+static const char ans[] = {	/*"HTTP/1.1 200 OK\r\n"
 				"Version: HTTP/1.1\r\n"
 				"Content-Type: application/octet-stream\r\n"
+				"\r\n"*/
+
+				"HTTP/1.1 200 OK\r\n"
+				"Version: HTTP/1.1\r\n"
+				"Content-Type: application/octet-stream\r\n"
+				"Accept-Ranges: bytes\r\n"
+				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
 				"\r\n"
+
+				/*"HTTP/1.1 200 OK\r\n"
+				"Server: nginx\r\n"
+				"Date: Tue, 22 Dec 2015 16:04:20 GMT\r\n"
+				"Content-Type: video/mp2t\r\n"
+				"Content-Length: 35305648\r\n"
+				"Last-Modified: Tue, 22 Dec 2015 16:03:56 GMT\r\n"
+				"Connection: keep-alive\r\n"
+				"ETag: \"5679746c-169678\"\r\n"
+				"Accept-Ranges: bytes\r\n"
+				"\r\n"*/
 			  };
 
 DWORD	pid;					/* pid of process				*/
@@ -157,6 +175,8 @@ CRITICAL_SECTION read_crsec;
 		 */
 		while ( $REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL )
 		{
+			//TODO $REMQHEAD error checking
+
 			/*
 			 * Start waiting any free buffer
 			 */
@@ -199,7 +219,7 @@ CRITICAL_SECTION read_crsec;
 			/*
 			 * Number of busy buffers is 12.5% / 25% / 50% / 75% / 100%
 			 */			
-			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - IOBUFCNT/4)) || (count == IOBUFCNT) )
+			if ( (count == IOBUFCNT/8) || (count == IOBUFCNT/4) || (count == IOBUFCNT/2) || (count == (IOBUFCNT - IOBUFCNT/4)) || (count == (IOBUFCNT-1)) )
 			{
 				WakeConditionVariable(&start_sending_sign);
 				$TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count);
@@ -282,16 +302,18 @@ DWORD	BytesReturned, dwOffset = 0;
 				if ( sscanf(cp, "---%10[^\n.]", buf) )
 					fseq = atoi(buf);
 
-				$TRACE(__TFAC__ "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fname, fseq);
+				$LOG(STS$K_INFO, "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fname, fseq);
 			}
 
-			$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runp.cid),  fname);
+			$LOG(STS$K_INFO, "[%d/%s] : Start transfering '%s'", pid, $ASCPTR(&runp.cid),  fname);
+			SetEvent(hRDCEvent);
 
 			if ( read_stream(hFile) == STS$K_ERROR )
 				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %d", pid, $ASCPTR(&runp.cid), fname, GetLastError());
 
 			CloseHandle(hFile);
-			$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runp.cid), fname);
+			$LOG(STS$K_INFO, "[%d/%s] : Transfering '%s' finished", pid, $ASCPTR(&runp.cid), fname);
+			$LOG(STS$K_INFO, "[%d/%s] : Waiting new file...", pid,  $ASCPTR(&runp.cid));
 		}
 		else if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
 			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, status);
@@ -310,8 +332,6 @@ DWORD	BytesReturned, dwOffset = 0;
 	 */
 	while ( !exit_flag )
 	{
-		$TRACE(__TFAC__ "[%d/%s] : Waiting new file...", pid,  $ASCPTR(&runp.cid));
-
 		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
 		{
 			exit_flag = $LOG(STS$K_FATAL, "ReadDirectoryChangesW('%s') failure -> %d", dirname, GetLastError());
@@ -340,8 +360,7 @@ DWORD	BytesReturned, dwOffset = 0;
 
 			/*
 			 * Received notify is wanted - Signal Event for prevent destroy this thread
-			 */
-			SetEvent(hRDCEvent);
+			 */			
 			$TRACE(__TFAC__ "[%d/%s] : Received notify about file '%s'", pid,  $ASCPTR(&runp.cid), FileName);
 
 			/*
@@ -351,12 +370,13 @@ DWORD	BytesReturned, dwOffset = 0;
 			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{
 				strcpy(prevFile, FileName);
+				SetEvent(hRDCEvent);
 
 				if ( cp = strstr(FileName, "---") )
 				{
 					if ( sscanf(cp, "---%10[^\n.]", buf) )
 					{
-						$TRACE(__TFAC__ "[%d/%s] : Current Seq. No = %d, new Seq. No = %s", pid, $ASCPTR(&runp.cid), fseq, buf);
+						$LOG(STS$K_INFO, "[%d/%s] : Current Seq. No = %d, new Seq. No = %s", pid, $ASCPTR(&runp.cid), fseq, buf);
 
 						if ( fseq > atoi(buf) )
 						{
@@ -371,12 +391,13 @@ DWORD	BytesReturned, dwOffset = 0;
 				/*
 				 *  Reading file to stream buffer
 				 */
-				$TRACE(__TFAC__ "[%d/%s] : Opened '%s'", pid, $ASCPTR(&runp.cid), fname);
+				$LOG(STS$K_INFO, "[%d/%s] : Start transfering '%s'", pid, $ASCPTR(&runp.cid),  fname);
 				if ( read_stream(hFile) == STS$K_ERROR )
 					$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, GetLastError());
 
 				CloseHandle(hFile);
-				$TRACE(__TFAC__ "[%d/%s] : Closed '%s'", pid, $ASCPTR(&runp.cid), fname);
+				$LOG(STS$K_INFO, "[%d/%s] : Transfering '%s' finished", pid, $ASCPTR(&runp.cid), fname);
+				$LOG(STS$K_INFO, "[%d/%s] : Waiting new file...", pid,  $ASCPTR(&runp.cid));
 			}
 			else if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
 				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, status);
@@ -396,7 +417,7 @@ DWORD	BytesReturned, dwOffset = 0;
  *      (Processed in separate thread)
  *
  *  INPUT:
- *	arg - pointer to socket descriptor of client 
+ *	arg[in] - pointer to socket descriptor of client 
  *
  *  OUTPUT:
  *	NONE
@@ -419,10 +440,11 @@ struct _stm_buf	*sbuf;
 	/*
 	 * Send HTTP's header of answer to client
 	 */
-	if ( send(client_sock, ans, sizeof(ans), 0) != sizeof(ans) )
+	if ( (status = send(client_sock, ans, sizeof(ans), 0)) != sizeof(ans) )
 	{
+		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
 		closesocket(client_sock);
-		return exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return exit_flag;
 	}
 
 	/*
@@ -435,6 +457,8 @@ struct _stm_buf	*sbuf;
 		 */
 		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
 		{
+			//TODO $REMQHEAD error checking
+
 			/*
 			 * Start waiting for any busy buffer
 			 */
@@ -456,9 +480,9 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
 		{
-			exit_flag = ( GetLastError() == WSAECONNRESET ) ?
-				$LOG(STS$K_SUCCESS, "[%d/%s] : Stream sending aborted : %d", pid, $ASCPTR(&runp.cid), GetLastError()) :
-				$LOG(STS$K_ERROR,   "[%d/%s] : Stream sending failure : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+			exit_flag = (/*( GetLastError() == WSAECONNRESET ) ?*/
+				/*$LOG(STS$K_SUCCESS, "[%d/%s] : Stream sending aborted : %d", pid, $ASCPTR(&runp.cid), GetLastError()) :*/
+				$LOG(STS$K_ERROR,   "[%d/%s] : Stream sending stopped, error code: %d", pid, $ASCPTR(&runp.cid), GetLastError()));
 		}
 
 		/*
@@ -473,15 +497,16 @@ struct _stm_buf	*sbuf;
 		/*
 		 * Number of free buffers 100% / 90% / 75% / 50% - send signal
 		 */
-		if ( (count == IOBUFCNT) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
+		if ( (count == (IOBUFCNT - 1)) || (count == (IOBUFCNT-IOBUFCNT/10)) || (count == (IOBUFCNT-IOBUFCNT/4)) || (count == IOBUFCNT/2) )
 		{
 			WakeConditionVariable(&start_reading_sign);
 			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count);
 		}
 	}
 
+	exit_flag = 1;
 	SetEvent(hRDCEvent);
-	return exit_flag = $LOG(STS$K_INFO, "[%d/%s] : Streaming thread %d was stopped, status = %d, exit_flag = %d",
+	return $LOG(STS$K_INFO, "[%d/%s] : Streaming thread %d was stopped, status = %d, exit_flag = %d",
 		pid, $ASCPTR(&runp.cid), client_sock, status, exit_flag);	
 }
 
@@ -494,7 +519,6 @@ int main (int argc, char *argv[])
 int count, status, i;
 HANDLE scan_tid, strm_tid;
 WSADATA WsaData;
-MSG msg;      
 
 	pid = GetCurrentProcessId();
 
@@ -509,13 +533,12 @@ MSG msg;
 	 */
 	__starlet$getparams(argc, argv, optstbl);
 
-	$LOG(STS$K_INFO, "Starting agent, pid = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, runp.chan,
-		$ASCLEN(&runp.cid), $ASC(&runp.cid));
+	$LOG(STS$K_INFO, "Starting agent, PID = %d, net I/O chan = %d, CID[0:%u] = '%.*s'", pid, runp.chan, $ASCLEN(&runp.cid), $ASC(&runp.cid));
 
 	/*
 	 * Create Event for ReadDirectoryChangesW
 	 */
-	if ( (hRDCEvent = CreateEvent(NULL, FALSE, FALSE, TEXT("RDCEvent"))) == NULL )
+	if ( (hRDCEvent = CreateEvent(NULL, FALSE, FALSE, NULL)) == NULL )
 		return $LOG(STS$K_FATAL, "CreateEvent() failure -> %d", GetLastError());
 
 	/*
@@ -523,7 +546,6 @@ MSG msg;
 	 */
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
 		return $LOG(STS$K_FATAL, "WSAStartup(2.2) :  %d", GetLastError());
-
 	$TRACE(__TFAC__ "WSAStartup(2.2) : SUCCESS");	
 
 	/*
@@ -533,7 +555,7 @@ MSG msg;
 	exit_flag = 0;
 	for (i = 0; i < IOBUFCNT; i++)
 		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &count);
-		
+	
 	/*
 	 * Start dir scanning thread
 	 */
@@ -557,12 +579,12 @@ MSG msg;
 	 */
 	while ( !exit_flag )
 	{
-		status = WaitForSingleObject(hRDCEvent, 5 * 60000);
+		status = WaitForSingleObject(hRDCEvent, 300000);
 
 		if ( status == WAIT_TIMEOUT )
 		{
 			TerminateThread(scan_tid, 0);
-			exit_flag = $LOG(STS$K_ERROR, "Waiting stream timeout, aborting...");
+			exit_flag = $LOG(STS$K_ERROR, "Waiting stream files timeout, aborting...");
 		}
 		else if ( status == WAIT_FAILED )
 			$LOG(STS$K_ERROR, "WaitForSingleObject() failed -> %d", GetLastError());
@@ -574,5 +596,8 @@ MSG msg;
 
 	closesocket(runp.chan);
 	CloseHandle(hRDCEvent);
-	return STS$K_SUCCESS;
+	exit(STS$K_SUCCESS);
 }
+
+
+

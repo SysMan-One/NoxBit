@@ -30,13 +30,13 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro				*/
+//#define		__TRACE__		/* Enable $TRACE facility macro				*/
 #define		__FAC__	"HPVISOR"		/* Faclitity prefix for the $LOG stuff			*/
 #define		__TFAC__ "HPVISOR:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
-#include	"STM-RPC/STM_Reqs.h"
+#define		STMS_K_MAXCIDLEN 64
 
-#define RPC_HOST	"r_h="			/* Name of param that contains address of RPC host	*/
+#define RPC_HOST	"r_h"			/* Name of param that contains address of RPC host	*/
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
 #define CHLD_COUNT	256
@@ -62,9 +62,9 @@ runp =
 		6689,
 		{$ASCINI("185.74.220.78")},
 		{$ASCINI("")},
-		{$ASCINI("ch33")},
+		{$ASCINI("")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		120,
+		300,
 		1,
 		6881,
 		6889,
@@ -110,6 +110,29 @@ const char _usage [] =
 	"example:	-port=6689\n"
 	"		-keep=60 -port=6689 -host=192.168.1.1\n"
 };
+
+
+/*
+ * HTTP response for crossdomain.xml request from Flash Player
+ */
+char crossdomain_ans [] = {	"HTTP/1.1 200 OK\r\n"
+				"Version: HTTP/1.1\r\n"
+				"Cache-Control: max-age=1209600\r\n"
+				"Connection: keep-alive\r\n"
+				"Content-Type: text/xml\r\n"
+				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
+				"\r\n"
+				"<?xml version=\"1.0\"?>\r\n"
+				"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">\r\n"
+				"<cross-domain-policy>\r\n"
+				"<allow-access-from domain=\"*\"/>\r\n"
+				"</cross-domain-policy>"};
+
+char crossdomain_xml [] = { "crossdomain.xml" };
+
+char ans_404 [] = {	"HTTP/1.1 404 NOT FOUND\r\n"
+			"Version: HTTP/1.1\r\n"
+			"\r\n"};
 
 
 /*
@@ -291,9 +314,8 @@ char dwnld_path[MAX_PATH];
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcessA(
-		(LPTSTR)dwnld_path,
-		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
-		//(LPTSTR)TEXT("STM-Downloader.exe"),	// application name
+		//(LPTSTR)dwnld_path,
+		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -319,7 +341,7 @@ char dwnld_path[MAX_PATH];
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
 	}
 
-	$LOG(STS$K_SUCCESS, "Downloader was started with pid=%d", downloader.pid);
+	$LOG(STS$K_SUCCESS, "Downloader was started with PID = %d", downloader.pid);
 			
 	/*
 	 * Wait until STM-Downloader open Named Pipe
@@ -330,7 +352,7 @@ char dwnld_path[MAX_PATH];
 		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&runp.pipe_name), GetLastError());
 	}
 
-	return $LOG(STS$K_SUCCESS, "Downloader connected via Named Pipe '%.*s'", $ASC(&runp.pipe_name));
+	return $LOG(STS$K_SUCCESS, "Downloader connected to Hypervisor");
 }
 
 
@@ -358,7 +380,7 @@ DWORD dTimeout = 1000, status = 0;
 int i;
 char cid[STMS_K_MAXCIDLEN + 1];
 
-	$LOG(STS$K_SUCCESS, "Starting Process monitor...");
+	$LOG(STS$K_SUCCESS, "Starting Child processes monitor...");
 
 	while ( !exit_flag )
 	{
@@ -379,7 +401,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 		
 		if ( !i )
 		{
-			$LOG(STS$K_ERROR, "Downloader was unexpectedly stopped");
+			$LOG(STS$K_ERROR, "Downloader was unexpectedly stopped, trying to restart...");
 
 			/*
 			 * Downloader was stopped, trying to restart
@@ -405,8 +427,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 							break;
 						}
 
-						$TRACE(__TFAC__ "Wrote CID '%s' to Named pipe '%.*s'", it->content_id, $ASC(&runp.pipe_name));
-
+						$LOG(STS$K_INFO, "Sent 'start downloading' CID[0:%u]='%.*s'", $ASCLEN(&runp.pipe_name), $ASC(&runp.pipe_name));
 					}
 					break;
 				}
@@ -417,7 +438,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 			LeaveCriticalSection(&dloader_start);
 
 			if ( i >= 13 )
-				exit_flag = $LOG(STS$K_ERROR, "Failed to restart STM-Downloader %d times", i);
+				exit_flag = $LOG(STS$K_ERROR, "Failed to restart STM-Downloader %d times, aborting...", i);
 		}
 		else /* One of STM-Agents stopped */
 		{
@@ -481,7 +502,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 						break;
 					}
 
-					$TRACE( __TFAC__ "Sent 'stop downloading' CID[0:%u]='%.*s' over Named Pipe '%.*s'", status, status, cid, $ASC(&runp.pipe_name));
+					$LOG(STS$K_INFO, "Sent 'stop downloading' CID[0:%u]='%.*s'", status, status, cid);
 	
 					break;
 				}
@@ -489,9 +510,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 	  	}		
 	}	
 		
-	$LOG(STS$K_SUCCESS, "Process monitor was stopped");
-
-	return 0;
+	return $LOG(STS$K_INFO, "Child processes monitor was stopped");
 }
 
 
@@ -528,7 +547,7 @@ char agent_path[MAX_PATH];
 		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
 
 	if ( hchl_count >= CHLD_COUNT )
-		return $LOG(STS$K_SUCCESS, "Failed to start Agent, count limit");
+		return $LOG(STS$K_SUCCESS, "Failed to start Agent, process count limit %d", CHLD_COUNT);
 
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
@@ -547,12 +566,11 @@ char agent_path[MAX_PATH];
 	$TRACE(__TFAC__ "Command Line for STM-Agent: %s", args);
 
 	/*
-	 * Start child process STM-Downloader
+	 * Start child process STM-Agent
 	 */
 	if ( !CreateProcess(
-		(LPTSTR)agent_path,
-		//(LPTSTR)TEXT("..\\..\\STM-Agent\\Debug\\STM-Agent.exe"),	// application name
-		//(LPTSTR)TEXT("STM-Agent.exe"),	// application name
+		//(LPTSTR)agent_path,
+		(LPTSTR)TEXT("..\\..\\STM-Agent\\Release\\STM-Agent.exe"),	// application name
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -573,7 +591,7 @@ char agent_path[MAX_PATH];
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
 
-	return $LOG(STS$K_SUCCESS, "STM-Agent forked with PID = %d", agent.pid);
+	return $LOG(STS$K_SUCCESS, "STM-Agent was started with PID = %d, sd = %d", agent.pid, client_sock);
 }
 
 
@@ -641,7 +659,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 	if ( !GetModuleFileName(0, path, MAX_PATH))
 		return $LOG(STS$K_FATAL, "GetModuleFileName() error -> %d", GetLastError());
 
-	$TRACE(__TFAC__ "Path to module : %s", path);
+	$LOG(STS$K_INFO, "Path to module : %s", path);
 
 	if ( tmp = strrchr(path, '\\') )
 		*tmp = '\0';
@@ -660,7 +678,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 		else	$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "%s\\vcache", path);
 	}	
 
-	$TRACE(__TFAC__ "Cache dir : %.*s", $ASC(&runp.dir));
+	$LOG(STS$K_INFO, "Cache dir path : %.*s", $ASC(&runp.dir));
 
 	/*
 	 * Create directory for store *.dat files
@@ -694,7 +712,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %d", GetLastError());
 
-		$TRACE(__TFAC__ "Accepted new connection on port %d from %s:%d", runp.port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
+		$LOG(STS$K_INFO, "Accepted new connection on port %d from %s:%d", runp.port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
@@ -732,10 +750,15 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 		 * Parse HTTP-request for get content_id of channel and RPC host
 		 *
 		 * Structure of request:
-		 *	GET /<content_id>?r_h=192.168.1.1 HTTP/1.1 ...
+		 *	GET /<content_id>?r_h=192.168.1.1 HTTP/1.1 ... or
+		 *	GET /crossdomain.xml HTTP/1.1 ...
 		 *	1. Cut and parse first line of request
-		 *	2. Find param r_h and get it value
-		 *	3. Get content_id
+		 *		1.1 If client request crossdomain.xml (it is Flash player) 
+		 *		1.2 Send 200 OK status with xml file in body
+		 *	 
+		 *		2.1 Client request content_id
+		 *		2.2 Parse content_id
+		 *		2.3 Check params if exist
 		 */
 		if ( status = sscanf(buf, "GET /%64[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runp.cid), $ASCPTR(&runp.host)))
 		{
@@ -746,12 +769,32 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 		}
 		else
 		{
-			$LOG(STS$K_ERROR, "Ill formed request URL '%s'", buf);
+			$LOG(STS$K_ERROR, "Incorrect request URL '%s'", buf);
+
+			if ( (status = send(client_sock, ans_404, sizeof(ans_404)-1, 0)) != (sizeof(ans_404)-1) )
+				$LOG(STS$K_ERROR, "Send 404 NOT FOUND failure -> %d", GetLastError());
+			else $TRACE(__TFAC__ "Answer\n%.*s", status, ans_404);
+
 			closesocket(client_sock);
 			continue;
 		}
 
-		$TRACE(__TFAC__ "Requested CID = '%.*s', host = '%.*s'", $ASC(&runp.cid), $ASC(&runp.host));
+		/*
+		 * If client is Flash player, at first its request crossdomain.xml and will close connection after receiving
+		 */
+		if ( !strnicmp($ASCPTR(&runp.cid), crossdomain_xml, (sizeof(crossdomain_xml)-1)) )
+		{
+			$TRACE(__TFAC__ "Client requested crossdomain.xml");
+
+			if ( (status = send(client_sock, crossdomain_ans, sizeof(crossdomain_ans)-1, 0)) != (sizeof(crossdomain_ans)-1) )
+				$LOG(STS$K_ERROR, "Send crossdomain.xml failure -> %d", GetLastError());
+			else $TRACE(__TFAC__ "Answer\n%.*s", status, crossdomain_ans);
+
+			closesocket(client_sock);
+			continue;
+		}
+
+		$LOG(STS$K_INFO, "Requested CID[0:%u] = '%.*s'", $ASCLEN(&runp.cid), $ASC(&runp.cid));
 
 		/*
 		 * If this content_id already downloading - just start Agent
@@ -759,7 +802,10 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 		status = 0;
 		for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 			if ( status = !strncmp(it->content_id, $ASCPTR(&runp.cid), STMS_K_MAXCIDLEN) )
-				$TRACE(__TFAC__ "CID '%.*s' has been already downloading", $ASC(&runp.cid));
+			{
+				$LOG(STS$K_INFO, "CID '%.*s' has been already downloading", $ASC(&runp.cid));
+				break;
+			}
 
 		/*
 		 * Else add new content_id to Downloader before starting Agent
@@ -775,11 +821,11 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 			if ( status != STMS_K_MAXCIDLEN )
 			{
 				CloseHandle(downloader.hPipe);				
-				$LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
+				$LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.cid), GetLastError());
 				break;
 			}
-
-			$TRACE(__TFAC__ "Wrote CID '%.*s' to Named pipe '%.*s'", $ASC(&runp.cid), $ASC(&runp.pipe_name));
+			
+			$LOG(STS$K_INFO, "Sent 'start downloading' CID[0:%u]='%.*s'", $ASCLEN(&runp.pipe_name), $ASC(&runp.pipe_name));
 		}
 
 		/*
@@ -792,9 +838,9 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 		}
 	}
 
-	CloseHandle(downloader.hPipe);
-	CloseHandle(hJob);
 	exit_flag = 1;
+	CloseHandle(downloader.hPipe);
+	CloseHandle(hJob);	
 	WaitForSingleObject(monitor_tid, 300);
 	closesocket(sock);
 	return 0;

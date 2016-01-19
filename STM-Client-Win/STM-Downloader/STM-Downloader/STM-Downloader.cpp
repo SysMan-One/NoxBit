@@ -44,10 +44,11 @@
  *
  *--
  */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <list>
+#include	<stdio.h>
+#include	<stdlib.h>
+#include	<string.h>
+#include	<list>
+#include	<openssl/sha.h>
 
 /*
  * libTorrent
@@ -59,11 +60,12 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro				*/
-#define		__FAC__	"DWNLD"			/* Enable empty FAC prefix				*/
-#define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE				*/
-#include	"StarLet.h"			/* Trace and logging utils				*/
-#include	"STM-RPC/STM_Reqs.h"		/* ONC RPC						*/
+//#define		__TRACE__		/* Enable $TRACE facility macro			*/
+#define		__FAC__	"DWNLD"			/* Enable empty FAC prefix			*/
+#define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE			*/
+#include	"StarLet.h"			/* Trace and logging utils			*/
+#include	"STM-QInfo.h"			/* Query TI module				*/
+#define		STMS_K_MAXCIDLEN 64
 
 /*
  * Declarations for use command line arguments
@@ -89,7 +91,7 @@ runp =
 		1,
 		6881,
 		6889,
-		10,
+		2,
 };
 
 OPTS optstbl [] =
@@ -140,8 +142,14 @@ using namespace libtorrent;			/* For except libTorrent::<some_class/method>		*/
 HANDLE hPipe;					/* Descriptor of Named Pipe				*/
 HANDLE hPipeEvent;				/* Event for Named Pipe					*/
 
-CLIENT *clnt = NULL;				/* RPC context						*/
-std::list<char*> cids;				/* List of content_ids					*/
+typedef struct _cid_info
+{
+	ASC cid;				/* len prefixed content_id				*/
+	time_t since;				/* time, for since get ti from server			*/
+
+} CID_INFO;
+
+std::list<CID_INFO> cids;			/* List of content_ids					*/
 session s;					/* Torrent Engine Session				*/
 session_settings settings;			/* Session for libTorrent session			*/
 error_code ec;					/* Store errors of working Engine			*/
@@ -150,8 +158,6 @@ CONDITION_VARIABLE	new_cid_sign,		/* Used to performs signal for purger thread		
 			wait_sign;		/* For main cycle waiting				*/
 CRITICAL_SECTION	pipe_crsec,		/* Synchronization of pipe thread and downloader	*/
 			wait_crsec;		/* For wait_sign condition				*/
-
-struct timeval rpcretrytmo = {3, 0};		/* An interval to retry to send RPC messages over UDP	*/
 
 
 /*
@@ -181,7 +187,7 @@ LONGLONG ll;
 /*
  * DEBUG function - save torrent file to disk
  */
-int save_torrent(torrent_handle &th, ans_get_ti ans)
+int save_torrent(torrent_handle &th, char* ti, short tilen)
 {
 int status = STS$K_SUCCESS;
 
@@ -200,7 +206,7 @@ DWORD bytes;
 	else if ( hFile == INVALID_HANDLE_VALUE )
 		return $LOG(STS$K_ERROR, "CreateFile('%s') -> %d", filename, GetLastError());
 
-	if ( WriteFile(hFile, ans.ti.TI_val, ans.ti.TI_len, &bytes, NULL) )
+	if ( WriteFile(hFile, ti, tilen, &bytes, NULL) )
 		$TRACE(__TFAC__ "Written [0:%d] to '%s'", bytes, filename);	
 	else status = $LOG(STS$K_ERROR, "WriteFile('%s') -> %d", filename, GetLastError());
 	
@@ -229,14 +235,17 @@ DWORD bytes;
 DWORD WINAPI read_from_pipe(void *arg)
 {
 DWORD status, bytes;
-char cid[STMS_K_MAXCIDLEN], *tmp;
+char *tmp;
+CID_INFO cid_info = {0};
+
+	$LOG(STS$K_INFO, "Waiting first CID");
 
 	while ( !exit_flag )
 	{
-		if ( status = ReadFile(hPipe, cid, STMS_K_MAXCIDLEN, &bytes, NULL) )
+		if ( status = ReadFile(hPipe, $ASCPTR(&cid_info.cid), STMS_K_MAXCIDLEN, &bytes, NULL) )		
 		{
 			if ( bytes != STMS_K_MAXCIDLEN )			
-				$LOG(STS$K_ERROR, "ReadFile('%.*s') -> %d : %d", $ASC(&runp.pipe_name), bytes, GetLastError());			
+				$LOG(STS$K_ERROR, "Receiving content_id via named pipe failure : %d", GetLastError());			
 			else 
 			{
 				EnterCriticalSection(&pipe_crsec);
@@ -244,13 +253,17 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 				 * If received content_id already exist - remove it
 				 */
 				status = 0;
-				for (std::list<char*>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
+				for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 				{
-					if ( status = !strncmp((*it), cid, STMS_K_MAXCIDLEN) )
+					if ( status = !strncmp($ASCPTR(&(*it).cid), $ASCPTR(&cid_info.cid), STMS_K_MAXCIDLEN) )
 					{
-						free(*it);
-						cids.remove(*it);
-						$TRACE(__TFAC__ "Content_id '%s' removed", cid);
+						cids.erase(it);
+						$LOG(STS$K_INFO, "CID[0:%u]='%.*s' stopped downloading", $ASCLEN(&cid_info.cid), $ASC(&cid_info.cid));
+						if ( cids.empty() )
+						{
+							s.pause();
+							$LOG(STS$K_INFO, "Waiting first CID");
+						}
 						break;
 					}
 				}
@@ -260,14 +273,9 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 				 */
 				if ( !status )
 				{
-					if ( !(tmp = (char*) malloc(bytes + 1)) )
-						$LOG(STS$K_ERROR, "malloc(%d) error : %d", bytes, GetLastError());
-					else
-					{
-						strncpy(tmp, cid, bytes);
-						cids.push_back(tmp);
-						$TRACE(__TFAC__ "Content_id '%.*s' added", bytes, cid);
-					}
+					cid_info.cid.len = bytes;
+					cids.push_back(cid_info);
+					$LOG(STS$K_INFO, "CID[0:%u]='%.*s' started downloading", $ASCLEN(&cid_info.cid), $ASC(&cid_info.cid));
 
 					if ( s.is_paused() )
 						s.resume();
@@ -276,12 +284,11 @@ char cid[STMS_K_MAXCIDLEN], *tmp;
 				WakeConditionVariable(&new_cid_sign);
 			}
 		}
-		else exit_flag = $LOG(STS$K_FATAL, "ReadFile('%.*s') -> %d : %d", $ASC(&runp.pipe_name), bytes, GetLastError());
+		else exit_flag = $LOG(STS$K_FATAL, "Reading from named pipe failure : %d", GetLastError());
 	}
 
 	WakeConditionVariable(&new_cid_sign);
 	WakeConditionVariable(&wait_sign);
-	//TerminateProcess(GetCurrentProcess(), exit_flag);
 	return 0;
 }
 
@@ -376,15 +383,12 @@ std::vector<libtorrent::peer_info> peers;
 	if ( ths.empty() )
 		return STS$K_SUCCESS;
 
-//	$TRACE(__TFAC__ "Statistic for torrents -------------------------------------------------------------\n" 
-//		"No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers");
-
 	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; ++th, i++)
 	{
 		st = th->status();
 
 #ifdef	__TRACE__
-		$TRACE(__TFAC__ "#%-3d %-24s Size: %9I64d bytes  Dn: %9I64d (%8d b/s)  Up: %9I64d (%8d b/s)  Time: %3d sec", i,
+		$TRACE(__TFAC__ "#%-2d %-40s Size: %9I64d bytes  Dn: %9I64d (%8d b/s)  Up: %9I64d (%8d b/s)  Time: %3d sec", i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate, (st.completed_time ? st.completed_time - st.added_time : -1));
 
 		(*th).get_peer_info(peers);
@@ -393,30 +397,6 @@ std::vector<libtorrent::peer_info> peers;
 			$TRACE(__TFAC__ "%15s:%-5u, fl: %08.8x, s: %08.8x, Dn: %9I64d bytes, Up: %9I64d bytes, UA:'%s'",
 				pi->ip.address().to_string(ec).c_str (), pi->ip.port(), pi->flags, pi->source,
 				pi->total_download, pi->total_upload, pi->client.c_str() );
-#endif
-
-#if 0
-		tor_add_ptr = localtime((const time_t*)&st.added_time);
-		a_olen = sprintf(a_out, lfmt,
-				tor_add_ptr->tm_mday, tor_add_ptr->tm_mon + 1, 1900+tor_add_ptr->tm_year,
-				tor_add_ptr->tm_hour, tor_add_ptr->tm_min, tor_add_ptr->tm_sec);
-		
-		if ( st.completed_time )
-		{
-			tor_compl_ptr = localtime((const time_t*)&st.completed_time);
-			c_olen = sprintf(c_out, lfmt,
-					tor_compl_ptr->tm_mday, tor_compl_ptr->tm_mon + 1, 1900+tor_compl_ptr->tm_year,
-					tor_compl_ptr->tm_hour, tor_compl_ptr->tm_min, tor_compl_ptr->tm_sec);
-		}
-		else c_olen = sprintf(c_out, "not yet");
-
-		/*
-		 * Output statistic of torrent
-		 * No | Name | Size | Added time | Completed time | Status | Download speed | Downloaded | Upload speed | Uploaded | Seeds | Peers
-		 */
-		printf("%d | %s | %I64d bytes | %.*s | %.*s | %s | %d byte/s | %I64d bytes | %d byte/s | %I64d bytes | %d | %d\n",
-				i++, st.name.c_str (), st.total_wanted, a_olen, a_out, c_olen, c_out, tor_states[st.state],
-				st.download_rate, st.all_time_download, st.upload_rate, st.all_time_upload, st.num_seeds, st.num_peers);
 #endif
 
 		/*
@@ -454,99 +434,145 @@ char *tmp;
 DWORD dTimeout = runp.time_update * 1000;
 int allocation_mode = libtorrent::storage_mode_allocate;
 
-/*
- * Declarations for use ONC RPC
- */
-char cid [STMS_K_MAXCIDLEN], ti [STMS_K_MAXTILEN];
-req_get_ti  req = { {STMS_K_MAXCIDLEN, cid} , 0};
-ans_get_ti  ans = { 0, {STMS_K_MAXTILEN, ti}};
-
 add_torrent_params tp;	/* add torrent to session	*/
 torrent_handle th;
-struct sockaddr_in remhost = {0};
-int netchan = RPC_ANYSOCK;
+
+/*
+ * Declarations for use STM-QInfo
+ */
+struct sockaddr_in	lsock;
+STMQR_CTX *ctx;
+STMQR_PDU *ppdu;
+char	nonce [ 128 ], welcome [1024], ti[1024];
+short	tilen = 0, lenwel = 0, nonlen = 0;
+ILE3	in_items [] = {
+	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, (unsigned short*)&lenwel},
+	{STMQR$ATTR_NONCE, sizeof(nonce), nonce, (unsigned short*)&nonlen},  $ILENULL};
 
 	$LOG(STS$K_SUCCESS, "Downloader was started");
 
-	unsigned long addr = inet_addr($ASCPTR(&runp.host));
-	remhost.sin_addr.s_addr = addr;
-	remhost.sin_family = AF_INET;
-	remhost.sin_port = 0;	
+	/*
+	 * Connect to remote server
+	 */
+	if ( (status = _stmqr$connect((void**)&ctx, &lsock, "185.74.220.78", STMQR$K_PORT)) != STS$K_SUCCESS )
+		return $LOG(STS$K_FATAL, "Connection to registry failure");
+
+	/*
+	 * I. Authentication phase
+	 *
+	 * After of connection we expect a set of attributes from server as an initiation of the authentication phase
+	 * We expect:
+	 *	Welcome message - its a just welcome message , no more
+	 *	NoNonce - it's has been randomly generated sequence of octets
+	 */
+	status = _stmqr$read_pdu (ctx, &ppdu);
+	status = _stmqr$pdu2ile (ppdu, in_items);
+	free(ppdu);
+
+	$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
+	$TRACE("NoOnce %u octets", nonlen);
+	//$DUMPHEX(nonce, nonlen);
+
+{	/* I.1 Generate a SHA1 digest = f(user, nonce, password) */
+	char	user [] = "Darth SysMan", pass [] = "MyC00lestPazzword", digest[SHA_DIGEST_LENGTH];
+	SHA_CTX	sha;
+
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, user, sizeof(user)-1);
+	SHA1_Update (&sha, pass, sizeof(pass)-1);
+	SHA1_Update (&sha, nonce, nonlen);
+	SHA1_Final ((unsigned char*)&digest[0], &sha);
+
+{
+	ILE2	authreq_items [] = {
+		{STMQR$ATTR_USER, sizeof(user) - 1, user},
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+
+	status = _stmqr$ile2pdu (&ppdu, authreq_items);
+}
+
+	ppdu->code = STMQR$REQ_AUTH;
+	status = _stmqr$send_pdu (ctx, ppdu);
+}
+
+	//!!!!!!!!!!!-----------------TODO LIST--------------------!!!!!!!!!!!!//
+	/*
+	 * Comment the code!!!!
+	 * Add full checking of errors!!!
+	 */
+
+	/*
+	 * So, at this point we expect that authentication is OK,
+	 * in any other case communication problem is will be take place
+	 */
 
 	/* Main loop of waiting new content_ids and requesting new/updating exist torrents */
 	while ( !exit_flag )
 	{
-		/* Is the RPC session need to be initialize/reinitialized */
-		if ( !clnt )
-		{
-/*			if ( !(clnt = clntudp_create(&remhost, STMREG_PROG, STMREG_VERS_1, rpcretrytmo, &netchan)) )
-			{
-				$LOG(STS$K_ERROR, "clntudp_create() : %s. Fallback to TCP.", clnt_spcreateerror("UDP"));
-*/
-				if ( !(clnt = clnttcp_create(&remhost, STMREG_PROG, STMREG_VERS_1, &netchan, 32000, 320000)) )
-				{
-					/* RPC stuff/session problem - set global exit_flag */
-					exit_flag = $LOG(STS$K_FATAL, "clnttcp_create() : %s", clnt_spcreateerror("TCP"));
-					continue;
-				}
-/*			}
-*/
-			$TRACE(__TFAC__ "RPC client context was reinitialized, clnt = %08x, %s", clnt, clnt_spcreateerror(""));
-		}
-	
 		EnterCriticalSection(&pipe_crsec);
 
-		if ( cids.empty() )
-		{
-			if ( !s.is_paused() )  
-				s.pause();
-			$TRACE(__TFAC__ "Waiting first content_id..");			
-		}
-
 		/* Updating torrent files */
-		for (std::list<char*>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
+		for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 		{
-			/* Request torrent info, corresponding 'content_id' */
-			memset(&req, 0, sizeof(req));
-			memset(&ans, 0, sizeof(ans));
-			req.cid.CID_len = strlen(*it);
-			req.cid.CID_val = *it;
+			ILE2	tireq_items [] = {
+				{STMQR$ATTR_CID, $ASCLEN(&it->cid), $ASCPTR(&it->cid)},
+				{STMQR$ATTR_SINCE, sizeof(it->since), (char*)&it->since},
+				$ILENULL};
 
-			/*  Try to get Torrent Info */
-			for (int i = status = 0; (i < 13) && !exit_flag; i++)
-			{
+			ILE3	tians_items [] = {
+				{STMQR$ATTR_TINFO, sizeof(ti), ti, (unsigned short*)&tilen},
+				{STMQR$ATTR_SINCE, sizeof(it->since), (char*)&it->since, NULL},
+				$ILENULL};
 
-				if ( ((status = stms_get_ti_1(&req, &ans, clnt)) == RPC_SUCCESS) )
-					break;
-				else if ( status != RPC_TIMEDOUT )
-					break;
-				$LOG(STS$K_ERROR, "Get Torrent Info : %s, retry %u/%u ...", clnt_sperror(clnt, ""), i, 13);
-			}
+			tilen = 0;
+			$TRACE("Request: since = %I64d, cid [0:%u] = '%.*s'", it->since, tireq_items->len, tireq_items->len, tireq_items->ptr);
 
-			/* In case of RPC error - destroy current RPC session */
-			if ( status != RPC_SUCCESS )
+			if ( (status = _stmqr$ile2pdu (&ppdu, tireq_items)) != STS$K_SUCCESS )
 			{
-				clnt_destroy(clnt);
-				clnt = NULL;
-				break;
-			}
-			else if ( ans.status == STS$K_WARN )
-			{
-				$TRACE(__TFAC__ "RPC : No actual torrent '%s' on server", *it);
+				$LOG(STS$K_ERROR, "_stmqr$ile2pdu() error");
 				continue;
 			}
+
+			ppdu->code = STMQR$REQ_GETI;
+			if ( (status = _stmqr$send_pdu (ctx, ppdu)) != STS$K_SUCCESS )
+			{
+				$LOG(STS$K_ERROR, "_stmqr$send_pdu() failure");
+				_stmqr$shut(ctx);
+				if ( (status = _stmqr$connect((void**)&ctx, &lsock, "185.74.220.78", STMQR$K_PORT)) != STS$K_SUCCESS )
+				{
+					exit_flag = $LOG(STS$K_FATAL, "Connection to registry failure");
+					break;
+				}
+				continue;
+			}
+
+			if ( 1 & (status = _stmqr$read_pdu (ctx, &ppdu)) )
+			{
+				status = _stmqr$pdu2ile (ppdu, tians_items);
+				$TRACE("Answer: code = %08x, since = %I64d, ti [0:%u] = '%.*s'", ppdu->code, it->since, tilen , $MIN(tilen, 32), ti);			
+
+				free(ppdu);			
+			}
+			else if ( status != STS$K_WARN )
+				break;
+
+			/*
+			 * Do not trying to add empty torrent
+			 */
+			if ( !tilen )
+				continue;
 
 			/* Construct torrent params and add it to session */
 			tp.save_path = $ASCPTR(&runp.dir);
 			tp.storage_mode = (storage_mode_t)allocation_mode;
 			tp.flags = add_torrent_params::flag_sequential_download;			
-			tp.ti = new torrent_info(ans.ti.TI_val, ans.ti.TI_len, ec);
-
+			tp.ti = new torrent_info(ti, tilen, ec);
+		
 			/* Trying to add new torrent to libTorrent session */
 			th = s.add_torrent(tp, ec);
 			if ( ec.value() != 0 )
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
-			else save_torrent(th, ans);
+			else save_torrent(th, ti, tilen);
 		}
 
 		status = SleepConditionVariableCS(&new_cid_sign, &pipe_crsec, dTimeout);
@@ -556,8 +582,8 @@ int netchan = RPC_ANYSOCK;
 			status = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
 	}
 
-	clnt_destroy(clnt);
-	exit_flag = $LOG(status, "Downloader was stopped, exit_flag = %d, status = %d", exit_flag, status);	
+	_stmqr$shut(ctx);
+	exit_flag = $LOG(STS$K_INFO, "Downloader was stopped, exit_flag = %d, status = %d", exit_flag, status);	
 	return 0;
 }
 
@@ -608,7 +634,6 @@ std::deque<alert*> alerts;
 		//| alert::stats_notification
 		);
 
-	//s.start_dht();
 	s.stop_dht();
 	s.start_lsd ();
 	s.start_natpmp ();
@@ -618,7 +643,7 @@ std::deque<alert*> alerts;
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 
-	$TRACE(__TFAC__ "libTorrent session listening on port: %d", s.listen_port ());
+	$LOG(STS$K_SUCCESS, "libTorrent session listening on port: %d", s.listen_port ());
 
 	session_settings settings = s.settings();
 	
@@ -632,7 +657,7 @@ std::deque<alert*> alerts;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet TV win32 Client/X.01/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet TV win32 Peer-Agent/X.01/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -683,17 +708,30 @@ std::deque<alert*> alerts;
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			switch( (*a)->type() )
-			{
+			{				
+				case	194:	//file_completed
+					{
+						//$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+						$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
+						break;
+					}
+				case	131:	//torrent_added					
+					{
+						//$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+						$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
+						break;
+					}
+				case	651:	//torrent_finished					
 				case	717:
 				case	733:
 				case	1392:	//lsd_peer_alert: 1392
 					break;
 				default:
-					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());					
 			}
 
 		EnterCriticalSection(&wait_crsec);
-		status = SleepConditionVariableCS(&wait_sign, &wait_crsec, 3000);
+		status = SleepConditionVariableCS(&wait_sign, &wait_crsec, 1000);
 		LeaveCriticalSection(&wait_crsec);
 
 		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )

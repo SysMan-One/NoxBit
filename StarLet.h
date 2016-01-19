@@ -41,6 +41,7 @@
 **	 3-DEC-2015	RRL	Fixed bug in the __starlet$insqhead() : que->tail pointer did not modified!
 **				removed redundancy 'if' from _starlet$remq*() routines;
 **				added checking for NULL of returned addresses.
+**	18-DEC-2015	RRL	Added __starlet$bin2hex() and $BIN2HEX routine and macro.
 **
 */
 
@@ -130,20 +131,23 @@ inline static int	____time(struct timespec *tv)
  *
  */
 typedef	struct	__ile2	{
-	unsigned short	code, len;
-		char *	ptr;
+	unsigned short	code,	/* Item List Element code	*/
+			len;	/* Length of data		*/
+		char *	ptr;	/* Pointer to data		*/
 } ILE2;
 
 typedef	struct	__ile3	{
-	unsigned short	code, len;
-		char *	ptr;
-	unsigned short * retlen;
+	unsigned short	code,	/* Item List Element code	*/
+			len;	/* A size of the buffer		*/
+		char *	ptr;	/* An address of buffer to accept data */
+	unsigned short * retlen;/* An actual length of the data returned in the buffer */
 } ILE3;
 
 
 /* Macros to initialize Item List with a given values */
-#define	$ILE2INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen
-#define	$ILE3INI(ile, code, len, ptr, retlen)	ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen = retlen
+#define	$ILE2INI(code, len, ptr)		{code, len, (char *)ptr}
+#define	$ILE3INI(ile, code, len, ptr, retlen)	{ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen = retlen}
+#define	$ILENULL	{0}
 
 /*
  *
@@ -837,6 +841,40 @@ typedef struct _opts	{
 int	__starlet$getparams	(int, char *[], OPTS *);
 int	__starlet$setlogfile	(const char *);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
+
+
+
+/**
+ * @brief __starlet$bin2hex - convert a suquence of bytes from binary from
+ *		to a hexadecimal string. It's expected that output buffer is
+ *		enought to accept <source_length * 2> characters.
+ *
+ * @param src	-	An address of source data buffer to convert from
+ * @param dst	-	An address of the output buffer to accept hex-string
+ * @param len	-	A length of the source data
+ *
+ */
+inline	static void __starlet$bin2hex
+		(
+		char * bin,
+		char * hex,
+		unsigned short  len
+		)
+{
+unsigned char    l = 0, h = 0;
+
+	for( ; len; len--, hex += 2, bin++)
+		{
+		h       = (*bin) >> 4;
+		h	&= 0x0F;
+		l       = (*bin) & 0x0F;
+
+		*hex    = (h < 10) ? h + '0' : h + 'a' - 10;
+		*(hex+1)= (l < 10) ? l + '0' : l + 'a' - 10;
+		}
+}
+
+#define	$BIN2HEX(s, d, l)	__starlet$bin2hex((char *) s, (char *) d, unsigned short l)
 
 
 #ifndef	WIN32
