@@ -69,6 +69,7 @@
 *	25-NOV-2015	RRL	Added -log=<logfile> option.
 *	14-DEC-2015	RRL	Removed LZO2 stuff due ineffective block-oriented compression on the short blocks;
 *				changed stream2file () to use file numbering starting with clock.
+*	24-DEC-2015	RRL	Changed open_mcast_stream() : link mcast on all interface, some other cosmetic changes.
 *
 *
 *--
@@ -104,7 +105,7 @@
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #define		__FAC__	"STMRCV"
-#define		__TFAC__	__FAC__ ":"
+#define		__TFAC__	__FAC__ ": "
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"bencode.h"
 
@@ -164,8 +165,8 @@ RUNPARAMS runp = {
 		80,
 		{$ASCINI("/")},
 		{$ASCINI("http://217.12.199.132:2710/announce")},
-		13
-
+		13,				/* ReTry Time			*/
+		STMS$K_SRCHTTP			/* HTTP stream is expected	*/
 };
 
 OPTS	optstbl [] = {
@@ -575,10 +576,6 @@ struct pollfd pfd = {0, POLLIN, 0};
 }
 
 
-
-
-
-
 /*
  *
  *  Description: Initalize a socket  and binding it to a given multicast group.
@@ -604,7 +601,7 @@ struct ip_mreq	mreq;
 	/*
 	 * Create handle of socket
 	 */
-	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM, 0)) )
+	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0)) )
 		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_DGRAM) -> %d", errno);
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
@@ -618,7 +615,7 @@ struct ip_mreq	mreq;
 	maddr.sin_family = AF_INET;
 	maddr.sin_port   = htons(runp.port);
 
-	maddr.sin_addr.s_addr = htonl(INADDR_ANY);
+	mreq.imr_interface.s_addr = mreq.imr_multiaddr.s_addr = maddr.sin_addr.s_addr = htonl(INADDR_ANY);
 
 	if ( -1 !=  (status = inet_addr(runp.hostname)) )
 		maddr.sin_addr.s_addr = mreq.imr_multiaddr.s_addr = status;
@@ -628,7 +625,7 @@ struct ip_mreq	mreq;
 		return	$LOG(STS$K_ERROR, "bind(%s:%d) -> %d", inet_ntoa(maddr.sin_addr), runp.port);
 
 	/*
-	 * Bind to multicast grop
+	 * Link to multicast group
 	 */
 	if ( -1 !=  (status = inet_addr(runp.hostname)) )
 		mreq.imr_multiaddr.s_addr = status;
@@ -640,11 +637,10 @@ struct ip_mreq	mreq;
 	/*
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 	 */
-	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
-		return	$LOG(STS$K_FATAL, "fcntl(O_NONBLOCK) -> %d", errno);
+//	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
+//		return	$LOG(STS$K_FATAL, "fcntl(O_NONBLOCK) -> %d", errno);
 
-
-	return	$LOG(STS$K_INFO, "Bound to multicast group  %s:%d", inet_ntoa(mreq.imr_multiaddr), runp.port);
+	return	$LOG(STS$K_INFO, "Linked with multicast group  %s", inet_ntoa(mreq.imr_multiaddr));
 }
 
 

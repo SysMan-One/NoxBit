@@ -1,3 +1,5 @@
+#define	__MODULE__	"STARLET"
+
 /*
 **  Abstract: Utility routines
 **
@@ -25,6 +27,8 @@
 **	27-NOV-2015	RRL	Added (stolen from VMS Source listings) __starlet$pattern_match().
 **	 2-DEC-2015	RRL	Added TRUE/FALSE definitions for *ix environment.
 **	18-DEC-2015	RRL	Fixed garbage output in the __starlet$dumphex ().
+**	25-DEC-2015	RRL	Changed $log, $trace routines to printout module.
+**	28-DEC-2015	RRL	Fixed bugs in the __starlet$pattern_match().
 **
 **
 */
@@ -53,7 +57,7 @@
 #endif
 
 #ifndef	__TRACE__
-//#define		__TRACE__	/* Enable $TRACE facility macro				*/
+#define		__TRACE__	/* Enable $TRACE facility macro				*/
 #endif
 
 #include	"StarLet.h"
@@ -331,13 +335,16 @@ struct timespec now;
 
 void	starlet$trace	(
 		const char *	fmt,
+		const char *	__mod,
 		const char *	__fi,
 		unsigned	__li,
 			...
 			)
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] "}, out[1024];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] "},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%s\\%06.6u] "},
+		out[1024];
 unsigned olen;
 struct tm *tm_ptr;
 struct timespec now;
@@ -348,10 +355,14 @@ struct timespec now;
 	____time(&now);
 	tm_ptr = localtime((time_t *) &now);
 
-	olen = sprintf (out, lfmt,
-		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
+	olen = __mod
+		? sprintf (out, mfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
 		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+		__mod, __fi, __li)
+		: sprintf (out, lfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
+			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
 		__fi, __li);
+
 
 	/*
 	** Format variable part of string line
@@ -427,6 +438,7 @@ unsigned	starlet$logd
 		const char *	fac,
 		unsigned	sev,
 		const char *	fmt,
+		const char *	__mod,
 		const char *	__fi,
 		unsigned	__li,
 			...
@@ -434,7 +446,9 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] %%%s%3s"}, out[1024];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] %%%s%3s"},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%s\\%06.6u] %%%s%3s"},
+	out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 struct timespec now;
@@ -451,10 +465,13 @@ struct timespec now;
 	____time(&now);
 	tm_ptr = localtime((time_t *)&now);
 
-	olen = sprintf (out, lfmt,
-		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
-		__fi, __li, fac, severity[sev]);
+	olen = __mod
+		? sprintf (out, mfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
+			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+			__mod, __fi, __li, fac, severity[sev])
+		: sprintf (out, lfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
+			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+			__fi, __li, fac, severity[sev]);
 
 	va_start (arglist, __li);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
@@ -596,44 +613,47 @@ int	__starlet$pattern_match	(
 		char	*	pattern$     /* Pattern, with potential wildcards (*,%) to * match the string.*/
 				)
 {
-int done = FALSE, matched_to_eos;
+int done = FALSE, matched_to_eos = FALSE;
 
-	while ( (*pattern$) && (!done) && (((*str$) && ( (*pattern$ == WILD_STAR))) || (*str$)) )
+	while((*pattern$ != '\0') && (!done) && ( ((*str$=='\0') && ( (*pattern$==WILD_STAR)) ) || (*str$!='\0')) )
 		{
 		switch (*pattern$)
 			{
 			case WILD_STAR:
 				pattern$++;
-				matched_to_eos = FALSE;
-
-				while ( (*str$) && (!( matched_to_eos = __starlet$pattern_match (str$++, pattern$))) );
+				matched_to_eos=FALSE;
+				while ( (*str$ != '\0') && (! ( matched_to_eos = __starlet$pattern_match( str$++, pattern$))));
 
 				if ( matched_to_eos )
 					{
-					while ( *(str$++) );
-					while ( *(pattern$++) );
+					while (*str$ != '\0') str$++;
+					while (*pattern$ != '\0') pattern$++;
 					}
 				break;
 
 			case WILD_PERCENT:
-				pattern$++;	str$++;
+				pattern$++;
+				str$++;
 				break;
 
-			/*            case '\\':*/
-			/*                pattern$++;*/
+			/* case '\\':*/
+			/* pattern$++;*/
 
 			default:
 				if (*str$ == *pattern$)
 					{
-					pattern$++;	str$++;
+					str$++;
+					pattern$++;
 					}
-				else	done = TRUE;
+				else done = TRUE;
 			}
 		}
 
-	while ( *(pattern$++) == WILD_STAR);
+	while (*pattern$ == WILD_STAR) pattern$++;
 
 	return ( (*str$ == '\0') && (*pattern$ == '\0') );
+
+
 }
 /******************* end of C_STR$pattern_match *******************/
 

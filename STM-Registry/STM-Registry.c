@@ -50,7 +50,7 @@
 #include	<arpa/inet.h>
 
 
-#if 0	// Moved to .PRO file
+#if 1	// Moved to .PRO file
 	#define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 	#define		__TRACE__	/* Enable $TRACE facility macro				*/
 #endif
@@ -161,9 +161,13 @@ char tfspec[NAME_MAX], tfspec2[NAME_MAX];
 		if ( status = strncasecmp (dent->d_name, req->cid.CID_val, req->cid.CID_len) )
 			continue;
 
-
-		if ( !__starlet$pattern_match (dent->d_name, "*.torrent") )
+		if ( !strstr(dent->d_name, ".torrent") )
+//		if ( !(status = __starlet$pattern_match (dent->d_name, "*.torrent") ))
 			continue;
+
+
+//		$TRACE("dent->d_name = %s", dent->d_name);
+
 
 		sprintf(tfspec, "%.*s%s", $ASC(&runp.spool), dent->d_name);
 
@@ -319,7 +323,7 @@ int  (*fun)(char *, void *, struct svc_req *);
 
 int	main (int argc, char **argv)
 {
-int	status;
+int	status, on = 1;
 SVCXPRT *transp;
 
 	/*
@@ -345,12 +349,15 @@ SVCXPRT *transp;
 	if ( !svc_register(transp, runp.prog, runp.vers, stmreg_dpt, IPPROTO_UDP) )
 		$LOG(STS$K_ERROR, "Unable to register PROG=%08x, VERS=%08x on UDP", runp.prog, runp.vers);
 
-
 	if ( !(transp = svctcp_create(RPC_ANYSOCK, 0, 0)) )
 		return	$LOG( STS$K_FATAL, "Cannot create TCP service.");
 
 	if ( !svc_register(transp, runp.prog, runp.vers, stmreg_dpt, IPPROTO_TCP) )
 		return	$LOG( STS$K_FATAL, "Unable to register PROG=%08x, VERS=%08x on TCP", runp.prog, runp.vers);
+
+	if ( setsockopt(transp->xp_sock, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) == -1 )
+		$LOG(STS$K_ERROR, "Set option SO_KEEPALIVE failed : %s", strerror(errno));
+
 
 	svc_run ();
 

@@ -1,3 +1,5 @@
+#define	__MODULE__	"STM-PUSHER"
+
 /*
 *++
 *
@@ -41,7 +43,8 @@
 *				added internal libtorrent's diagnostincs (alerting);
 *				moved unloader() from thread to main loop to reduce a process quant slicing.
 *	25-NOV-2015	RRL	Added -log=<logfile> option.
-*	14-DEC-2015	RRL	Replaced strstr() with __starlet$pattern_match ()
+*	14-DEC-2015	RRL	Replaced strstr() with __starlet$pattern_match ().
+*	28-DEC-2015	RRL	Fixed bug with the using __starlet$pattern_match ().
 *
 *--
 */
@@ -99,8 +102,7 @@ typedef struct	_runp	{ /* A global configuration vector */
 
 RUNP runp = {
 		{0},		/* STDOUT is  default output device		*/
-		{$ASCINI("")},
-		1,
+		{$ASCINI("/tmp/")},
 		1,
 		13
 };
@@ -112,7 +114,6 @@ OPTS	optstbl [] = {
 		{$ASCINI("log"),	&runp.log, sizeof(runp.log.sts),		OPTS$K_STR},
 		{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),		OPTS$K_STR},
 		{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),		OPTS$K_OPT},
-		{$ASCINI("seeder"),	&runp.seeder, sizeof(runp.seeder),		OPTS$K_OPT},
 		{$ASCINI("rescan"),	&runp.rescan, sizeof(runp.rescan),		OPTS$K_INT},
 		OPTS_NULL	/* EOL	*/
 };
@@ -139,7 +140,7 @@ bool yes(libtorrent::torrent_status const&) { return true; }
  * Return:
  *	NONE
  */
-void	*	loader	(void *)
+void *	loader	(void *arg)
 {
 int	status, wd, i;
 DIR	*dir;
@@ -148,6 +149,8 @@ error_code ec;
 char buf [1024 + sizeof(struct inotify_event) + NAME_MAX + 1 ];
 struct inotify_event *event = (struct inotify_event *) &buf;
 struct pollfd pfd = {0, POLLIN, 0};
+
+	$LOG (STS$K_INFO, "Starting Loader ...");
 
 	/*
 	 * File monitoring initialization
@@ -180,10 +183,15 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Run over files in the directory, select .torrent, open, read, load-up into the torrent engine
 	 */
-	while ( dent = readdir (dir) )
+	for  (i = 0; dent = readdir (dir); )
 		{
 		if ( !__starlet$pattern_match (dent->d_name, "*.torrent") )
 			continue;
+
+
+
+		//if ( !strstr (dent->d_name, ".torrent") )
+		//	continue;
 
 		/*
 		 * Initalize a new torrent object
@@ -206,6 +214,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			$LOG(STS$K_FATAL, "'%s' - %s", tp.name.c_str (), ec.message().c_str());
 			continue;
 			}
+
 		/*
 		 * Load Up new torrent to session, to be served
 		 */
@@ -213,10 +222,16 @@ struct pollfd pfd = {0, POLLIN, 0};
 		if ( ec && (errors::duplicate_torrent != ec.value ()) )
 			$LOG(STS$K_FATAL, "%s", ec.message().c_str());
 		else if ( !ec )
+			{
 			$LOG(STS$K_SUCCESS, "Loaded '%s'", tp.name.c_str ());
+			i++;
+			}
 		}
 
 	closedir(dir);
+
+	$LOG(STS$K_INFO, "Initialy loaded %u torrents.", i);
+
 
 	/*
 	 * Now we wait for file creation events and process only new files
@@ -259,7 +274,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 //				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
 
 				if ( !__starlet$pattern_match (event->name, "*.torrent") )
+				//if ( !strstr (event->name, ".torrent") )
 					continue;
+
+
 
 //				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runp.spool), event->len, event->name);
 
@@ -305,9 +323,8 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Something went wrong ... set global exit_flag !!!
 	 */
-	$TRACE(__TFAC__  "status = %d, exit_flag = %d", status, exit_flag);
+	$LOG(STS$K_INFO, "Stop Loader: status = %d, exit_flag = %d.", status, exit_flag);
 	exit_flag = status;
-	return	NULL;
 }
 
 int	show_peers(torrent_handle &h)
@@ -355,7 +372,7 @@ std::vector<torrent_handle> ths = s.get_torrents();
 struct stat sb;
 char	fspec[NAME_MAX];
 
-	$TRACE("Starting purging of old .DAT files ...");
+//	$TRACE("Starting purging of old .DAT files ...");
 
 	/*
 	 * Check for expired and non-existent torrents
@@ -388,7 +405,6 @@ char	fspec[NAME_MAX];
 		torrent_status st = th->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
 #if	0
-
 		$TRACE("[#%03.3u]: name = '%s', total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
 			"num_peers = %u, num_uploads = %u, num_connections = %u, upload_rate = %u, error = '%s'",
 			i,
