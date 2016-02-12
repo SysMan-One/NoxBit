@@ -107,7 +107,7 @@
 #define		__FAC__	"STMRCV"
 #define		__TFAC__	__FAC__ ": "
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
-#include	"bencode.h"
+
 
 /*
  * Globals
@@ -357,7 +357,7 @@ char	port[16];
 	$ASCLEN(&runp.uri) = strlen($ASCPTR(&runp.uri));
 
 	if ( !(runp.port = atoi(port)) )
-		return	$LOG(STS$K_ERROR, "Error conversion '%s'", port);
+		return	$LOG(STS$K_ERROR, "Error conversion '%s' to binary rpresentative", port);
 
 	/*
 	 *
@@ -525,6 +525,8 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 	$LOG(STS$K_INFO, "Sent: '%.*s'", i, buf);
 
+
+
 	/*
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 	 */
@@ -545,7 +547,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 		else if( !(pfd.revents & POLLIN) )
 			{
-			$LOG(STS$K_ERROR, "pool() -> .revents = %08x", pfd.revents);
+			$LOG(STS$K_ERROR, "pool() -> .revents = %08x, errno = %d", pfd.revents, errno);
 			continue;
 			}
 
@@ -727,7 +729,7 @@ char	sfspec[256];
 	/*
 	 * Initialize file's sequence numbering ...
 	 */
-	if ( ! seq )
+	if ( !seq )
 		{
 		clock_gettime(CLOCK_MONOTONIC, &stime);
 		seq = stime.tv_sec;
@@ -768,7 +770,7 @@ char	sfspec[256];
 		 * Initialize/Reset SHA1 context
 		 */
 		if ( !SHA1_Init (&sha1) )
-			return	$LOG(STS$K_ERROR, "SHA_Init()", 1);
+			return	$LOG(STS$K_ERROR, "SHA_Init()");
 		}
 
 
@@ -823,7 +825,7 @@ char	sfspec[256];
 
 
 	/*
-	 * Write a next videshit portion into the file
+	 * Write a next videoshit portion into the file
 	 */
 	filelen += srclen;
 
@@ -838,11 +840,6 @@ char	sfspec[256];
 		return	STS$K_SUCCESS;
 
 	/*
-	if ( filelen < runp.filesz )
-		return	STS$K_SUCCESS;
-	*/
-
-	/*
 	 *
 	 */
 	if ( !SHA1_Final (hash[hashidx], &sha1) )
@@ -851,7 +848,7 @@ char	sfspec[256];
 	/*
 	 * Close current file, we will start recording a new file
 	 */
-	if ( fout = close(fout) )
+	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
 	$TRACE("Closed '%s', handle = %d, length = %u, pieces = %u", sfname, fout, filelen, hashidx);
@@ -902,6 +899,25 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 			continue;
 			}
+
+		{
+		int	val;
+		socklen_t len = sizeof (val);
+
+		status = sizeof(status);
+		if ( getsockopt (pfd.fd, SOL_SOCKET, SO_RCVBUF, &val, &len) == -1 )
+			$LOG(STS$K_ERROR, "getsockopt (%d, SOL_SOCKET, SO_RCVBUF) -> %d", pfd.fd, errno);
+
+		$TRACE("Socket Receive buffer %d bytes", val);
+
+		status = 1024 * 2048;
+		if ( val < status )
+			{
+			if ( setsockopt(pfd.fd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) == -1 )
+				$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_RCVBUF, %d) ->", pfd.fd, errno);
+			else	$TRACE("Socket Receive buffer %d ->%d bytes", val, status);
+			}
+		}
 
 		/*
 		 * So, at the point we must be ready to reading a multimedia data stream from the socket ...

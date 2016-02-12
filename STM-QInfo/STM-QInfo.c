@@ -1,0 +1,696 @@
+#define	__MODULE__	"STM-QINFO"
+
+/*
+*++
+*
+*  Environment: Unix, OpenVMS, Windows
+*
+*  Abstract: Streaming-System project
+*
+*  Description: This module contains set of routines to implement STM Query Info application level
+*	protocol. It's supposed to be used between client/side and server/side  ...
+*	This API hide network level and data encoding/decoding and data encapsulation/decapsulation procedures
+*	to simplify build interoperation of client-server.
+*
+*	{TBS}
+*
+*
+*  Author: Ruslan R. Laishev
+*
+*  Environment: M$ Windoze and other *ix-ish ...
+*
+*  Creation date: 15-DEC-2015
+*
+*  Modification history:
+*
+*--
+*/
+
+#include	<stdlib.h>
+#include	<string.h>
+
+#if WIN32
+	#include	<windows.h>
+	#include	<WinSock.h>
+
+	#define		errno	WSAGetLastError()
+
+
+	#define _DEBUG		1
+	#define __TRACE__	1
+#else
+	#include	<arpa/inet.h>
+	#include	<netinet/in.h>
+	#include	<sys/socket.h>
+	#include	<netdb.h>
+	#include	<errno.h>
+	#include	<fcntl.h>
+	#include	<unistd.h>
+	#include	<time.h>
+	#include	<poll.h>
+	#include	<pthread.h>
+#endif
+
+
+#include	<openssl/sha.h>
+
+#define		__FAC__	"STMQR"		/* Enable empty FAC prefix	*/
+#define		__TFAC__ "STMQR: "	/* Special prefix for $TRACE	*/
+#include	"StarLet.h"		/* Trace and logging utils	*/
+
+
+#include	"STM-QInfo.h"
+
+
+static const int on	= 1;
+
+
+/**
+ * @brief _stmqr$connect - Initialize a context for network service, create listening socket with
+ *	binding to specified local address and port.
+ *
+ * @param ctx	-	a created context , supposed to be used in all sequentive calls
+ * @param lsock	-	A local socket structure filled by this routine
+ * @param host	-	A remote host IP address or name
+ * @param port	-	A TCP/UDP port number
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+int	_stmqr$connect	(
+			void **	ctx,
+	struct sockaddr_in *	lsock,
+		char	*	host,
+		unsigned	port
+			)
+{
+int	status, sd, i;
+struct hostent * hp = NULL;
+struct sockaddr_in rsock;
+STMQR_CTX * pctx;
+
+#ifdef	WIN32
+WSADATA WsaData;
+	if ( (WSAStartup(MAKEWORD(2, 2), &WsaData)) != NO_ERROR )
+		return	$LOG(STS$K_ERROR, "WSAStartup() -> %d", errno);
+#endif
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (sd = socket(AF_INET, SOCK_STREAM, 0)) )
+		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
+
+	/*
+	 * Initialize socket structure
+	 */
+	memset( &rsock, 0, sizeof(rsock) );
+	rsock.sin_family = AF_INET;
+	rsock.sin_port   = htons(port);
+
+	if ( -1 !=  (status = inet_addr(host)) )
+		rsock.sin_addr.s_addr = status;
+	else if ( (hp = gethostbyname(host)) )
+		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", host);
+
+	/*
+	 * Try to connect a remote host
+	 */
+	for (i = 1; i < 13; i++)
+		{
+		$LOG(STS$K_INFO, "Connecting to %s:%u ...", inet_ntoa(rsock.sin_addr), port);
+
+		if ( !(status = connect(sd, (struct sockaddr *) &rsock, sizeof(struct sockaddr_in))) )
+			break;
+
+		$LOG(STS$K_ERROR, "connect(%s:%u) -> %d", inet_ntoa(rsock.sin_addr), port, errno);
+
+		if ( !hp )
+			break;
+		else if ( !hp->h_addr_list[i] )
+			break;
+		else if ( !(rsock.sin_addr.s_addr = *((int *)hp->h_addr_list[i])) )
+			break;
+		}
+
+	/*
+	 * Check result of establishing of TCP-connection
+	 */
+	if ( !status )
+		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(rsock.sin_addr), port);
+	else	return STS$K_ERROR;
+
+	/*
+	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
+	 */
+#ifndef	WIN32
+	if ( 0 > fcntl(sd, F_SETFL, O_NONBLOCK) )
+#else
+	if ( 0 > ioctlsocket(sd, FIONBIO, (DWORD*) &on) )
+#endif
+		{
+#if	WIN32
+		closesocket(sd);
+#else
+		close(sd);
+#endif
+		return	$LOG(STS$K_ERROR, "fcntl/ioctlsocket(%d, O_NONBLOCK/FIONBIO) -> %d", sd, errno);
+		}
+
+	if ( setsockopt(sd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) == -1 )
+		$LOG(STS$K_ERROR, "setsockopt(%d, SO_KEEPALIVE) -> %d", sd, errno);
+
+	status = sizeof(struct sockaddr);
+	if ( getsockname (sd, (struct sockaddr*) lsock, &status) )
+		 $LOG(STS$K_WARN, "getsockname() -> %d", errno);
+
+	/*
+	 * Allocate memory for a new context and fill it by data
+	 */
+	if ( !(pctx = malloc(sizeof (STMQR_CTX))) )
+		{
+#if	WIN32
+		closesocket(sd);
+#else
+		close(sd);
+#endif
+		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof (STMQR_CTX), errno);
+		}
+
+	/*
+	 * Save new context in the user's space
+	 */
+	memset(pctx, 0 , sizeof(STMQR_CTX));
+	pctx->chan = sd;
+	pctx->sock = rsock;
+
+	*ctx = pctx;
+
+	return	STS$K_SUCCESS;
+}
+
+/**
+ * @brief _stmqr$init_svc - Initialize a context for network service, create listening socket with
+ *	binding to specified local address and port.
+ *
+ * @param ctx	-	a created context , supposed to be used in all sequentive calls
+ * @param lsock	-	A local socket structure
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+
+int	_stmqr$init_svc	(
+			void **	ctx,
+	struct sockaddr_in *	lsock
+			)
+{
+STMQR_CTX	_ctx ;
+
+#ifdef	WIN32
+WSADATA WsaData;
+	if ( (WSAStartup(MAKEWORD(2, 2), &WsaData)) != NO_ERROR )
+		return	$LOG(STS$K_ERROR, "WSAStartup() -> %d", errno);
+#endif
+
+
+	memset(&_ctx, 0, sizeof(_ctx) );
+
+	/*
+	 * Create an TCP socket and checking that creation is success,
+	 *	otherwise return bad status and save error code
+	 */
+	if ( ( _ctx.chan = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
+		return $LOG(STS$K_FATAL, "socket() :  %s", strerror(errno));
+
+	if ( setsockopt(_ctx.chan, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
+		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", _ctx.chan, strerror(errno));
+
+	/*
+	 * Trying to bind created TCP socket to specific port
+	 *	if bind fails - save error code and return bad status
+	 */
+	if ( bind(_ctx.chan, (struct sockaddr *) lsock, sizeof(struct sockaddr)) == -1 )
+		{
+		close(_ctx.chan);
+		return $LOG(STS$K_FATAL,"bind(%d, port = %d) : %s", _ctx.chan, ntohs(lsock->sin_port) , strerror(errno));
+		}
+
+	/*
+	 * Switching socket to listening mode
+	 */
+	if( listen(_ctx.chan, 13) == -1 )
+		{
+		close(_ctx.chan);
+		return $LOG(STS$K_FATAL, "listen(%d) : %s", _ctx.chan, strerror(errno));
+		}
+
+	if ( !(*ctx = malloc(sizeof (STMQR_CTX))) )
+		{
+		close(_ctx.chan);
+		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof (STMQR_CTX), strerror(errno));
+		}
+
+	/*
+	 * Save new context in the user's space
+	 */
+	_ctx.sock = *lsock;
+	memcpy(*ctx, &_ctx, sizeof (STMQR_CTX));
+
+	return	STS$K_SUCCESS;
+}
+
+/**
+ * @brief _stmqr$shut - Shutdown network context.
+ *
+ * @param ctx	-	a conntext to be shutdown
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+int	_stmqr$shut	(
+			void *	ctx
+			)
+{
+STMQR_CTX *	_ctx = (STMQR_CTX *) ctx;
+
+	close(_ctx->chan);
+	//free(ctx);
+
+	return	STS$K_SUCCESS;
+}
+
+/**
+ * @brief ___read_n_bytes - read n bytes from the network buffer, wait if not all data has been get
+ *		but no more then 13 loops with specified timeout.
+ *
+ * @param sd	-	 Socket descriptor
+ * @param tmo	-	A poll's timeout, milliseconds
+ * @param buf	-	A buffer to accept data
+ * @param bufsz	-	A number of bytes must be read
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+inline static int ___read_n_bytes
+			(
+			int	sd,
+			int	tmo,
+			char *	buf,
+			int	bufsz
+			)
+{
+int	status, retrycount = 13, restbytes = bufsz;
+#ifndef	WIN32
+struct pollfd pfd = {sd, POLLIN, 0};
+#else
+fd_set	fds;
+struct timeval	tmos;
+
+#endif
+
+	for ( retrycount = 13; bufsz && retrycount; )
+		{
+		/*
+		 * We assume that sd has been  set to non-BLOCK mode, so try to get data from buffer
+		 */
+		if ( (status = recv(sd, buf, restbytes, 0)) == restbytes )
+			return	STS$K_SUCCESS;
+#ifndef	WIN32
+		else if ( (status < 0) && (errno != EAGAIN) )
+#else
+		else if ( (status < 0) && (errno != WSAEWOULDBLOCK) )
+#endif
+			return	$LOG(STS$K_ERROR, "recv() -> %d, requested %d bytes, rest %d bytes", errno, bufsz, restbytes);
+		else if ( status > 0 )
+			{
+			/*
+			 * Adjust pointers & counters and jump to read from socket again
+			 */
+			restbytes -= status;
+			buf	+= status;
+
+			continue;
+			}
+
+		/*
+		 * We don't read a requested number of byte, so we need to wait ...
+		*/
+#ifndef	WIN32
+		if( 0 >  (status = poll(&pfd, 1, tmo)) )
+#else
+		FD_ZERO(&fds);
+		FD_SET(sd, &fds);
+
+		tmos.tv_sec = 1;
+		tmos.tv_usec = tmo * 1000;
+
+		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
+#endif
+			return	$LOG(STS$K_ERROR, "poll/select() -> %d, requested %d bytes, rest %d bytes", errno, bufsz, restbytes);
+
+		retrycount--;
+		}
+
+
+	return	$LOG(STS$K_ERROR, "Did not get requested % bytes %d times, rest %d bytes", bufsz, 13, restbytes);
+}
+
+
+
+/**
+ * @brief _stmqr$read_pdu - Read from network buffer a Protocol Data Unit,
+ *	get firstly word-length-prefixe, allocate a memory for whole PDU, read PDU into the has been allocated
+ *	block.
+ *
+ * @param ctx	-	a STMQR network context
+ * @param pdu	-	an address to received PDU, by reference
+ *
+ * @return
+ *	STS$K_WARN	- No error, no data available
+ *	Condition code, see STS$K_* constants.
+ */
+int	_stmqr$read_pdu	(
+		void	*	ctx,
+		STMQR_PDU **	pdu
+			)
+{
+int	status;
+unsigned short len;
+STMQR_CTX	*_ctx = (STMQR_CTX *) ctx;
+STMQR_PDU *	ppdu;
+
+	/*
+	 * Try to read word-length-prefix
+	 */
+	if ( !(1 & (status = ___read_n_bytes (_ctx->chan, 333, &len, sizeof(unsigned short)))) )
+		return	status;
+
+	len	= ntohs(len);
+
+	if ( ! (ppdu = malloc(len + STMQR_PDU_SZ)) )
+		return	$LOG(STS$K_ERROR, "malloc(%d) -> %d", len, errno);
+
+	ppdu->len = len;
+
+	/*
+	 * Read from socket rest part of the PDU: request code, TLVs ...
+	 */
+	if ( !(1 & (status = ___read_n_bytes (_ctx->chan, 333, &ppdu->code, len + sizeof(unsigned)))) )
+		return	status;
+
+	ppdu->code	= ntohl(ppdu->code);
+
+//	$TRACE(__TFAC__ "PDU:%d octets, code = %08x from %s:%d", ppdu->len, ppdu->code,
+//			inet_ntoa(_ctx->sock.sin_addr), ntohs(_ctx->sock.sin_port) );
+
+	*pdu	= ppdu;
+
+//	$DUMPHEX(ppdu, ppdu->len + STMQR_PDU_SZ);
+
+	return	STS$K_SUCCESS;
+}
+
+
+/**
+ * @brief _stmqr$send_pdu - Send Protocol Data Unit, converting field from host to NBO,
+ *		release a memory has been allocated for PDU.
+ *
+ * @param ctx	-	a STMQR network context
+ * @param pdu	-	an address of PDU to be sent
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+int	_stmqr$send_pdu	(
+		void	*	ctx,
+		STMQR_PDU *	pdu
+			)
+{
+int	status, len = pdu->len + STMQR_PDU_SZ;
+STMQR_CTX	*_ctx = (STMQR_CTX *) ctx;
+
+	/*
+	 * Host -> NBO
+	 */
+	pdu->len = htons(pdu->len);
+	pdu->code= htonl(pdu->code);
+
+	if ( (status = send(_ctx->chan, pdu, len, 0 )) != len )
+		status = $LOG(STS$K_ERROR,"send(%d, %d) -> %d", _ctx->chan, len, errno);
+	else	status = STS$K_SUCCESS;
+
+
+	//$DUMPHEX(pdu, len);
+
+	free(pdu);
+
+	return	status;
+}
+
+
+
+/**
+ * @brief _stmqr$pdu2ile - Extract TLV-encoded data from the PDU with selecting only field has
+ *			been presented by 'items'.
+ *
+ * @param pdu	-	A Protocol Data Unit as is
+ * @param items	-	An items list element with attrubutes to be extracted from PDU
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+int	_stmqr$pdu2ile	(
+		STMQR_PDU *	pdu,
+		ILE3	*	items
+			)
+{
+int	len = 0, runlen = 0;
+STMQR_TLV	*tlv;
+
+	/* Empty list is OK!	*/
+	if ( !pdu->len )
+		return	STS$K_SUCCESS;
+
+	/*
+	 * PDU illformed ?
+	 */
+	if ( pdu->len < STMQR_TLV_SZ )
+		return	$LOG(STS$K_ERROR, "Illegal size, %u len", pdu->len);
+
+	/*
+	 * Run over Item List Element ...
+	 */
+	for ( ; items->code; items++ )
+		{
+		if ( items->retlen )
+			*items->retlen = 0;
+
+		for ( tlv = &pdu->tlv, runlen = 0; runlen < pdu->len; )
+			{
+			/*
+			 * Validate length of the TLV
+			 */
+			len = ntohs(tlv->len);
+
+			if ( (runlen + STMQR_TLV_SZ + len) >  pdu->len )
+				return	$LOG(STS$K_ERROR, "TLV length (%d) is out of PDU", len);
+
+			/*
+			 * Is the Tag of the TLV-encoded element is matched to ILE's code ?
+			 */
+			if ( ntohs(tlv->tag) == items->code )
+				{
+				/*
+				 * Just copy value into the output buffer
+				 */
+				memcpy(items->ptr, &tlv->val, $MIN(items->len, len));
+
+				if ( items->retlen )
+					*items->retlen = $MIN(items->len, len);
+
+				/*
+				 * Add NIL byte in the string buffer if there is free space
+				 **/
+				if ( items->retlen && (*items->retlen < items->len) )
+					items->ptr [*items->retlen] = '\0';
+
+
+				break;
+				}
+
+			runlen	+= len + STMQR_TLV_SZ;
+			tlv	= ((char *) tlv) + len + STMQR_TLV_SZ;
+			}
+		}
+	return	STS$K_SUCCESS;
+}
+
+/**
+ * @brief _stmqr$ile2pdu - encapsulate a tagged data from ILE to PDU. Memory allocation for a new PDU
+ *			is performed into this routine.
+ *
+ * @param pdu	-	A n address of the new created PDU
+ * @param items	-	Items List  to be encapsulated to the PDU
+ * @return
+ */
+
+int	_stmqr$ile2pdu	(
+		STMQR_PDU **	pdu,
+		ILE2	*	items
+			)
+{
+int	len = 0;
+STMQR_TLV	*tlv;
+STMQR_PDU *ppdu;
+ILE2 *	ilep;
+
+	/*
+	 * Compute a summary necessary space for PDU, allocate memory for new PDU
+	 */
+	if ( items )
+		for (ilep = items; ilep->code; ilep++)
+			len	+= STMQR_TLV_SZ + ilep->len;
+
+	if ( ! (ppdu = malloc(len + STMQR_PDU_SZ)) )
+		return	$LOG(STS$K_ERROR, "malloc(%d) -> %d", len, errno);
+
+	ppdu->len	= len;
+
+	if ( items )
+		for ( tlv = &ppdu->tlv[0]; items->code; items++ )
+			{
+			tlv->tag = htons(items->code);
+			tlv->len = htons(items->len);
+
+			memcpy(&tlv->val, items->ptr, items->len);
+
+			tlv	= ((char *) tlv) + items->len + STMQR_TLV_SZ;
+			}
+
+	*pdu	= ppdu;
+
+	return	STS$K_SUCCESS;
+}
+
+
+#ifdef	WIN32
+#define	_STM_QINFO_DEBUG_	1
+#endif
+
+#if	_STM_QINFO_DEBUG_
+
+
+void	main	(void)
+{
+int	status, exit_flag = 0;
+struct sockaddr_in	lsock;
+STMQR_CTX *ctx;
+STMQR_PDU *ppdu;
+char	nonce [ 128 ], welcome [1024], cid[] = "MatchTV", ti[1024];
+short	tilen = 0, lenwel = 0, nonlen = 0;
+ILE3	in_items [] = {
+		{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
+		{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
+
+time_t	since = 0;
+
+	/*
+	 * Connect to remote server
+	 */
+	status = _stmqr$connect(&ctx, &lsock, "185.74.220.78", STMQR$K_PORT);
+
+	/*
+	 * I. Authentication phase
+	 *
+	 * After of connection we expect a set of attributes from server as an initation of the authentication phase
+	 * We expect:
+	 *	Welcome message - its a just welcome message , no more
+	 *	NoNonce - it's has been randomly generated sequence of octets
+	 */
+	status = _stmqr$read_pdu (ctx, &ppdu);
+	status = _stmqr$pdu2ile (ppdu, in_items);
+	free(ppdu);
+
+	$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
+	$TRACE("NoOnce %u octets", nonlen);
+	$DUMPHEX(nonce, nonlen);
+
+	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
+	char	user [] = "Darth SysMan", pass [] = "MyC00lestPazzword", digest[SHA_DIGEST_LENGTH];
+	SHA_CTX	sha;
+
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, user, sizeof(user)-1);
+	SHA1_Update (&sha, pass, sizeof(pass)-1);
+	SHA1_Update (&sha, nonce, nonlen);
+	SHA1_Final (digest, &sha);
+
+	{
+	ILE2	authreq_items [] = {
+		{STMQR$ATTR_USER, sizeof(user) - 1, user},
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+
+	status = _stmqr$ile2pdu (&ppdu, authreq_items);
+	}
+
+	ppdu->code = STMQR$REQ_AUTH;
+	status = _stmqr$send_pdu (ctx, ppdu);
+	}
+
+	/*
+	 * So, at this point we expect that authentication is OK,
+	 * in any other case communication problem is will be take place
+	 */
+
+
+
+	/*
+	 * Get Torrent Info in loop ...
+	 */
+	while ( !exit_flag )
+		{
+#ifdef	WIN32
+		Sleep(3 * 1000);
+#else
+		for (status = 3; status = sleep(status); );
+#endif
+
+		{
+		ILE2	tireq_items [] = {
+				{STMQR$ATTR_CID, sizeof(cid) - 1, cid},
+				{STMQR$ATTR_SINCE, sizeof(since), &since},
+				$ILENULL};
+
+		ILE3	tians_items [] = {
+				{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},
+				{STMQR$ATTR_SINCE, sizeof(since), &since, NULL},
+				$ILENULL};
+
+		tilen = 0;
+
+		$TRACE("Request: since = %I64d, cid [0:%u] = '%.*s'", since, sizeof(cid) - 1, sizeof(cid) - 1, cid);
+
+		status = _stmqr$ile2pdu (&ppdu, tireq_items);
+		ppdu->code = STMQR$REQ_GETI;
+		status = _stmqr$send_pdu (ctx, ppdu);
+
+		if ( 1 & (status = _stmqr$read_pdu (ctx, &ppdu)) )
+			{
+			status = _stmqr$pdu2ile (ppdu, tians_items);
+			$TRACE("Answer: code = %08x, since = %I64d, ti [0:%u] = '%.*s'", ppdu->code, since, tilen , $MIN(tilen, 32), ti);
+
+			free(ppdu);
+			}
+		else if ( status != STS$K_WARN )
+			break;
+		}
+
+		}
+
+	_stmqr$shut(ctx);
+
+}
+
+#endif	/* _STM_QINFO_SVC_ */

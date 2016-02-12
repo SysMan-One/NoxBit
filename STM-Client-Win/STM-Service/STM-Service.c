@@ -40,7 +40,7 @@
 #define ABOVE_NORMAL_PRIORITY_CLASS 0x00008000
 #endif
 
-#define	TIMEOUT	(15 * 1000)	/* Interval in milliseconds of alive process checking	*/
+#define	TIMEOUT	(7 * 1000)	/* Interval in milliseconds of alive process checking	*/
 
 struct security_attributes
 {
@@ -85,31 +85,31 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
 
 /* get a registry string */
 #define QUERY_REG_STRING(name, data) \
-  { \
-    len = sizeof (data); \
-    status = RegQueryValueEx(stms_key, name, NULL, &type, data, &len); \
-    if (status != ERROR_SUCCESS || type != REG_SZ) \
-      { \
-        SetLastError (status); \
-        MSG (M_SYSERR, error_format_str, name); \
-	RegCloseKey (stms_key); \
-	goto finish; \
-      } \
-  }
+	{ \
+	len = sizeof (data); \
+	status = RegQueryValueEx(stms_key, name, NULL, &type, data, &len); \
+	if (status != ERROR_SUCCESS || type != REG_SZ) \
+		{ \
+		SetLastError (status); \
+		MSG (M_SYSERR, error_format_str, name); \
+		RegCloseKey (stms_key); \
+		goto finish; \
+		} \
+	}
 
 /* get a registry string */
 #define QUERY_REG_DWORD(name, data) \
-  { \
-    len = sizeof (DWORD); \
-    status = RegQueryValueEx(stms_key, name, NULL, &type, (LPBYTE)&data, &len); \
-    if (status != ERROR_SUCCESS || type != REG_DWORD || len != sizeof (DWORD)) \
-      { \
-        SetLastError (status); \
-        MSG (M_SYSERR, error_format_dword, name); \
-	RegCloseKey (stms_key); \
-	goto finish; \
-      } \
-  }
+	{ \
+	len = sizeof (DWORD); \
+	status = RegQueryValueEx(stms_key, name, NULL, &type, (LPBYTE)&data, &len); \
+	if (status != ERROR_SUCCESS || type != REG_DWORD || len != sizeof (DWORD)) \
+		{ \
+		SetLastError (status); \
+		MSG (M_SYSERR, error_format_dword, name); \
+		RegCloseKey (stms_key); \
+		goto finish; \
+		} \
+	}
 
 #define SHOW_PARM(name, value, format)	MSG(M_INFO, "[%s\\%u]  " #name " = " format, __FUNCTION__, __LINE__, (value))
 #define SHOW_STR(var)			SHOW_PARM(var, (var ? var : "UNDEF(NULL)"), "'%s'")
@@ -326,7 +326,7 @@ char	buf[MAX_PATH];
 		}
 
 	/*
-	* Wait for shutdown signal 60 seconds, check process states and restart if need and sleep again
+	* Wait for shutdown signal <TIMEOUT> seconds, check process states and restart if need and sleep again
 	*/
 	while (1)
 		{
