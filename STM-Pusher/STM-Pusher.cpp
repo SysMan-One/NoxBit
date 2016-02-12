@@ -525,8 +525,6 @@ std::deque<alert*> alerts;
 	settings.seeding_outgoing_connections = false;
 	settings.smooth_connects = false;
 	settings.connection_speed = 0;
-	settings.conn
-
 
 	settings.always_send_user_agent = true;
 	settings.user_agent = "StarLet TV Pusher/X.01/built at " __DATE__ " " __TIME__ ;
