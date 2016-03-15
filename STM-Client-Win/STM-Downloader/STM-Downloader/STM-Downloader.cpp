@@ -60,7 +60,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__		/* Enable $TRACE facility macro			*/
+//#define		__TRACE__			/* Enable $TRACE facility macro			*/
 #define		__FAC__	"DWNLD"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
@@ -310,6 +310,7 @@ CID_INFO cid_info = {0};
  */
 int purger ()
 {
+int status = 0;
 char	buf[MAX_PATH], DirSpec[MAX_PATH];
 CRITICAL_SECTION sleep_crsec;
 WIN32_FIND_DATAA fspec;
@@ -337,8 +338,8 @@ FILETIME ft;
 
 			if ( CompareFileTime(&ft, &fspec.ftLastWriteTime) >= 0 )
 			{
-				if ( !DeleteFileA((LPCSTR)buf) )
-					$LOG (STS$K_ERROR, "DeleteFile('%s') : %d", buf, GetLastError());
+				if ( !DeleteFileA((LPCSTR)buf) && ((status = GetLastError()) != ERROR_SHARING_VIOLATION) )
+					$LOG (STS$K_ERROR, "DeleteFile('%s') : %d", buf, status);
 				else	$TRACE(__TFAC__ "Deleted '%s'", buf);
 			}
 		}
@@ -454,7 +455,7 @@ ILE3	in_items [] = {
 	/*
 	 * Connect to remote server
 	 */
-	if ( (status = _stmqr$connect((void**)&ctx, &lsock, "185.74.220.78", STMQR$K_PORT)) != STS$K_SUCCESS )
+	if ( (status = _stmqr$connect((void**)&ctx, &lsock, $ASCPTR(&runp.host), STMQR$K_PORT)) != STS$K_SUCCESS )
 		return $LOG(STS$K_FATAL, "Connection to registry failure");
 
 	/*
@@ -471,7 +472,9 @@ ILE3	in_items [] = {
 
 	$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
 	$TRACE("NoOnce %u octets", nonlen);
-	//$DUMPHEX(nonce, nonlen);
+#ifdef __TRACE__
+	$DUMPHEX(nonce, nonlen);
+#endif
 
 {	/* I.1 Generate a SHA1 digest = f(user, nonce, password) */
 	char	user [] = "Darth SysMan", pass [] = "MyC00lestPazzword", digest[SHA_DIGEST_LENGTH];
@@ -514,6 +517,9 @@ ILE3	in_items [] = {
 		/* Updating torrent files */
 		for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 		{
+			// if cid is movie - do not update
+
+
 			ILE2	tireq_items [] = {
 				{STMQR$ATTR_CID, $ASCLEN(&it->cid), $ASCPTR(&it->cid)},
 				{STMQR$ATTR_SINCE, sizeof(it->since), (char*)&it->since},
@@ -562,17 +568,26 @@ ILE3	in_items [] = {
 			if ( !tilen )
 				continue;
 
+			// add torrent for movie once and change name of file to <content_id>.dat
+
+
 			/* Construct torrent params and add it to session */
 			tp.save_path = $ASCPTR(&runp.dir);
 			tp.storage_mode = (storage_mode_t)allocation_mode;
 			tp.flags = add_torrent_params::flag_sequential_download;			
 			tp.ti = new torrent_info(ti, tilen, ec);
+			
 		
 			/* Trying to add new torrent to libTorrent session */
-			th = s.add_torrent(tp, ec);
+			th = s.add_torrent(tp, ec);			
 			if ( ec.value() != 0 )
+			{
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
-			else save_torrent(th, ti, tilen);
+				continue;
+			}
+			
+			th.set_sequential_download(true);
+			save_torrent(th, ti, tilen);
 		}
 
 		status = SleepConditionVariableCS(&new_cid_sign, &pipe_crsec, dTimeout);
@@ -705,6 +720,8 @@ std::deque<alert*> alerts;
 		 * Display alerts ...
 		 */
 		s.pop_alerts(&alerts);
+		s.wait_for_alert()
+
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			switch( (*a)->type() )
@@ -749,6 +766,8 @@ std::deque<alert*> alerts;
 	 * Clean all resources
 	 */	
 	CloseHandle(hPipe);
+	DeleteCriticalSection(&pipe_crsec);
+	DeleteCriticalSection(&wait_crsec);
 	s.abort();
 
 	return STS$K_SUCCESS;

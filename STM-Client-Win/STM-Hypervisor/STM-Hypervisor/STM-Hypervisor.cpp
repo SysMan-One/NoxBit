@@ -7,6 +7,7 @@
  *		launch components:
  *			STM-Downloader  - download TV stream using bit torrent protocol
  *			STM-Agent       - send TV stream to any terminals in LAN
+ *			STM-Movie       - send any archive/movie stream to any terminals in LAN
  *
  * AUTHOR: Artem R. Laishev
  *
@@ -30,16 +31,24 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__		/* Enable $TRACE facility macro				*/
-#define		__FAC__	"HPVISOR"		/* Faclitity prefix for the $LOG stuff			*/
-#define		__TFAC__ "HPVISOR:"		/* Special prefix for $TRACE				*/
+//#define		__TRACE__			/* Enable $TRACE facility macro				*/
+#define		__FAC__	"VISOR"			/* Faclitity prefix for the $LOG stuff			*/
+#define		__TFAC__ "VISOR:"		/* Special prefix for $TRACE				*/
 #include	"StarLet.h"			/* Trace and logging utils				*/
 #define		STMS_K_MAXCIDLEN 64
 
-#define RPC_HOST	"r_h"			/* Name of param that contains address of RPC host	*/
+/*
+ * Name of HTTP request params
+ */
+#define RPC_HOST	"r_h"			/* address of RPC host					*/
+#define STM_TYPE	"type"			/* type of stream (TV stream or archive/film		*/
+
 #define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		512			/* Size of buffer in Named Pipe				*/
 #define CHLD_COUNT	256
+
+#define STM_Agent	0
+#define STM_Movie	1	
 
 /*
  * Declarations for use command line arguments
@@ -64,7 +73,7 @@ runp =
 		{$ASCINI("")},
 		{$ASCINI("")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		300,
+		120,
 		1,
 		6881,
 		6889,
@@ -98,17 +107,17 @@ const char _usage [] =
 {
 	"STM-Client	<options list>\n"
 	"  options:	-port		- local port for accept connections\n"
-	"		-host		- address of host for update stream-files\n"
+//	"		-host		- address of host for update stream-files\n"
 	"		-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
 //	"		-pipe_name	- for internal use\n"
 	"		-keep		- time to keep files before delete\n"
 	"		-trace		- additional tracing\n"
-	"		-port_min	- bottom border of range ports for download-engine\n"
-	"		-port_max	- top border of range ports for download-engine\n"
-	"		-time_update	- interval in seconds for update stream-files\n\n"
+//	"		-port_min	- bottom border of range ports for download-engine\n"
+//	"		-port_max	- top border of range ports for download-engine\n"
+//	"		-time_update	- interval in seconds for update stream-files\n\n"
 	"example:	-port=6689\n"
-	"		-keep=60 -port=6689 -host=192.168.1.1\n"
+	"		-keep=60 -port=6689 -trace=1\n"
 };
 
 
@@ -150,12 +159,12 @@ typedef struct proc_info
 	    HANDLE hPipe;
     };
 
-    char	content_id[STMS_K_MAXCIDLEN+1];	/* content_id							*/
+    char content_id[STMS_K_MAXCIDLEN+1];	/* content_id							*/
 } PROC_INFO;
 
 PROC_INFO downloader;				/* Contains information about STM-Downloader process		*/
-CONDITION_VARIABLE	restart_dloader_sign;	/* For sent signal to restart Downloader			*/
-CRITICAL_SECTION	dloader_start;		/* Synchronize monitor and main thread				*/
+CRITICAL_SECTION	crsec_monitor;		/* Synchronize monitor and main thread				*/
+
 HANDLE			hchld_proc[CHLD_COUNT];	/* Array for save handles of all child processes		*/
 DWORD			hchl_count = 1;
 HANDLE			hJob;
@@ -314,8 +323,8 @@ char dwnld_path[MAX_PATH];
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcessA(
-		//(LPTSTR)dwnld_path,
-		(LPTSTR)TEXT("..\\..\\STM-Downloader\\Release\\STM-Downloader.exe"),	// application name
+		(LPTSTR)dwnld_path,
+		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\x64\\Release\\STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -370,7 +379,7 @@ char dwnld_path[MAX_PATH];
  *	NONE
  *
  *  RETURN VALUE:
- *	always NULL
+ *	always STS$K_INFO
  *
  *--
  */
@@ -391,7 +400,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 		}
 		else if ( status == WAIT_TIMEOUT )
 			continue;
-		
+
 		/*
 		 * Get index of signaled handle in process handles array
 		 */
@@ -406,7 +415,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 			/*
 			 * Downloader was stopped, trying to restart
 			 */
-			EnterCriticalSection(&dloader_start);
+			EnterCriticalSection(&crsec_monitor);
 			downloader.pid = 0;
 			CloseHandle(downloader.hPipe);
 			for (i = 0; i < 13; i++)
@@ -415,7 +424,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 				{
 					/*
 					 * Send all content_ids via Named Pipe
-					 */
+					 */					
 					for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 					{
 						WriteFile(downloader.hPipe, it->content_id, STMS_K_MAXCIDLEN, &status, NULL);
@@ -427,29 +436,29 @@ char cid[STMS_K_MAXCIDLEN + 1];
 							break;
 						}
 
-						$LOG(STS$K_INFO, "Sent 'start downloading' CID[0:%u]='%.*s'", $ASCLEN(&runp.pipe_name), $ASC(&runp.pipe_name));
-					}
+						$LOG(STS$K_INFO, "Sent 'start downloading' CID[0:%u]='%.*s'", status, status, it->content_id);
+					}					
 					break;
 				}
 
-				$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in 5 seconds (%d/13)", i+1);
-				Sleep(5000);
+				$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in 1 seconds (%d/13)", i+1);
+				Sleep(1000);
 			}			
-			LeaveCriticalSection(&dloader_start);
-
+			LeaveCriticalSection(&crsec_monitor);
 			if ( i >= 13 )
 				exit_flag = $LOG(STS$K_ERROR, "Failed to restart STM-Downloader %d times, aborting...", i);
 		}
-		else /* One of STM-Agents stopped */
+		else /* One of STM-Agents/STM-Movies stopped */
 		{
 			/*
 			 * Find process with specific Handle in list and delete
-			 */ 
+			 */
+			EnterCriticalSection(&crsec_monitor);
 			for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
 			{
 				if ( it->hProc == hchld_proc[i] )
 				{
-					$LOG(STS$K_INFO, "STM-Agent has stopped with PID = %d, sd = %d", it->pid, it->chan);
+					$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped with PID = %d, sd = %d", it->pid, it->chan);
 	
 					/*
 					 * Close network channel I/O (socket descriptor)
@@ -494,7 +503,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 					 * Send content id to Downloader for stop downloading
 					 */
 					WriteFile(downloader.hPipe, cid, STMS_K_MAXCIDLEN, &status, NULL);
-
+				
 					if ( status != STMS_K_MAXCIDLEN )
 					{
 						CloseHandle(downloader.hPipe);				
@@ -507,6 +516,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
 					break;
 				}
 			}
+			LeaveCriticalSection(&crsec_monitor);
 	  	}		
 	}	
 		
@@ -524,6 +534,9 @@ char cid[STMS_K_MAXCIDLEN + 1];
  *  INPUT:
  *      content_id[in]  -	pointer to string contains content_id (channel id)
  *      client_sock[in]	-	socket descriptor of new connected client
+ *	remote		-	contains IP and port of connected VT
+ *	agent_type	-	STM-Agent for TV streams, STM-Movie - for archive/movie stream
+ *	start_pos	-	start file reading position
  *
  *  OUTPUT:
  *	NONE
@@ -533,7 +546,7 @@ char cid[STMS_K_MAXCIDLEN + 1];
  *
  *--
  */
-int start_streamer_process(char* content_id, int client_sock)
+int start_streamer_process(char* content_id, int client_sock, struct sockaddr_in remote, int agent_type, int start_pos = 0)
 {
 PROC_INFO agent = {0};
 STARTUPINFO si;
@@ -544,33 +557,43 @@ char agent_path[MAX_PATH];
 	 *  Is downloader started successfully?
 	 */
 	if ( !downloader.pid )
-		return $LOG(STS$K_FATAL, "Failed to start Agent because Downloader was not started");
+		return $LOG(STS$K_FATAL, "Failed to start agent because Downloader was not started");
 
 	if ( hchl_count >= CHLD_COUNT )
-		return $LOG(STS$K_SUCCESS, "Failed to start Agent, process count limit %d", CHLD_COUNT);
+		return $LOG(STS$K_SUCCESS, "Failed to start agent, process count limit %d", CHLD_COUNT);
 
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
 	memset(&pi, 0, sizeof(pi));
 	
 	/*
-	 * Save content_id of Agent
+	 * Save content_id of Agent/movie
 	 */
 	strncpy(agent.content_id, content_id, STMS_K_MAXCIDLEN);
 	
 	/*
-	 * Prepare params for STM-Agent
+	 * Prepare params for STM-Agent/STM-Movie
 	 */
-	sprintf(agent_path, "%s\\STM-Agent.exe", path);
-	sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runp.cid), $ASC(&runp.dir), runp.trace);
-	$TRACE(__TFAC__ "Command Line for STM-Agent: %s", args);
+	if ( agent_type == STM_Agent ) 
+	{
+		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
+		sprintf(agent_path, "%s\\STM-Agent.exe", path);
+		sprintf(args, "STM-Agent.exe -chan=%d -cid=%.*s -dir=%.*s -trace=%d", client_sock, $ASC(&runp.cid), $ASC(&runp.dir), runp.trace);
+	}
+	else /* agent_type == STM_Movie */
+	{
+		//sprintf(agent_path, "%s\\STM-Movie.exe", "..\\..\\STM-Movie\\x64\\Debug");
+		sprintf(agent_path, "%s\\STM-Movie.exe", path);
+		sprintf(args, "STM-Movie.exe -chan=%d -cid=%.*s -pos=%d -dir=%.*s -trace=%d", client_sock, $ASC(&runp.cid), start_pos, $ASC(&runp.dir), runp.trace);
+	}
+	
+	$TRACE(__TFAC__ "Command Line for %s: %s", ((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), args);
 
 	/*
-	 * Start child process STM-Agent
+	 * Start child process STM-Agent/STM-Movie
 	 */
 	if ( !CreateProcess(
-		//(LPTSTR)agent_path,
-		(LPTSTR)TEXT("..\\..\\STM-Agent\\Release\\STM-Agent.exe"),	// application name
+		(LPTSTR)agent_path,
 		(LPTSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -580,7 +603,7 @@ char agent_path[MAX_PATH];
 		NULL,				// use parent's starting directory 
 		&si,				// pointer to STARTUPINFO structure
 		&pi) )				// pointer to PROCESS_INFORMATION structure
-		return $LOG(STS$K_FATAL, "Starting STM-Agent process failure : %d", GetLastError());	
+		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), GetLastError());	
 
 	agent.pid = pi.dwProcessId;
 	agent.chan = client_sock;
@@ -591,7 +614,9 @@ char agent_path[MAX_PATH];
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
 
-	return $LOG(STS$K_SUCCESS, "STM-Agent was started with PID = %d, sd = %d", agent.pid, client_sock);
+	return $LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", 
+					((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), 
+					agent.pid, client_sock, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 }
 
 
@@ -616,8 +641,9 @@ int main(int argc, char* argv[])
 {
 struct sockaddr_in remote;				/* client socket address structure      */
 int	len = sizeof(remote),				/* length of address structure          */
-	sock, client_sock = 0, i, status = 0;
-char	buf[1024], *tmp;
+	sock, client_sock = 0, i, status = 0, 
+	agent_type = STM_Agent, start_pos = 0;
+char	buf[1024], params[255] = {0}, type[24], *tmp;			
 HANDLE	monitor_tid;					/* Monitor of Downloader process	*/
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 	
@@ -644,8 +670,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 	 * Initialization of STM_Downloader control objects and child monitor Event
 	 */
 	memset(&downloader, 0, sizeof(PROC_INFO));	
-	InitializeConditionVariable(&restart_dloader_sign);
-	InitializeCriticalSection (&dloader_start);
+	InitializeCriticalSection (&crsec_monitor);	
 	
 	/*
 	 * Create a passive TCP-socket
@@ -733,9 +758,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 				buf[i] = '\0';
 				break;
 			}
-		}
-
-		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
+		}	
 
 		/*
 		 * Any error while reading header - it is not fatal, skip request
@@ -745,28 +768,33 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 			closesocket(client_sock);
 			continue;
 		}
+		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
 		/*
-		 * Parse HTTP-request for get content_id of channel and RPC host
+		 * PARSING HTTP HEADER BLOCK
+		 * Possible variants
+		 *	1. HTTP without params - crossdomain.xml request:
+		 *		GET /crossdomain.xml HTTP/1.1 ...
+		 *	2. HTTP TV stream request:	
+		 *		GET /<content_id> HTTP/1.1 ... or
+		 *		GET /<content_id>?rpc_host=<ip_addr> HTTP/1.1 ... or
+		 *		GET /<content_id>?type=stream HTTP/1.1 ... or
+		 *		GET /<content_id>?type=stream&rpc_host=<ip_addr> HTTP/1.1 ...
+		 *	3. HTTP archive/movie request:
+		 *		GET /<content_id>?type=archive HTTP/1.1 ... or
+		 *		GET /<content_id>?type=archive&rpc_host=<ip_addr> HTTP/1.1 ...
 		 *
-		 * Structure of request:
-		 *	GET /<content_id>?r_h=192.168.1.1 HTTP/1.1 ... or
-		 *	GET /crossdomain.xml HTTP/1.1 ...
-		 *	1. Cut and parse first line of request
-		 *		1.1 If client request crossdomain.xml (it is Flash player) 
-		 *		1.2 Send 200 OK status with xml file in body
-		 *	 
-		 *		2.1 Client request content_id
-		 *		2.2 Parse content_id
-		 *		2.3 Check params if exist
+		 *	crossdomain.xml - request from Flash-player before request content_id	
+		 *
+		 *	param type=stream, unnecessary
+		 *	param rpc_host=<ip_addr> - Registry IP address, unnecessary
+		 *	param type=archive - necessary parameter if user wants archive/movie stream
+		 *
+		 *	if client request crossdomain.xml - Send 200 OK status with xml-file.
+		 *	else get content_id, get type of request (stream or archive/movie) and check other params
 		 */
-		if ( status = sscanf(buf, "GET /%64[^?\n ]?" RPC_HOST "=%255[^\n ]",  $ASCPTR(&runp.cid), $ASCPTR(&runp.host)))
-		{
+		if ( status = sscanf(buf, "GET /%64[^?\n ]?%255[^\n ]",  $ASCPTR(&runp.cid), params) )
 			$ASCLEN(&runp.cid) = (unsigned char) strnlen($ASCPTR(&runp.cid), STMS_K_MAXCIDLEN);
-
-			if ( status == 2 )
-				$ASCLEN(&runp.host) = (unsigned char) strnlen($ASCPTR(&runp.host), ASC$K_SZ);
-		}
 		else
 		{
 			$LOG(STS$K_ERROR, "Incorrect request URL '%s'", buf);
@@ -777,7 +805,7 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 
 			closesocket(client_sock);
 			continue;
-		}
+		}	
 
 		/*
 		 * If client is Flash player, at first its request crossdomain.xml and will close connection after receiving
@@ -794,55 +822,100 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};	/* Extend info about Job		*/
 			continue;
 		}
 
+		/*
+		 * Client request content_id
+		 */
 		$LOG(STS$K_INFO, "Requested CID[0:%u] = '%.*s'", $ASCLEN(&runp.cid), $ASC(&runp.cid));
 
 		/*
-		 * If this content_id already downloading - just start Agent
+		 * Check if any params exist before starting stream
+		 */
+		agent_type = STM_Agent;
+		if ( params[0] )
+		{
+			if ( tmp = strstr(params, STM_TYPE) )
+			{
+				if ( status = sscanf(tmp, STM_TYPE"=%255[^&\n ]", type) )
+				{
+					if ( !strcmp(type, "archive") )
+						agent_type = STM_Movie;
+					else 
+						agent_type = STM_Agent;
+				}
+			}			
+
+			if ( tmp = strstr(params, RPC_HOST) )
+				if ( status = sscanf(tmp, RPC_HOST"=%255[^&\n ]",  $ASCPTR(&runp.host)) )		
+					$ASCLEN(&runp.host) = (unsigned char) strnlen($ASCPTR(&runp.host), ASC$K_SZ);
+
+			/* We can add here another parameters in the future */
+
+			params[0] = '\0';
+		}
+
+		/*
+		 * Get start position Range: bytes=<start_position>-
+		 * If field Range is not found - it is not error, its maybe Flash Player
+		 */
+		if ( tmp = strstr(buf, "Range: bytes=") )
+		{
+			if ( status = sscanf(tmp, "Range: bytes=%d[^-]",  &start_pos) )
+				{$TRACE(__TFAC__ "Start reading pos - %d", start_pos);}
+			else
+			{
+				$LOG(STS$K_ERROR, "Incorrect request URL '%s'", buf);
+
+				if ( (status = send(client_sock, ans_404, sizeof(ans_404)-1, 0)) != (sizeof(ans_404)-1) )
+					$LOG(STS$K_ERROR, "Send 404 NOT FOUND failure -> %d", GetLastError());
+				else $TRACE(__TFAC__ "Answer\n%.*s", status, ans_404);
+
+				closesocket(client_sock);
+				continue;
+			}
+		}
+		else start_pos = 0;
+
+		/*
+		 * Find content_id in list and if it exist (already downloading) - just start Agent or Movie
+		 *	Here we use critical section for make sure that child_monitor not editing list of agents 
+		 *	or restarting downloader process while we are trying to find requested content_id
 		 */
 		status = 0;
+		EnterCriticalSection(&crsec_monitor);
 		for (std::list<PROC_INFO>::iterator it = agents.begin(); it != agents.end(); ++it)
+		{
 			if ( status = !strncmp(it->content_id, $ASCPTR(&runp.cid), STMS_K_MAXCIDLEN) )
 			{
 				$LOG(STS$K_INFO, "CID '%.*s' has been already downloading", $ASC(&runp.cid));
 				break;
 			}
+		}
 
 		/*
-		 * Else add new content_id to Downloader before starting Agent
-		 *	Here we block the mutex for make sure that Downloader not restarting
-		 *	while we are trying to send content_id to it via Named Pipe
+		 * Start streaming process and add content_id to Downloader if it has not been downloading yet
 		 */
-		if ( !status )
+		if ( start_streamer_process($ASCPTR(&runp.cid), client_sock, remote, agent_type, start_pos) != STS$K_SUCCESS )
+			exit_flag = STS$K_FATAL;
+		else if ( !status )
 		{
-			EnterCriticalSection(&dloader_start);				
-				WriteFile(downloader.hPipe, $ASCPTR(&runp.cid), STMS_K_MAXCIDLEN, (LPDWORD)&status, NULL);
-			LeaveCriticalSection(&dloader_start);
-
+			WriteFile(downloader.hPipe, $ASCPTR(&runp.cid), STMS_K_MAXCIDLEN, (LPDWORD)&status, NULL);
+	
 			if ( status != STMS_K_MAXCIDLEN )
 			{
 				CloseHandle(downloader.hPipe);				
-				$LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.cid), GetLastError());
-				break;
+				exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.cid), GetLastError());
 			}
-			
-			$LOG(STS$K_INFO, "Sent 'start downloading' CID[0:%u]='%.*s'", $ASCLEN(&runp.pipe_name), $ASC(&runp.pipe_name));
+		
+			$LOG(STS$K_INFO, "Sent 'start downloading' CID[0:%u]='%.*s'", $ASCLEN(&runp.cid), $ASC(&runp.cid));
 		}
-
-		/*
-		 * Start streaming process or add received cointent_id to exist process
-		 */
-		if ( start_streamer_process($ASCPTR(&runp.cid), client_sock) != STS$K_SUCCESS )
-		{
-			exit_flag = status = STS$K_FATAL;
-			break;
-		}
+		LeaveCriticalSection(&crsec_monitor);	
 	}
 
-	exit_flag = 1;
+	WaitForSingleObject(monitor_tid, 1000);
 	CloseHandle(downloader.hPipe);
-	CloseHandle(hJob);	
-	WaitForSingleObject(monitor_tid, 300);
+	CloseHandle(hJob);		
 	closesocket(sock);
-	return 0;
+	DeleteCriticalSection(&crsec_monitor);
+	return exit_flag;
 }
 
