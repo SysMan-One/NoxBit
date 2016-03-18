@@ -21,6 +21,7 @@
  *	10-DEC-2015	ARL	Fixed bug with few times open one file after receiving notifies about writing file (scan_dir() function)
  *	15-DEC-2015	ARL	Files sequence checking moved after trying to open file ( inside if CreateFile(FILE_SHARE_READ) )
  *	18-DEC-2015	ARL	'Do/While' loop of processing ReadDirectoryChangesW notifies changed to 'For' loop
+ *	14-MAR-2016	ARL	Realized start reading file after first written portion to disk
  *
  * --
  */
@@ -226,7 +227,8 @@ CRITICAL_SECTION read_crsec;
 	while ( !exit_flag )
 	{
 		/*
-		 * Read large portion of data to buffer			
+		 * Read large portion of data to buffer
+		 * (Here we read 2*IOBUFSZ bytes from file)
 		 */
 		if ( !ReadFile(hFile, buf, 2*IOBUFSZ, &len, NULL) )		
 		{
@@ -240,17 +242,19 @@ CRITICAL_SECTION read_crsec;
 		}
 		
 		/*
-		 * Split read buffer into two small buffers
+		 * After reading we split buffer into two small buffers
 		 * 4 possible ways:
 		 * 	|<---------2*IOBUFSZ-------->|
+		 *	|-first-buffer||second-buffer|
 		 * 1.	|---IOBUFSZ---||---IOBUFSZ---|
 		 * 2.	|---IOBUFSZ---||--len2--|
 		 * 3.	|---IOBUFSZ---|
 		 * 4.	|---len1---|
 		 *
-		 * case 2-4 means end of file (or file is too small) - just move buffer to stream queue
-		 * case 1 - check second buffer for containing any data and insert first buffer to stream queue if check success
-		 * if check fails (second buffer contain no data) - wait some time and retry to read current fragment from file
+		 * if case 1, we check second buffer for containing any data (buffer are not empty) and insert first buffer to stream queue if checking success
+		 * And if check fails (second buffer are empty) - wait some time and retry to read current fragment from file
+		 * case 2-4 means end of file (or file is too small). In this case we just move first buffer to stream queue and if we have second buffer with 'len2' bytes,
+		 * it will be moved to queue in the next iteration of reading loop
 		 */ 
 		buf1 = &buf[0];
 		buflen1 = (len >= IOBUFSZ) ? IOBUFSZ : len;
@@ -261,12 +265,13 @@ CRITICAL_SECTION read_crsec;
 		 * Check any data in second buffer if it exist
 		 */
 		for (i = 0; (i < buflen2) && !buf2[i]; i++);
-		//for (i = 0; (len == 2*IOBUFSZ) && (i < buflen2/sizeof(int)) && !((int*)buf2[i]); i+=sizeof(int));
+		//for (i = 0; (i < buflen2/sizeof(int)) && !((int*)buf2[i*sizeof(int)]); i++);
 		
 		/* 
-		 * Wait some time and re-read current fragment from file if it`s empty
+		 * Wait some time and re-read current fragment from file
 		 */
 		if ( (len == 2*IOBUFSZ) && (i == buflen2) )
+		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
 		{
 			status = SetFilePointer(hFile, -len, 0, FILE_CURRENT);
 			$TRACE(__TFAC__ "[%d/%s] : Waiting new pieces in file", pid, $ASCPTR(&runp.cid));
@@ -277,7 +282,7 @@ CRITICAL_SECTION read_crsec;
 		/*
 		 * Get buf from queue
 		 */
-		while ( ($REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
+		while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL) )
 		{
 			/*
 			 * Start waiting any free buffer
@@ -350,7 +355,7 @@ CRITICAL_SECTION read_crsec;
 DWORD WINAPI scan_dir (void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
-	FileName[MAX_PATH] = {0}, prevFile[MAX_PATH] = {0}, buf[32], *cp;
+	FileName[MAX_PATH] = {0}, prevFileName[MAX_PATH] = {0}, buf[32], *cp;
 int	length, fd, wd, status = 0, i, fseq = 0, nextOffset = 0;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
@@ -365,7 +370,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * and wait notifications by using ReadDirectoryChanges(...)
 	 */
 	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
-		exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", dirname, GetLastError());
+		return exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", dirname, GetLastError());
 
 	/*
 	 * Make a directory specification (construct files filter)
@@ -456,7 +461,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */
-			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) || !strcmp(FileName, prevFile) )
+			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) || !strcmp(FileName, prevFileName) )
 				continue;			
 
 			/*
@@ -468,7 +473,7 @@ DWORD	BytesReturned, dwOffset = 0;
 				/*
 				 * Sent Signal for prevent destroy this thread
 				 */						
-				strcpy(prevFile, FileName);
+				strcpy(prevFileName, FileName);
 				SetEvent(hRDCEvent);
 
 				if ( cp = strstr(FileName, "---") )
@@ -503,6 +508,8 @@ DWORD	BytesReturned, dwOffset = 0;
 		} 
 	}
 
+	WakeConditionVariable(&start_sending_sign);
+	SetEvent(hRDCEvent);
 	return $LOG(exit_flag, "[%d/%s] : Scanning thread for '%s' was stopped", pid, $ASCPTR(&runp.cid), dirname);
 }
 
@@ -549,7 +556,7 @@ struct _stm_buf	*sbuf;
 		/*
 		 * Wait and get chunk/portion of data from stream buffer
 		 */
-		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
+		while ( !exit_flag && ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) )
 		{
 			/*
 			 * Start waiting for any busy buffer
@@ -598,10 +605,10 @@ struct _stm_buf	*sbuf;
 			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
 		}
 	}
-
-	SetEvent(hRDCEvent);
+	
 	DeleteCriticalSection(&send_crsec);
 	WakeConditionVariable(&start_reading_sign);
+	SetEvent(hRDCEvent);
 	return $LOG(exit_flag, "[%d/%s] : Streaming thread %d was stopped", pid, $ASCPTR(&runp.cid), client_sock);	
 }
 
@@ -657,7 +664,7 @@ WSADATA WsaData;
 	if ( (scan_tid = CreateThread(NULL, 0, scan_dir, (void*)$ASCPTR(&runp.dir), 0, NULL)) == NULL )
 	{
 		closesocket(runp.chan);
-		return $LOG(STS$K_ERROR, "[%d/%s] : Creation scanning thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return $LOG(STS$K_FATAL, "[%d/%s] : Creation scanning thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
 	}
 
 	/*
@@ -666,7 +673,7 @@ WSADATA WsaData;
 	if ( (strm_tid = CreateThread(NULL, 0, send_stream, (void*)&runp.chan, 0, NULL)) == NULL )
 	{
 		closesocket(runp.chan);
-		return $LOG(STS$K_ERROR, "[%d/%s] : Creation streaming thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return $LOG(STS$K_FATAL, "[%d/%s] : Creation streaming thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
 	}
 	
 	/*
@@ -685,9 +692,9 @@ WSADATA WsaData;
 			$LOG(STS$K_ERROR, "[%d/%s] : WaitForSingleObject() failed -> %d", pid, $ASCPTR(&runp.cid), GetLastError());
 	}
 
-	WaitForSingleObject(strm_tid, 100);	
-	WaitForSingleObject(scan_tid, 100);
 	TerminateThread(scan_tid, 0);
+	WaitForSingleObject(strm_tid, 100);	
+	WaitForSingleObject(scan_tid, 100);	
 	closesocket(runp.chan);
 	CloseHandle(hRDCEvent);
 	return exit_flag;

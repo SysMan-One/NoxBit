@@ -12,7 +12,8 @@
  *
  *  MODIFICATION HISTORY:
  *		
- *	NONE
+ *	14-MAR-2016	ARL	Realized start reading file after first written portion to disk
+ *	17-MAR-2016	ARL	ReadDirectoryChangesW changed to FindNextNotification + FindFirstFile, realized timeout of waiting files
  * --
  */
 #include	<stdio.h>
@@ -23,7 +24,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro			*/
+//#define		__TRACE__			/* Enable $TRACE facility macro			*/
 #define		__FAC__	"MOVIE"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "MOVIE "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
@@ -43,8 +44,8 @@ struct	_runp					/* Configuration vector				*/
 }
 runp =
 {
-		{$ASCINI("")},
-		{$ASCINI("C:\\vcache")},
+		{$ASCINI("test_avi")},
+		{$ASCINI("T:\\TEMP\\vcache")},
 		1,
 		-1,
 		0
@@ -64,7 +65,7 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 const char _usage [] =
 {
-	"STM-Agent	<options list>\n"
+	"STM-Movie	<options list>\n"
 	"  options:	-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
 //	"		-pos		- start reading pos\n"
@@ -115,89 +116,6 @@ int usage ()
 }
 
 
-// Backup function
-DWORD WINAPI read_stream_stable_old(void *arg)
-{
-int	status, count;
-DWORD	dTimeout = IOTMO;
-CRITICAL_SECTION read_crsec;
-struct _stm_buf	*sbuf;
-
-	$LOG(STS$K_SUCCESS, "[%d/%s] : Start reading thread for '%s'", pid, $ASCPTR(&runp.cid), (char*)arg);
-	InitializeCriticalSection (&read_crsec);
-
-	while ( !exit_flag )
-	{
-		/*
-		 * Wait and get any free buffer
-		 */
-		while ( ($REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
-		{
-			/*
-			 * Start waiting any free buffer
-			 */
-			EnterCriticalSection(&read_crsec);
-			status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
-			LeaveCriticalSection(&read_crsec);
-
-			/*
-			 * Any error while using conditions
-			 */
-			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			{
-				exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : SleepConditionVariableCS() -> %d", pid, $ASCPTR(&runp.cid), status);
-				break;
-			}
-			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start READing!!!' signal", pid, $ASCPTR(&runp.cid));
-		}
-
-		if ( exit_flag )
-			break;		
-
-		/*
-		 * Try to read a next portion into the buffer
-		 */
-		if ( !ReadFile(hFile, sbuf->buf, IOBUFSZ, &sbuf->len, NULL) )		
-		{
-			$INSQHEAD(&free_bufs, sbuf, &count);
-			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : ReadFile('%s') error : %d", pid, $ASCPTR(&runp.cid), (char*)arg, GetLastError());
-			break;
-		}
-		else if ( !sbuf->len ) /* EOF ? Return buffer into the pool */
-		{
-			$INSQHEAD(&free_bufs, sbuf, &count);
-			break;
-		}
-		else /* Data read, copy to busy buffers pool */
-		{
-			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
-			{
-				exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runp.cid), status);
-				break;
-			}
-
-			/*
-			 * Number of busy buffers is 1 / 50%  /100%
-			 */			
-			if ( !count || (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-1)) )
-			{
-				WakeConditionVariable(&start_sending_sign);
-				$TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
-			}
-		}
-	}
-
-	/*
-	 * Now we notice 'send_stream' thread that file was finished reading and will no more portions in queue
-	 */
-	DeleteCriticalSection(&read_crsec);	
-	WakeConditionVariable(&start_sending_sign);
-	rth_finished = STS$K_SUCCESS;
-	return $LOG(exit_flag, "[%d/%s] : Reading thread was stopped", pid, $ASCPTR(&runp.cid));	
-}
-
-
 /*
  *++
  *
@@ -244,17 +162,19 @@ char buf[2*IOBUFSZ], *buf1, *buf2;
 		}
 		
 		/*
-		 * Split read buffer into two small buffers
+		 * After reading we split buffer into two small buffers
 		 * 4 possible ways:
 		 * 	|<---------2*IOBUFSZ-------->|
+		 *	|-first-buffer||second-buffer|
 		 * 1.	|---IOBUFSZ---||---IOBUFSZ---|
 		 * 2.	|---IOBUFSZ---||--len2--|
 		 * 3.	|---IOBUFSZ---|
 		 * 4.	|---len1---|
 		 *
-		 * case 2-4 means end of file (or file is too small) - just move buffer to stream queue
-		 * case 1 - check second buffer for containing any data and insert first buffer to stream queue if check success
-		 * if check fails (second buffer contain no data) - wait some time and retry to read current fragment from file
+		 * if case 1, we check second buffer for containing any data (buffer are not empty) and insert first buffer to stream queue if checking success
+		 * And if check fails (second buffer are empty) - wait some time and retry to read current fragment from file
+		 * case 2-4 means end of file (or file is too small). In this case we just move first buffer to stream queue and if we have second buffer with 'len2' bytes,
+		 * it will be moved to queue in the next iteration of reading loop
 		 */ 
 		buf1 = &buf[0];
 		buflen1 = (len >= IOBUFSZ) ? IOBUFSZ : len;
@@ -264,13 +184,14 @@ char buf[2*IOBUFSZ], *buf1, *buf2;
 		/*
 		 * Check any data in second buffer if it exist
 		 */
-		for (i = 0; (i < buflen2) && !buf2[i]; i++);
-		//for (i = 0; (len == 2*IOBUFSZ) && (i < buflen2/sizeof(int)) && !((int*)buf2[i]); i+=sizeof(int));
+		for (i = 0; (i < buflen2) && !buf2[i]; i++);		
+		//for (i = 0; (i < buflen2/sizeof(int)) && !((int*)buf2[i*sizeof(int)]); i++);
 
 		/* 
 		 * Wait some time and re-read current fragment from file if it`s empty
 		 */
 		if ( (len == 2*IOBUFSZ) && (i == buflen2) )
+		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
 		{
 			status = SetFilePointer(hFile, -len, 0, FILE_CURRENT);
 			$TRACE(__TFAC__ "[%d/%s] : Waiting new pieces in file", pid, $ASCPTR(&runp.cid));
@@ -466,7 +387,7 @@ struct _stm_buf	*sbuf;
 int main (int argc, char *argv[])
 {
 int count, status, i, nextOffset = 0;
-DWORD	BytesReturned, dwOffset = 0;
+DWORD	BytesReturned, dwOffset = 0, timeout;
 HANDLE hDir, read_tid, strm_tid, tids[2];
 WSADATA WsaData; 
 char fname[MAX_PATH], PathMask[MAX_PATH], Buffer[1024 * 128], FileName[MAX_PATH];
@@ -502,13 +423,7 @@ FILE_NOTIFY_INFORMATION* pInfo = NULL;
 	exit_flag = rth_finished = 0;
 	for (i = 0; i < IOBUFCNT; i++)
 		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &count);
-
-	/*
-	 * Register notify handle for waiting target file
-	 */
-	if ( (hDir = CreateFile($ASCPTR(&runp.dir), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
-		exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", $ASCPTR(&runp.dir), GetLastError());
-
+	
 	/*
 	 * Construct files filter
 	 */
@@ -518,52 +433,68 @@ FILE_NOTIFY_INFORMATION* pInfo = NULL;
 	 * Check given directory for target file with requested content_id
 	 */
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
-		return exit_flag = $LOG(STS$K_ERROR,	"[%d/%s] : FindFirstFile('%s') failure : %d\n"
-							"[%d/%s] : Scanning thread for '%s' was stopped", 
-							pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir), status, pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir));
+	{
+		closesocket(runp.chan);
+		return exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : FindFirstFile('%s') failure : %d", pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir), status);
+	}
+
 	/*
-	 * File not found - wait it via ReadDirectoryChangesW 
+	 * File not found - start catch 'Write portions to the disk' notifications
 	 */
 	else if ( status == ERROR_FILE_NOT_FOUND )
 	{
 		$TRACE(__TFAC__ "[%d/%s] : Start waiting file", pid, $ASCPTR(&runp.cid));
 
-		for (status = 0; !status; )
+		/*
+		 * Register notifications handle
+		 */
+		if ( (hDir = FindFirstChangeNotification($ASCPTR(&runp.dir), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE)) == INVALID_HANDLE_VALUE )
 		{
-			if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
-				return $LOG(STS$K_FATAL, "[%d/%s] : ReadDirectoryChangesW('%s') failure -> %d", $ASCPTR(&runp.dir), GetLastError());
-
-			for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
-			{		 
-				pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
-				nextOffset = (pInfo->NextEntryOffset == 0);
-
-				if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
-					continue;
-
-				/*
-				 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
-				 */
-				WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
-				FileName[pInfo->FileNameLength/2] = 0;			
-	
-				/*
-				 * Skip files with another content_id`s
-				 */
-				if ( strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) )
-					continue;			
-	
-				/*
-				 * Received target notify, create full path to file and break
-				 */
-				sprintf(fname, "%s\\%s", $ASCPTR(&runp.dir), FileName);			
-				status = 1;
-				break;			
-			}
+			closesocket(runp.chan);
+			return exit_flag = $LOG(STS$K_FATAL, "FindFirstChangeNotification('%s') : %d", $ASCPTR(&runp.dir), GetLastError());
 		}
+
+		/*
+		 * Main loop of checking notifications
+		 */		
+		for (timeout = GetTickCount(); ; FindNextChangeNotification(hDir))
+		{
+			/*
+			 * Wait any notification
+			 */
+			while ( (status = WaitForSingleObject(hDir, 5000)) == WAIT_TIMEOUT );
+			if ( status == WAIT_FAILED ) 		
+			{
+				closesocket(runp.chan);
+				return exit_flag = $LOG(STS$K_FATAL, "[%d/%s] : WaitForSingleObject() failure : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+			}
+			
+			/*
+			 * Try to find file, which contains requested content_id 
+			 */
+			if ( (hFile = FindFirstFile(PathMask, &fspec)) != INVALID_HANDLE_VALUE )
+				break;
+			else if ( (status = GetLastError()) != ERROR_FILE_NOT_FOUND )
+			{
+				closesocket(runp.chan);
+				return exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : FindFirstFile('%s') failure : %d", pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir), status);
+			}
+
+			/*
+			 * Exit process if no target file after 5 minutes
+			 */
+			if ( (GetTickCount() - timeout) > 300000 )
+			{
+				closesocket(runp.chan);
+				return exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Waiting files timeout, aborting...", pid, $ASCPTR(&runp.cid));
+			}
+		}				
+		FindCloseChangeNotification(hDir);
 	}
-	else sprintf(fname, "%s\\%s", $ASCPTR(&runp.dir), fspec.cFileName);
+	
+	sprintf(fname, "%s\\%s", $ASCPTR(&runp.dir), fspec.cFileName);
 	$TRACE(__TFAC__ "[%d/%s] : FileName '%s'", pid, $ASCPTR(&runp.cid), fname);
+	FindClose(hFile);		
 
 	/*
 	 * Open archive/movie
@@ -619,5 +550,6 @@ FILE_NOTIFY_INFORMATION* pInfo = NULL;
 		exit_flag = $LOG(STS$K_FATAL, "[%d/%s] : WaitForMultipleObject() failure : %d", pid, $ASCPTR(&runp.cid), GetLastError());
 	
 	closesocket(runp.chan);
+	CloseHandle(hFile);
 	return $LOG(exit_flag, "[%d/%s] : Stopped, net I/O chan = %d", pid, $ASCPTR(&runp.cid), runp.chan);	
 }

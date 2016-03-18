@@ -154,10 +154,8 @@ session s;					/* Torrent Engine Session				*/
 session_settings settings;			/* Session for libTorrent session			*/
 error_code ec;					/* Store errors of working Engine			*/
 int exit_flag = 0;				/* Downloader working flag				*/
-CONDITION_VARIABLE	new_cid_sign,		/* Used to performs signal for purger thread		*/
-			wait_sign;		/* For main cycle waiting				*/
-CRITICAL_SECTION	pipe_crsec,		/* Synchronization of pipe thread and downloader	*/
-			wait_crsec;		/* For wait_sign condition				*/
+CONDITION_VARIABLE	new_cid_sign;		/* Used to performs signal for purger thread		*/
+CRITICAL_SECTION	pipe_crsec;		/* Synchronization of pipe thread and downloader	*/
 
 
 /*
@@ -288,7 +286,6 @@ CID_INFO cid_info = {0};
 	}
 
 	WakeConditionVariable(&new_cid_sign);
-	WakeConditionVariable(&wait_sign);
 	return 0;
 }
 
@@ -319,7 +316,7 @@ time_t now;
 FILETIME ft;
 
 	memset(&DirSpec, 0 , sizeof(DirSpec));
-	sprintf((char*)DirSpec, "%s\\*", $ASCPTR(&runp.dir));
+	sprintf((char*)DirSpec, "%s" __PATH_SEPARATOR_S "*", $ASCPTR(&runp.dir));
 
 	if ( (hFind = FindFirstFileA((LPCSTR)DirSpec, &fspec)) != INVALID_HANDLE_VALUE ) 
 	{
@@ -627,9 +624,6 @@ std::deque<alert*> alerts;
 	InitializeCriticalSection(&pipe_crsec);
 	InitializeConditionVariable(&new_cid_sign);
 
-	InitializeCriticalSection(&wait_crsec);
-	InitializeConditionVariable(&wait_sign);
-
 	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));	
 
 	/*
@@ -719,9 +713,8 @@ std::deque<alert*> alerts;
 		/*
 		 * Display alerts ...
 		 */
+		s.wait_for_alert(libtorrent::time_duration(1000));
 		s.pop_alerts(&alerts);
-		s.wait_for_alert()
-
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			switch( (*a)->type() )
@@ -746,13 +739,6 @@ std::deque<alert*> alerts;
 				default:
 					$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());					
 			}
-
-		EnterCriticalSection(&wait_crsec);
-		status = SleepConditionVariableCS(&wait_sign, &wait_crsec, 1000);
-		LeaveCriticalSection(&wait_crsec);
-
-		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			status = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
 	}		
 
 	/*
@@ -767,7 +753,6 @@ std::deque<alert*> alerts;
 	 */	
 	CloseHandle(hPipe);
 	DeleteCriticalSection(&pipe_crsec);
-	DeleteCriticalSection(&wait_crsec);
 	s.abort();
 
 	return STS$K_SUCCESS;
