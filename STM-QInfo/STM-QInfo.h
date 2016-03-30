@@ -20,13 +20,10 @@
 *  Creation date: 15-DEC-2015
 *
 *  Modification history:
+*	15-MAR-2016	RRL	Added TMQR$REQ_PUTI,
 *
 *--
 */
-
-
-
-
 
 
 #ifndef _STM_QINFO_H_
@@ -38,33 +35,56 @@ extern "C" {
 #endif
 
 
-#define	STMQR$K_PORT		8869
+#define	STMQR$K_PORT		0x0dec	/*3564			*/
 
-#define	STMQR$REQ_AUTH		1
-#define	STMQR$REQ_GETI		2
+#define	STMQR$REQ_AUTH		1	/* Authenticate		*/
+#define	STMQR$REQ_REGCID	2	/* Registering Stream with Content Id at QI	*/
+#define	STMQR$REQ_STARTCID	3	/* Start sending stream with CID		*/
+#define	STMQR$REQ_LINKUID	4	/* Map User's Ids	*/
+#define	STMQR$REQ_GETI		5	/* Get TI		*/
+#define	STMQR$REQ_PUTI		6	/* Put TI		*/
 
 #define	STMQR$ATTR_WELCOME	1
-#define	STMQR$ATTR_USER		2
+#define	STMQR$ATTR_UID		2
 #define	STMQR$ATTR_DIGEST	3
 #define	STMQR$ATTR_NONCE	4
 #define	STMQR$ATTR_SINCE	5
+#define	STMQR$ATTR_VTID		6	/* VideoTerminal (eq. TV, VLC, FlashPlayer)	*/
 
-#define	STMQR$ATTR_CID		3
-#define	STMQR$ATTR_TINFO	4
+#define	STMQR$ATTR_CID		7
+#define	STMQR$ATTR_TINFO	8
+#define	STMQR$ATTR_TILEN	4096
+#define	STMQR$ATTR_AUTH		9
 
+/*
+ * A data area to keep all infor about Stream
+ */
+typedef	struct	_stmqr_stm
+	{
+	volatile unsigned	tilock;	/* A longword supposed to lock changes of TI */
+	volatile unsigned short tilen;	/* A length actual data in the 'ti'	*/
+	char	ti [STMQR$ATTR_TILEN];	/* An area to keep TI			*/
+	time_t	since;			/* A timestamp of the 'ti'		*/
 
+	ASC	auth;			/* An Authorization URL			*/
+}	STMQR_STM;
 
+typedef	struct	_stmqr_cid
+	{
+	unsigned	cid;
+	STMQR_STM *	stm;
+} STMQR_CID;
 
 
 /**
-
+* A client/broadcaster session context structure
 */
 typedef	struct _stmqr_ctx
 	{
-	ENTRY	entry;		/**< Entry header	*/
+	ENTRY	entry;		/**< Entry header		*/
 
 	int	chan;		/**< Network I/O channel	*/
-	struct sockaddr_in sock;/**< sockaddr_in structure */
+	struct sockaddr_in sock;/**< sockaddr_in structure	*/
 }	STMQR_CTX;
 
 
@@ -98,12 +118,12 @@ typedef	struct	_stmqr_pdu	{
 
 #pragma	pack(pop)
 
-int	_stmqr$init_svc	(void **ctx, struct sockaddr_in *lsock);
-int	_stmqr$connect	(void **ctx, struct sockaddr_in *lsock, char *host, unsigned port);
-int	_stmqr$shut	(void *);
+int	_stmqr$init_svc	(int *chan, struct sockaddr_in *lsock);
+int	_stmqr$connect	(int *chan, struct sockaddr_in *lsock, char *host, unsigned port);
+int	_stmqr$shut	(int chan);
 
-int	_stmqr$read_pdu	(void *ctx, STMQR_PDU **pdu);
-int	_stmqr$send_pdu	(void *ctx, STMQR_PDU *pdu);
+int	_stmqr$read_pdu	(int chan, STMQR_PDU **pdu);
+int	_stmqr$send_pdu	(int chan, STMQR_PDU *pdu);
 
 int	_stmqr$ile2pdu	(STMQR_PDU **pdu, ILE2 *items);
 int	_stmqr$pdu2ile	(STMQR_PDU *pdu, ILE3	*items);

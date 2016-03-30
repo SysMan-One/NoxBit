@@ -22,6 +22,7 @@
 *  Creation date: 15-DEC-2015
 *
 *  Modification history:
+*	30-MAR-2016	RRL	Redesign routines.
 *
 *--
 */
@@ -66,19 +67,19 @@ static const int on	= 1;
 
 
 /**
- * @brief _stmqr$connect - Initialize a context for network service, create listening socket with
- *	binding to specified local address and port.
+ * @brief _stmqr$connect - Initialize a context for network service, establish a connection
+ *	to specified remote  address and port.
  *
  * @param ctx	-	a created context , supposed to be used in all sequentive calls
  * @param lsock	-	A local socket structure filled by this routine
  * @param host	-	A remote host IP address or name
- * @param port	-	A TCP/UDP port number
+ * @param port	-	A TCP port number
  *
  * @return
  *	Condition code, see STS$K_* constants.
  */
 int	_stmqr$connect	(
-			void **	ctx,
+			int *	chan,
 	struct sockaddr_in *	lsock,
 		char	*	host,
 		unsigned	port
@@ -87,7 +88,6 @@ int	_stmqr$connect	(
 int	status, sd, i;
 struct hostent * hp = NULL;
 struct sockaddr_in rsock;
-STMQR_CTX * pctx;
 
 #ifdef	WIN32
 WSADATA WsaData;
@@ -138,7 +138,7 @@ WSADATA WsaData;
 	 * Check result of establishing of TCP-connection
 	 */
 	if ( !status )
-		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(rsock.sin_addr), port);
+		$LOG(STS$K_INFO, "[%d] Connected to %s:%u", sd, inet_ntoa(rsock.sin_addr), port);
 	else	return STS$K_ERROR;
 
 	/*
@@ -165,27 +165,7 @@ WSADATA WsaData;
 	if ( getsockname (sd, (struct sockaddr*) lsock, &status) )
 		 $LOG(STS$K_WARN, "getsockname() -> %d", errno);
 
-	/*
-	 * Allocate memory for a new context and fill it by data
-	 */
-	if ( !(pctx = malloc(sizeof (STMQR_CTX))) )
-		{
-#if	WIN32
-		closesocket(sd);
-#else
-		close(sd);
-#endif
-		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof (STMQR_CTX), errno);
-		}
-
-	/*
-	 * Save new context in the user's space
-	 */
-	memset(pctx, 0 , sizeof(STMQR_CTX));
-	pctx->chan = sd;
-	pctx->sock = rsock;
-
-	*ctx = pctx;
+	*chan = sd;
 
 	return	STS$K_SUCCESS;
 }
@@ -194,7 +174,7 @@ WSADATA WsaData;
  * @brief _stmqr$init_svc - Initialize a context for network service, create listening socket with
  *	binding to specified local address and port.
  *
- * @param ctx	-	a created context , supposed to be used in all sequentive calls
+ * @param chan	-	a socked descriptor to be returned on success
  * @param lsock	-	A local socket structure
  *
  * @return
@@ -202,61 +182,44 @@ WSADATA WsaData;
  */
 
 int	_stmqr$init_svc	(
-			void **	ctx,
+		int	*	chan,
 	struct sockaddr_in *	lsock
 			)
 {
-STMQR_CTX	_ctx ;
-
 #ifdef	WIN32
 WSADATA WsaData;
 	if ( (WSAStartup(MAKEWORD(2, 2), &WsaData)) != NO_ERROR )
 		return	$LOG(STS$K_ERROR, "WSAStartup() -> %d", errno);
 #endif
 
-
-	memset(&_ctx, 0, sizeof(_ctx) );
-
 	/*
 	 * Create an TCP socket and checking that creation is success,
 	 *	otherwise return bad status and save error code
 	 */
-	if ( ( _ctx.chan = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
+	if ( ( *chan = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
 		return $LOG(STS$K_FATAL, "socket() :  %s", strerror(errno));
 
-	if ( setsockopt(_ctx.chan, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
-		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", _ctx.chan, strerror(errno));
+	if ( setsockopt(*chan, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
+		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *chan, strerror(errno));
 
 	/*
 	 * Trying to bind created TCP socket to specific port
 	 *	if bind fails - save error code and return bad status
 	 */
-	if ( bind(_ctx.chan, (struct sockaddr *) lsock, sizeof(struct sockaddr)) == -1 )
+	if ( bind(*chan, (struct sockaddr *) lsock, sizeof(struct sockaddr)) == -1 )
 		{
-		close(_ctx.chan);
-		return $LOG(STS$K_FATAL,"bind(%d, port = %d) : %s", _ctx.chan, ntohs(lsock->sin_port) , strerror(errno));
+		close(*chan);
+		return $LOG(STS$K_FATAL,"bind(%d, port = %d) : %s", *chan, ntohs(lsock->sin_port) , strerror(errno));
 		}
 
 	/*
 	 * Switching socket to listening mode
 	 */
-	if( listen(_ctx.chan, 13) == -1 )
+	if( listen(*chan, 13) == -1 )
 		{
-		close(_ctx.chan);
-		return $LOG(STS$K_FATAL, "listen(%d) : %s", _ctx.chan, strerror(errno));
+		close(*chan);
+		return $LOG(STS$K_FATAL, "listen(%d) : %s", *chan, strerror(errno));
 		}
-
-	if ( !(*ctx = malloc(sizeof (STMQR_CTX))) )
-		{
-		close(_ctx.chan);
-		return $LOG(STS$K_FATAL, "malloc(%d) : %s", sizeof (STMQR_CTX), strerror(errno));
-		}
-
-	/*
-	 * Save new context in the user's space
-	 */
-	_ctx.sock = *lsock;
-	memcpy(*ctx, &_ctx, sizeof (STMQR_CTX));
 
 	return	STS$K_SUCCESS;
 }
@@ -270,13 +233,10 @@ WSADATA WsaData;
  *	Condition code, see STS$K_* constants.
  */
 int	_stmqr$shut	(
-			void *	ctx
+			int	chan
 			)
 {
-STMQR_CTX *	_ctx = (STMQR_CTX *) ctx;
-
-	close(_ctx->chan);
-	//free(ctx);
+	close(chan);
 
 	return	STS$K_SUCCESS;
 }
@@ -309,7 +269,6 @@ fd_set	fds;
 struct timeval	tmos;
 
 #endif
-
 	for ( retrycount = 13; bufsz && retrycount; )
 		{
 		/*
@@ -349,12 +308,11 @@ struct timeval	tmos;
 		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
 #endif
 			return	$LOG(STS$K_ERROR, "poll/select() -> %d, requested %d bytes, rest %d bytes", errno, bufsz, restbytes);
-
 		retrycount--;
 		}
 
 
-	return	$LOG(STS$K_ERROR, "Did not get requested % bytes %d times, rest %d bytes", bufsz, 13, restbytes);
+	return	$LOG(STS$K_ERROR, "Did not get requested %d bytes %d times, rest %d bytes", bufsz, 13, restbytes);
 }
 
 
@@ -372,19 +330,18 @@ struct timeval	tmos;
  *	Condition code, see STS$K_* constants.
  */
 int	_stmqr$read_pdu	(
-		void	*	ctx,
+		int		chan,
 		STMQR_PDU **	pdu
 			)
 {
 int	status;
 unsigned short len;
-STMQR_CTX	*_ctx = (STMQR_CTX *) ctx;
 STMQR_PDU *	ppdu;
 
 	/*
 	 * Try to read word-length-prefix
 	 */
-	if ( !(1 & (status = ___read_n_bytes (_ctx->chan, 333, &len, sizeof(unsigned short)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &len, sizeof(unsigned short)))) )
 		return	status;
 
 	len	= ntohs(len);
@@ -397,7 +354,7 @@ STMQR_PDU *	ppdu;
 	/*
 	 * Read from socket rest part of the PDU: request code, TLVs ...
 	 */
-	if ( !(1 & (status = ___read_n_bytes (_ctx->chan, 333, &ppdu->code, len + sizeof(unsigned)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &ppdu->code, len + sizeof(unsigned)))) )
 		return	status;
 
 	ppdu->code	= ntohl(ppdu->code);
@@ -424,12 +381,11 @@ STMQR_PDU *	ppdu;
  *	Condition code, see STS$K_* constants.
  */
 int	_stmqr$send_pdu	(
-		void	*	ctx,
+		int		chan,
 		STMQR_PDU *	pdu
 			)
 {
 int	status, len = pdu->len + STMQR_PDU_SZ;
-STMQR_CTX	*_ctx = (STMQR_CTX *) ctx;
 
 	/*
 	 * Host -> NBO
@@ -437,14 +393,9 @@ STMQR_CTX	*_ctx = (STMQR_CTX *) ctx;
 	pdu->len = htons(pdu->len);
 	pdu->code= htonl(pdu->code);
 
-	if ( (status = send(_ctx->chan, pdu, len, 0 )) != len )
-		status = $LOG(STS$K_ERROR,"send(%d, %d) -> %d", _ctx->chan, len, errno);
+	if ( (status = send(chan, pdu, len, 0 )) != len )
+		status = $LOG(STS$K_ERROR, "send(%d, %d) -> %d", chan, len, errno);
 	else	status = STS$K_SUCCESS;
-
-
-	//$DUMPHEX(pdu, len);
-
-	free(pdu);
 
 	return	status;
 }
@@ -516,7 +467,6 @@ STMQR_TLV	*tlv;
 				if ( items->retlen && (*items->retlen < items->len) )
 					items->ptr [*items->retlen] = '\0';
 
-
 				break;
 				}
 
@@ -524,6 +474,7 @@ STMQR_TLV	*tlv;
 			tlv	= ((char *) tlv) + len + STMQR_TLV_SZ;
 			}
 		}
+
 	return	STS$K_SUCCESS;
 }
 

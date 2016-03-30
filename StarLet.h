@@ -42,6 +42,11 @@
 **				removed redundancy 'if' from _starlet$remq*() routines;
 **				added checking for NULL of returned addresses.
 **	18-DEC-2015	RRL	Added __starlet$bin2hex() and $BIN2HEX routine and macro.
+**	10-MAR-2016	RRL	Added definiton of CRLFCRLF sequence as 32-bits longword.
+**	15-MAR-2016	RRL	Added declaration of the routine __starlet$readparams () - read configuration options from a given file;
+**				added inline routines:
+**				__starlet$trim() - removes leading and trailing spaces or tabs,
+**				__starlet$uncomment() - removes comments;
 **
 */
 
@@ -67,6 +72,8 @@ extern "C" {
 
 #include	<assert.h>
 #include	<time.h>
+#include	<ctype.h>
+
 
 #include	"ssdef.h"
 #include	"libdef.h"
@@ -75,6 +82,9 @@ extern "C" {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored  "-Wparentheses"
 #endif
+
+
+#define	CRLFCRLF	0x0a0d0a0d
 
 #pragma	pack	(push)
 #pragma	pack	()
@@ -777,7 +787,9 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned line, ...);
 
 #ifdef	__TRACE__
-	#define $TRACE(fmt, ...)	starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
+	#ifndef	$TRACE
+		#define $TRACE(fmt, ...)	starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
+	#endif
 #else
 	#define $TRACE(fmt, ...)	;
 #endif
@@ -833,6 +845,8 @@ long nsec = time1->tv_nsec + time2->tv_nsec;
 #define OPTS$K_OPT	2		/* Presence - is ON, missing - - OFF	*/
 #define	OPTS$K_PORT	3		/* A TCP/IP port number, NBO		*/
 #define	OPTS$K_IP4	4		/* A TCP/IP IP adddres , NBO		*/
+#define	OPTS$K_CONF	5		/* The options is a name of configuration
+					file to be processed recursively	*/
 
 
 typedef struct _opts	{
@@ -845,6 +859,9 @@ typedef struct _opts	{
 #define	OPTS_NULL { {0, 0}, NULL, 0, 0}
 
 int	__starlet$getparams	(int, char *[], OPTS *);
+int	__starlet$readparams	(int, char *[], OPTS *);
+int	__starlet$readconfig	(char *, OPTS *);
+
 int	__starlet$setlogfile	(const char *);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
 
@@ -858,9 +875,10 @@ int	__starlet$pattern_match	(char * str$, char * pattern$);
  * @param src	-	An address of source data buffer to convert from
  * @param dst	-	An address of the output buffer to accept hex-string
  * @param len	-	A length of the source data
+ * @return	-	A length of the data in the output buffer
  *
  */
-inline	static void __starlet$bin2hex
+inline	static int __starlet$bin2hex
 		(
 		char * bin,
 		char * hex,
@@ -868,6 +886,7 @@ inline	static void __starlet$bin2hex
 		)
 {
 unsigned char    l = 0, h = 0;
+int	retlen = len * 2;
 
 	for( ; len; len--, hex += 2, bin++)
 		{
@@ -878,17 +897,112 @@ unsigned char    l = 0, h = 0;
 		*hex    = (h < 10) ? h + '0' : h + 'a' - 10;
 		*(hex+1)= (l < 10) ? l + '0' : l + 'a' - 10;
 		}
+
+	return	retlen;
 }
 
-/**
 
-  @code
-  dgsdfsdf
+#define	$BIN2HEX(s,d,l)	__starlet$bin2hex((char*) s, (char*) d, (unsigned short) l)
 
-  @endcode
-  */
 
-#define	$BIN2HEX(s, d, l)	__starlet$bin2hex((char *) s, (char *) d, unsigned short l)
+
+
+
+
+
+
+
+
+
+
+/*
+ *
+ *  Description: removes leading and trailing spaces or tabs (HT and VT, CR, LF) from string
+ *  Input:
+ *	src:	a pointer to the buffer wit string to process
+ *	srclen:	a length of the source buffer
+ *
+ *  Return:
+ *	a length of the actual data in the source buffer
+ *
+ */
+inline static int	__starlet$uncomment	(
+		char	*src,
+		int	srclen,
+		char	marker
+			)
+{
+int	count;
+char *	cp, *cmnt = NULL;
+
+	if ( !srclen )
+		return 0;
+
+	/*
+	 * Remove comments from end of string
+	 */
+	for (count = srclen, cp = src + (srclen - 1); count; count--, cp--)
+		cmnt = *cp == marker ? cp : cmnt;
+
+	if ( cmnt )
+		{
+		*cmnt = '\0';
+		srclen = cmnt - src;
+		}
+
+	return	srclen;
+}
+
+/*
+ *
+ *  Description: removes leading and trailing spaces or tabs (HT and VT, CR, LF) from string
+ *  Input:
+ *	src:	a pointer to the buffer wit string to process
+ *	srclen:	a length of the source buffer
+ *
+ *  Return:
+ *	a length of the actual data in the source buffer
+ *
+ */
+inline static int	__starlet$trim	(
+		char	*src,
+		int	srclen
+			)
+{
+int	count;
+char *	cp;
+
+	if ( !srclen )
+		return 0;
+
+	/*
+	 * Trim all space and tabs at begin of the string ...
+	 */
+	for (count = 0, cp = src; isspace (*cp); count++, cp++);
+
+	if ( count )
+		{
+		memmove(src, cp, srclen -= count);
+		*(src + srclen) = '\0';
+		}
+
+	if ( !srclen )
+		return 0;
+
+	/*
+	 * Trim spaces at end of string ...
+	 */
+	for (count = 0, cp = src + srclen; isspace (*(--cp)); count++);
+
+	if ( count )
+		{
+		* (cp + 1) = '\0';
+		srclen -= count;
+		}
+
+	return	srclen;
+}
+
 
 
 #ifndef	WIN32

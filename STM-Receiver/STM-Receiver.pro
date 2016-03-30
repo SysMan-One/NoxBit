@@ -11,14 +11,17 @@ CONFIG(release, debug|release)	{
 LIBS	+= -lpthread -lcrypto
 
 INCLUDEPATH	+= ../
+INCLUDEPATH	+= ../STM-QInfo/
 
 SOURCES += \
     STM-Receiver.c \
-     ../StarLet.c
+     ../StarLet.c \
+	../STM-QInfo/STM-QInfo.c
 
 HEADERS += \
     ../ssdef.h \
     ../libdef.h \
     ../StarLet.h \
     ../ipdef.h \
-    ../tordef.h
+    ../tordef.h \
+	STM-QInfo.h

@@ -10,14 +10,16 @@ CONFIG	+= debug_and_release
 #}
 
 
-LIBS	+= -lpthread -lcrypto
+LIBS	+= -lpthread -lcrypto #-lmysqlclient
 
 INCLUDEPATH	+= ../
+INCLUDEPATH	+= /opt/local/mysql/include/
 
 SOURCES += \
     ../StarLet.c \
-    STM-QInfo.c \
-    STM-QInfo-Svc.c
+	STM-QInfo.c \
+	STM-QInfo-Svc.c \
+	STM-QInfo-DB.c
 
 HEADERS += \
     ../StarLet.h \
@@ -25,13 +27,16 @@ HEADERS += \
 
 
 SYSLIB		= /usr/lib/x86_64-linux-gnu
-USERLIB		= /usr/local/lib
+#USERLIB		= /usr/local/lib
+USERLIB		+=/opt/local/mysql/lib
+
+
 
 CONFIG(debug, debug|release) {
-	LIBS		+= -lpthread
-} else {
+#	LIBS		+= -lpthread $$USERLIB/libmysqlclient.a -ldl
+#} else {
 	CONFIG		+= -static
-	LIBS		+= -static -static-libgcc -pthread
+	LIBS		+= -static -static-libgcc -pthread $$USERLIB/libmysqlclient.a -ldl
 
 	INCLUDEPATH += $$SYSLIB
 	DEPENDPATH += $$SYSLIB
@@ -40,7 +45,12 @@ CONFIG(debug, debug|release) {
 	LIBS += -L$$SYSLIB/ -lcrypto
 	PRE_TARGETDEPS += $$SYSLIB/libcrypto.a
 
+	#MySQL
+	#LIBS += -L$$USERLIB/ -lmysqlclient
+	#PRE_TARGETDEPS += $$USERLIB/libmysqlclient.a
+
 	#ldl
 	LIBS += -L$$SYSLIB/ -ldl
 	PRE_TARGETDEPS += $$SYSLIB/libdl.a
+
 }
