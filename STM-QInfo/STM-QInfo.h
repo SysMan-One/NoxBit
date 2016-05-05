@@ -67,7 +67,7 @@ extern "C" {
 /*
  * A data area to keep all infor about Stream
  */
-#ifndef WIN32
+#ifndef	WIN32
 typedef	struct	_stmqr_stm
 	{
 	pthread_rwlock_t	tilock;	/* A longword supposed to lock changes of TI
@@ -90,6 +90,7 @@ typedef	struct	_stmqr_cid
 	STMQR_STM *	stm;
 } STMQR_CID;
 #endif
+
 
 #pragma	pack(push)
 #pragma	pack(1)

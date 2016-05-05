@@ -27,7 +27,9 @@
 *				if connect() fail.
 *	 8-APR-2016	RRL	Fixed possible memory leak in the _stmqr$read_pdu(),
 *				added to _stmqr$connect() an ability of the connect to port range.
-*	 20-APR-2016	RRL	Rewrote some PDU's manipulation routines to use staticaly allocated buffers.
+*	20-APR-2016	RRL	Rewrote some PDU's manipulation routines to use staticaly allocated buffers.
+*	26-APR-2016	RRL	Some changes to compiling under Windoze.
+*	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the _stmqr$connect ().
 *
 *--
 */
@@ -36,7 +38,6 @@
 #include	<string.h>
 
 #if WIN32
-	//#include	<windows.h>
 	#include	<WinSock2.h>
 
 	#define		errno	WSAGetLastError()
@@ -47,14 +48,16 @@
 #else
 	#include	<arpa/inet.h>
 	#include	<netinet/in.h>
-	#include	<sys/socket.h>
 	#include	<netdb.h>
+	#include	<sys/socket.h>
 	#include	<errno.h>
 	#include	<fcntl.h>
 	#include	<unistd.h>
 	#include	<time.h>
 	#include	<poll.h>
 	#include	<pthread.h>
+
+	extern int	h_errno;
 #endif
 
 
@@ -91,12 +94,17 @@ int	_stmqr$connect	(
 		unsigned	portend
 			)
 {
-int	status, sd, i;
-struct hostent * hp = NULL;
-struct sockaddr_in rsock;
+int	status, sd, i, herror = 0;
+struct hostent *hp = NULL, hpbuf = {0};
+struct sockaddr_in rsock = {0};
+char	buf[2048];
+
 #ifdef	WIN32
 WSADATA WsaData;
+	if ( (WSAStartup(MAKEWORD(2, 2), &WsaData)) != NO_ERROR )
+		return	$LOG(STS$K_ERROR, "WSAStartup() -> %d", errno);
 #endif
+
 	/*
 	 * If there is a port range has been defined by 'portend'
 	 * try to connect() in loop ...
@@ -107,13 +115,6 @@ WSADATA WsaData;
 			if ( 1 & (status = _stmqr$connect(chan, lsock, host, i, 0)) )
 				return	status;
 		}
-
-
-#ifdef	WIN32
-//SADATA WsaData;
-	if ( (WSAStartup(MAKEWORD(2, 2), &WsaData)) != NO_ERROR )
-		return	$LOG(STS$K_ERROR, "WSAStartup() -> %d", errno);
-#endif
 
 	/*
 	 * Create handle of socket
@@ -128,18 +129,28 @@ WSADATA WsaData;
 	rsock.sin_family = AF_INET;
 	rsock.sin_port   = htons(port);
 
+#ifndef	WIN32
 	if ( -1 !=  (status = inet_addr(host)) )
 		rsock.sin_addr.s_addr = status;
-	else if ( (hp = gethostbyname(host)) )
+	else if ( !(status = gethostbyname_r(host, &hpbuf, buf, sizeof(buf), &hp, &herror)) )
 		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", host);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, status = %d, errno = %d, herror = %d",
+			host, status, errno, herror);
+#else
+	if ( -1 !=  (status = inet_addr(host)) )
+		rsock.sin_addr.s_addr = status;
+	else if ( hp = gethostbyname(host) )
+		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d: %s",
+		host, errno,  hstrerror(h_errno));
+#endif
 
 	/*
 	 * Try to connect a remote host
 	 */
 	for (i = 1; i < 13; i++)
 		{
-		$LOG(STS$K_INFO, "Connecting to %s:%u ...", inet_ntoa(rsock.sin_addr), port);
+		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, inet_ntoa(rsock.sin_addr), port);
 
 		if ( !(status = connect(sd, (struct sockaddr *) &rsock, sizeof(struct sockaddr_in))) )
 			break;
@@ -158,7 +169,7 @@ WSADATA WsaData;
 	 * Check result of establishing of TCP-connection
 	 */
 	if ( !status )
-		$LOG(STS$K_INFO, "[%d] Connected to %s:%u", sd, inet_ntoa(rsock.sin_addr), port);
+		$LOG(STS$K_INFO, "[#%d] Connected to %s (%s:%u)", sd, host, inet_ntoa(rsock.sin_addr), port);
 	else	{
 #if	WIN32
 		closesocket(sd);
@@ -263,13 +274,11 @@ int	_stmqr$shut	(
 			int	chan
 			)
 {
-#ifdef WIN32
-int how = SD_BOTH;
+#ifndef	WIN32
+	shutdown(chan, SHUT_RDWR);
 #else
-int how = SHUT_RDWR;
+	shutdown(chan, SD_BOTH);
 #endif
-	
-	shutdown(chan, how);
 	close(chan);
 
 	return	STS$K_SUCCESS;
@@ -558,7 +567,7 @@ ILE2 *	ilep;
 
 
 #ifdef	WIN32
-#define	_STM_QINFO_DEBUG_	0
+#define	_STM_QINFO_DEBUG_	1
 #endif
 
 #if	_STM_QINFO_DEBUG_
