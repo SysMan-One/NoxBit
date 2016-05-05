@@ -7,7 +7,7 @@
 *
 *  Abstract: Streaming-System project
 *
-*  Description: This is a server side STM Query Info componentn of the Streaming System.
+*  Description: This is a server side STM Query Info component of the Streaming System.
 *	Listening for incominng connections requests, performs a processing of the QI-request.
 *
 *
@@ -20,6 +20,9 @@
 *
 *  Modification history:
 *	29-DEC-2015	RRL	Improved diagnostic output. Some other non-principal changes.
+*	15-MAR-2016	RRL	Redesigned server logic according latest changes of the Streaming System
+*				infrastructure architecture, now QI is a central point of accumulation of the short
+*				live information for TI and users' sessions contexts.
 *
 *--
 */
@@ -68,31 +71,57 @@ STMQR_CTX	clictx [MAXCLIENTS];
 QUEUE	free_ctx = QUEUE_INITIALIZER,
 	busy_ctx = QUEUE_INITIALIZER;
 
+					/* A mutex to sync access to the cids/streams area */
+pthread_mutex_t	cidsmtx = PTHREAD_MUTEX_INITIALIZER;
+STMQR_STM *	streams = NULL;		/* Area to keep streams' contexts		*/
+STMQR_CID  *	cids;			/* Area to keep CID-stream sorted pairs		*/
+volatile unsigned firstfreecid = 0,		/* A counter of current served streams		*/
+		cidssem = 0;		/* A dumb semaphore: set - don't touch cids/streams */
+
 char welcome []  = "StarLet-TV Query Info processor %x0DECBAD1 by StarLet Team";
 
-typedef struct	_runp	{ /* A global configuration vector */
-	ASC		log,	/* Log file name				*/
-			spool;	/* A directory root to keep accumulated files	*/
+/*
+ * A global configuration vector
+*/
+ASC	log = {0},			/* Log file name				*/
+	spool = {$ASCINI("/tmp/")},	/* A directory root to keep accumulated files	*/
+	dbuser,	dbpass, dbaddr, dbname;
 
-	unsigned	trace;	/* Produce extensible diagnostic output		*/
-	unsigned short	port;	/* A TCP port number to listen on		*/
-	} RUNP;
+unsigned	trace = 1,		/* Produce extensible diagnostic output		*/
+	maxstreams = 512,		/* A maximum server streams count		*/
+	dbport = 0,
+	dbthreads = 5,			/* A size of connections pool to DB Server	*/
+	idletmo = 0;			/* A max Idle loops for the client context	*/
+unsigned short	port = STMQR$K_PORT;	/* A TCP port number to listen on		*/
 
-RUNP runp = {
-		{0},		/* STDOUT is  the default device		*/
-		{$ASCINI("/tmp/")},
-		1,
-		STMQR$K_PORT
-};
 
 OPTS	optstbl [] = {
-	{$ASCINI("log"),	&runp.log, sizeof(runp.log.sts),	OPTS$K_STR},
-	{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),	OPTS$K_STR},
-	{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),	OPTS$K_OPT},
-	{$ASCINI("port"),	&runp.port, sizeof(runp.port),		OPTS$K_PORT},
+	{$ASCINI("config"),	NULL,	0,			OPTS$K_CONF},
+	{$ASCINI("log"),	&log, sizeof(log.sts),		OPTS$K_STR},
+	{$ASCINI("trace"),	&trace, sizeof(trace),		OPTS$K_OPT},
+	{$ASCINI("port"),	&port, sizeof(port),		OPTS$K_PORT},
+
+	{$ASCINI("maxstreams"),	&maxstreams, sizeof(maxstreams),OPTS$K_INT},
+	{$ASCINI("idletmo"),	&idletmo, sizeof(idletmo),	OPTS$K_INT},
+
+	{$ASCINI("dbuser"),	&dbuser, sizeof(dbuser.sts),	OPTS$K_STR},
+	{$ASCINI("dbpass"),	&dbpass, sizeof(dbpass.sts),	OPTS$K_STR},
+	{$ASCINI("dbaddr"),	&dbaddr, sizeof(dbaddr.sts),	OPTS$K_STR},
+	{$ASCINI("dbport"),	&dbport, sizeof(dbport),	OPTS$K_PORT},
+	{$ASCINI("dbname"),	&dbname, sizeof(dbname.sts),	OPTS$K_STR},
+	{$ASCINI("dbthreads"),	&dbthreads, sizeof(dbthreads),	OPTS$K_INT},
 
 	OPTS_NULL
 };
+
+static	int	icmp	(
+		int	*a,
+		int	*b
+		)
+{
+	return	*a - *b;
+}
+
 
 /*
  *  Description: check run-time parameters.
@@ -113,11 +142,138 @@ int	chkparams	(void)
 	/*
 	 * Check and add path separator at end of directory specification
 	 */
-	if ( runp.spool.sts[runp.spool.len - 1] != __PATH_SEPARATOR )
-		runp.spool.sts[runp.spool.len++] = __PATH_SEPARATOR;
+	if ( spool.sts[spool.len - 1] != __PATH_SEPARATOR )
+		spool.sts[spool.len++] = __PATH_SEPARATOR;
+
+	dbthreads	= $MAX(1, dbthreads);
 
 	return	STS$K_SUCCESS;
 }
+
+/**
+ * @brief regcid - Register a stream, is supposed to be called by broadcaster to declare itself
+ *	as stream originator with the given CID.
+ *
+ * @param ctx	- session context
+ * @param pdu	- PDU
+ *
+ * @return
+ *	Condition code.
+ *	STS$K_SUCCESS - authentication was successful
+ */
+int	regcid	(
+		int		chan,
+		STMQR_PDU *	pdu,
+		unsigned	uid,
+		STMQR_STM **	pstm,
+		unsigned *	cid
+		)
+{
+unsigned	status, _cid = 0, exist = 0;
+ASC		auth = {0};
+short	cidlen = 0;
+ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(_cid), &_cid, &cidlen}, $ILENULL };
+STMQR_STM *	_pstm;
+STMQR_CID *	pcid;
+
+	status = _stmqr$pdu2ile(pdu, in_items);
+
+	if ( !cidlen || !cid )
+		return	$LOG(STS$K_FATAL, "[#%d] No CID in request", chan);
+
+	_cid = ntohl(_cid);
+
+	if ( exist = (pcid = bsearch(&_cid, cids, firstfreecid, sizeof(STMQR_CID), icmp)) )
+		_pstm = pcid->stm;
+	else	{
+		if ( firstfreecid >= maxstreams )
+			return	$LOG(STS$K_ERROR, "[#%d] No free CID's slot.", chan);
+
+		if ( ! (_pstm = calloc(sizeof(STMQR_STM), 1)) )
+			return	$LOG(STS$K_FATAL, "[#%d] No free memory for UID=%d, CID=%d, errno = %d", chan, uid, _cid, errno);
+		}
+
+	if ( !(1 & __db_getstream (uid, _cid, &auth)) )
+		return	$LOG(STS$K_FATAL, "[#%d] Cannot get stream information for UID=%d, CID=%d", chan, uid, _cid);
+
+	$TRACE("[#%d] UID=%d, CID=%d, auth='%.*s'", chan, uid, _cid, $ASC(&auth));
+
+	_pstm->auth = auth;
+
+
+	if ( !exist )
+		{
+		/* Lock mutex, and set 'semaphore' to prevent access to the cids/streams tables */
+		pthread_mutex_lock(&cidsmtx);
+		cidssem = 1;
+
+		*cid = cids[firstfreecid].cid = _cid;
+		*pstm = cids[firstfreecid].stm = _pstm;
+
+		firstfreecid++;
+
+		qsort(cids, firstfreecid, sizeof(STMQR_CID), icmp);
+
+		cidssem = 0;
+		pthread_mutex_unlock(&cidsmtx);
+		}
+
+	/*
+	 * Send SUCCESS
+	 */
+	{
+	STMQR_PDU	ppdu = {0};
+
+	ppdu.code = $LOG(STS$K_SUCCESS, "[#%d] UID=%d has been registered for CID=%d", chan, uid, _cid);
+
+	if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
+		$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+	}
+
+	return	status;
+}
+
+int	tiput	(
+		int		chan,
+		STMQR_PDU *	pdu,
+		STMQR_STM *	pstm
+		)
+{
+unsigned status;
+char	ti[STMQR$ATTR_TILEN];
+short	tilen = 0;
+ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
+
+	/* Extract attributes for processing request */
+	status = _stmqr$pdu2ile(pdu, in_items);
+
+	if ( !tilen )
+		return	$LOG(STS$K_FATAL, "[#%d] No Torrent Info in request.", chan);
+
+	pstm->tilock	= 1;
+
+	pstm->tilen	= $MIN(tilen, STMQR$ATTR_TILEN);
+	memcpy(pstm->ti, ti, pstm->tilen);
+	time(&pstm->since);
+
+	pstm->tilock	= 0;
+
+	$TRACE("[#%d] <-PutTI[0:%u]='%.*s', since = %d", chan, tilen, $MIN(32, tilen), ti, pstm->since);
+
+	/*
+	 * Send SUCCESS
+	 */
+	{
+	STMQR_PDU	ppdu = {.code = SS$_NORMAL};
+
+	if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
+		$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+	}
+
+	return	SS$_NORMAL;
+}
+
+
 
 
 /**
@@ -158,8 +314,12 @@ STMQR_PDU	*ppdu;
 	if  ( !(1 & (status = _stmqr$send_pdu (ctx, ppdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", errno);
 
+	free(ppdu);
+
 	return	status;
 }
+
+
 /**
  * @brief chkauth - Perform authentication checks of the remote user with has been received
  *	credentials.
@@ -168,246 +328,284 @@ STMQR_PDU	*ppdu;
  * @param nonce	- No Once has been generated at 'iniauth'
  * @param nonlen- No Once's length
  * @param pdu	- PDU
+ * @param uid	- An UserId
  *
  * @return
  *	Condition code.
  *	STS$K_SUCCESS - authentication was successful
  */
 int	chkauth	(
-		STMQR_CTX *	ctx,
+		int		chan,
 		char	*	nonce,
 		unsigned short	nonlen,
-		STMQR_PDU *	pdu
+		STMQR_PDU *	pdu,
+		unsigned *	uid
 		)
 {
-int	status;
-char	user[32], digest[SHA_DIGEST_LENGTH], hash [SHA_DIGEST_LENGTH],
-	pass [] = "MyC00lestPazzword";
-short	ulen = 0, diglen = 0, plen = sizeof(pass) - 1;
-SHA_CTX	sha;
+unsigned	status, _uid = 0;
+char	digest[SHA_DIGEST_LENGTH];
+short	ulen = 0, diglen = 0;
 ILE3	in_items [] = {
-		{STMQR$ATTR_USER, sizeof(user), user, &ulen},
+		{STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 		{STMQR$ATTR_DIGEST, sizeof(digest), digest, &diglen}, $ILENULL };
 
 	status = _stmqr$pdu2ile(pdu, in_items);
+	_uid = ntohl(_uid);
 
-	if ( !diglen || !ulen || (diglen != SHA_DIGEST_LENGTH) )
-		return	$LOG(STS$K_FATAL, "[#%d] Did not get credentials", ctx->chan);
+	if ( *uid == _uid )
+		return	$LOG(STS$K_SUCCESS, "[#%d] UID=%d already has been authenticated.", chan, _uid);
 
-	/*
-	 * Calculate a local hash
-	 */
-	SHA1_Init(&sha);
-	SHA1_Update (&sha, user, ulen);
-	SHA1_Update (&sha, pass, plen);	/* Something like a password/hash from UAF */
-	SHA1_Update (&sha, nonce, nonlen);
-	SHA1_Final (hash, &sha);
+	if ( !_uid || !diglen || !ulen || (diglen != SHA_DIGEST_LENGTH) )
+		return	$LOG(STS$K_FATAL, "[#%d] Zero length-credential is detected", chan);
 
-	if ( memcmp(digest, hash, SHA_DIGEST_LENGTH) )
-		$LOG(STS$K_FATAL, "[#%d] Invalid login information for user '%.*s'", ctx->chan, ulen, user);
+	if ( !(1 & __db_chkauth (_uid, nonce, nonlen, digest, diglen)) )
+		return	$LOG(STS$K_FATAL, "[#%d] Invalid login information for UID=%d", chan, *uid);
 
-	return	$LOG(STS$K_SUCCESS, "[#%d] User '%.*s' has been authenticated.", ctx->chan, ulen, user);
-}
-
-
-int	tiget	(
-		STMQR_CTX *	ctx,
-		STMQR_PDU *	pdu
-		)
-{
-int	status, finp = 0;
-char	cid[128], *ti = NULL;
-short	cidlen = 0, sincelen = 0;
-time_t	since;
-ILE3	in_items [] = {
-		{STMQR$ATTR_CID, sizeof(cid), cid, &cidlen},
-		{STMQR$ATTR_SINCE, sizeof(since), &since, &sincelen}, $ILENULL };
-
-DIR	*dir;
-struct dirent *dent;
-struct stat sb, sb2;
-char tfspec[NAME_MAX], tfspec2[NAME_MAX];
-
-STMQR_PDU	*ppdu;
-
-	/* Extract attributes for processing request */
-	status = _stmqr$pdu2ile(pdu, in_items);
-	cidlen = strnlen(cid, sizeof(cid));
-
-	sb2.st_mtime = 0;
-
-	$TRACE("[#%d] cid[0:%u] = '%.*s', since=%d", ctx->chan, cidlen, cidlen, cid, since);
-
-	/* Prepare for reading spool's directory */
-	if ( !(dir = opendir ($ASCPTR(&runp.spool))) )
-		return	status = $LOG(STS$K_ERROR, "opendir('%.*s') -> %d", $ASC(&runp.spool), errno);
-
-	/* Walk over spool's files ... */
-	while ( dent = readdir (dir) )
-		{
-		/* Pattern for selection <CID>*.torrent */
-		if ( status = strncasecmp (dent->d_name, cid, cidlen) )
-			continue;
-		if ( !(status = __starlet$pattern_match (dent->d_name, "*.torrent") ))
-			continue;
-
-		sprintf(tfspec, "%.*s%s", $ASC(&runp.spool), dent->d_name);
-
-		if ( stat(tfspec, &sb) )
-			{
-			$LOG(STS$K_ERROR, "stat('%s') -> %d", tfspec, errno);
-			continue;
-			}
-
-		/* Skip zero length and oldest then <since>	*/
-		if ( !sb.st_size || (since && (sb.st_mtime <= since)) )
-			continue;
-
-		/* Is the current file oldest then previous ?	*/
-		if ( sb.st_mtime < sb2.st_mtime )
-			continue;
-
-		/* Store status block of the current file	*/
-		sb2 = sb;
-		strcpy(tfspec2, tfspec);
-		}
-
-	closedir(dir);
-
-
-	/* Is the any torrent file has been found ? */
-	if ( !sb2.st_mtime )
-		{
-		/* Encapsulate attributes list into the PDU */
-		if ( !(1 & (status = _stmqr$ile2pdu(&ppdu, NULL))) )
-			return	$LOG(status, "[#%d] Error during encapsulation, errno = %d", ctx->chan, errno);
-
-		ppdu->code = STS$K_WARN;
-
-		if  ( !(1 & (status = _stmqr$send_pdu (ctx, ppdu))) )
-			$LOG(status, "[#%d] Error sending PDU, errno = %d", ctx->chan, errno);
-
-		return	STS$K_SUCCESS;
-		}
-
-	/*
-	 * Allocate a buffer for whole .torrent file as is,
-	 * open .torrent file, read it into the buffer to be returned
-	 * to remote requester.
-	 */
-
-	if ( !(ti =  malloc(sb2.st_size)) )
-		status = $LOG(STS$K_ERROR, "'%s', %malloc(%u) -> %d", tfspec2, sb2.st_size, errno);
-	else if ( 0 > (finp = open(tfspec2, O_RDONLY, 0)) )
-		status = $LOG(STS$K_ERROR, "open('%s') -> %d", tfspec2, errno);
-	else if ( sb2.st_size != (status = read(finp, ti, sb2.st_size)) )
-		status = $LOG(STS$K_ERROR, "read('%s', %u) -> %d", tfspec2, sb2.st_size, errno);
-	else	status = STS$K_SUCCESS;
-
-	if ( (finp > 0) && close(finp) )
-		$LOG(STS$K_ERROR, "close('%s') -> %d", tfspec2, errno);
-
+	*uid = _uid;
 
 	{
-	ILE2	out_items [] = {
-			{STMQR$ATTR_TINFO, 0, ti},
-			{STMQR$ATTR_SINCE, sizeof(since), &since}, $ILENULL };
+	STMQR_PDU	outpdu = {0};
+	outpdu.code = status = $LOG(STS$K_SUCCESS, "[#%d] UID=%d is authenticated.", chan, _uid);
 
+	if  ( !(1 & (status = _stmqr$send_pdu (chan, &outpdu))) )
+		$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+	}
 
-	/* Set correct length of the Torrent Info attribute */
-	if ( 1 & status )
+	return	status;
+}
+
+int	tiget	(
+		int		chan,
+		STMQR_PDU *	pdu,
+		STMQR_STM *	pstm
+		)
+{
+unsigned status, sincelen = 0;
+time_t	since = 0;
+ILE3	in [] ={{STMQR$ATTR_SINCE, sizeof(since), &since, &sincelen}, $ILENULL };
+ILE2	out []={{STMQR$ATTR_TINFO, pstm->tilen, pstm->ti},
+		{STMQR$ATTR_SINCE, sizeof(pstm->since), &pstm->since}, $ILENULL };
+
+	/* Extract attributes for processing request */
+	status = _stmqr$pdu2ile(pdu, in);
+
+	if ( since > pstm->since )
 		{
-		out_items[0].len = sb2.st_size;
-		since = sb2.st_mtime;
+		STMQR_PDU outpdu = {0};
+
+		if  ( !(1 & (status = _stmqr$send_pdu (chan, &outpdu))) )
+			$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+
+		return	SS$_NORMAL;
 		}
 
-	$TRACE("[#%d] since = %d, TI[0:%u]='%.*s ...', ans->status = %08x", ctx->chan,
-		since, sb2.st_size, $MIN(16, sb2.st_size), ti, status);
+
+
+	$TRACE("[#%d] since = %d, TI[0:%u]='%.*s ...'", chan, since, out[0].len, $MIN(16, out[0].len), out[0].ptr);
 
 	/*
 	 * Encapsulate attributes list into the PDU
 	 */
-	if ( !(1 & (status = _stmqr$ile2pdu(&ppdu, out_items))) )
-		return	$LOG(status, "[#%d] Error during encapsulation, errno = %d", ctx->chan, errno);
+	{
+	STMQR_PDU * outpdu;
 
-	ppdu->code = status | STMQR$M_CODEMSB;
+	pstm->tilock	= 1;
 
-	if  ( !(1 & (status = _stmqr$send_pdu (ctx, ppdu))) )
-		$LOG(status, "[#%d] Error sending PDU, errno = %d", ctx->chan, errno);
+	if ( !(1 & (status = _stmqr$ile2pdu(&outpdu, &out))) )
+		$LOG(status, "[#%d] Error during encapsulation, errno = %d", chan, errno);
+	else	{
+		outpdu->code = SS$_NORMAL;
+
+		if  ( !(1 & (status = _stmqr$send_pdu (chan, outpdu))) )
+			$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+		}
+
+	pstm->tilock	= 0;
+	free(outpdu);
 	}
-
-	free(ti);
 
 	return	status;
 }
 
 
-void	processor	(STMQR_CTX *ctx)
+int	startcid	(
+		int		chan,
+		STMQR_PDU *	pdu,
+		unsigned	uid,
+		STMQR_STM **	pstm
+		)
 {
-int	status, state = 0;
-struct pollfd pfd = {ctx->chan, POLLIN, 0};
-STMQR_PDU *pdu;
+unsigned status, cid = 0;
+short	cidlen = 0;
+ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen}, $ILENULL };
+STMQR_CID * pcid = NULL;
+
+	/* Extract attributes for processing request */
+	status = _stmqr$pdu2ile(pdu, in_items);
+	cid = ntohl(cid);
+
+	if ( !cidlen || !cid )
+		return	$LOG(STS$K_FATAL, "[#%d] No CID in request", chan);
+
+	$TRACE("[#%d] Start CID=%d, UID=%d", chan, cid, uid);
+
+	pthread_mutex_lock (&cidsmtx);
+	cidssem = 1;
+
+	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), icmp) )
+		*pstm = pcid->stm;
+
+	cidssem = 0;
+	pthread_mutex_unlock (&cidsmtx);
+
+	if ( !pcid )
+		{
+		STMQR_PDU	ppdu = {0};
+
+		ppdu.code = $LOG(STS$K_FATAL, "[#%d] UID=%d request unknown CID=%d", chan, uid, cid);
+
+		if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
+			$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+		}
+	else	{
+		STMQR_PDU	ppdu = {.code = SS$_NORMAL};
+
+		$TRACE("UID=%d, CID=%d, Auth='%.*s'", uid, cid, $ASC( &(*pstm)->auth) );
+
+		if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
+			$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+		}
+
+	return	status;
+}
+
+
+
+void	processor	(int chan)
+{
+int	status, uid = 0, cid = 0, idle = 0, bcast = 0;
+struct pollfd pfd = {chan, POLLIN, 0};
+STMQR_PDU *	inpdu;
+STMQR_STM *	pstm = NULL;
 char	nonce[SHA_DIGEST_LENGTH];
 
-	$TRACE("[#%d] Starting Processor for cctx = %08x, %s:%d ...",
-		ctx->chan, ctx, inet_ntoa(ctx->sock.sin_addr), ntohs(ctx->sock.sin_port) );
+	$TRACE("[#%d] Starting Processor ...", pfd.fd);
 
-	status = initauth(ctx, nonce, sizeof(nonce));
-	$LOG(STS$K_INFO, "[#%d] Sent initial attributes for authentication.", ctx->chan);
+	status = initauth(pfd.fd, nonce, sizeof(nonce));
+	$TRACE("[#%d] Sent initial attributes for authentication.", pfd.fd);
 
 	while ( (!exit_flag) )
 		{
 		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
 			{
-			status = $LOG(STS$K_ERROR, "poll(%d) -> %d", ctx->chan, errno);
+			status = $LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
 			break;
 			}
 		else if ( !pfd.revents )
+			{
+			/* Check Idle loops counter	*/
+			if ( idletmo && (idle > idletmo) )
+				{
+				$LOG(STS$K_ERROR, "[#%d] Idle timeout has been reached, stop session.", pfd.fd);
+				break;
+				}
+
 			continue;
+			}
 		else if( !(pfd.revents & POLLIN) )
 			{
-			status = $LOG(STS$K_ERROR, "pool(%d) -> .revents = %08x", ctx->chan, pfd.revents);
+			status = $LOG(STS$K_ERROR, "pool(%d) -> .revents = %08x", pfd.fd, pfd.revents);
 			break;
 			}
+
+		/* Reset Idle loops counter	*/
+		idle = 0;
 
 		/*
 		 * Get PDU from network channel ...
 		 */
-		if ( !(1 & (status = _stmqr$read_pdu(ctx, &pdu))) )
+		if ( !(1 & (status = _stmqr$read_pdu(pfd.fd, &inpdu))) )
 			{
 			status = $LOG(STS$K_ERROR, "[#%d] Error getting PDU from network buffer, status = %d, errno = %d",
-				ctx->chan, status, errno);
+				pfd.fd, status, errno);
 			break;
 			}
 
 		/*
 		 * State is Zero ?! Only Authentication request is allowed!
 		 */
-		if ( !state && (pdu->code != STMQR$REQ_AUTH) )
+		if ( !uid && (inpdu->code != STMQR$REQ_AUTH) )
 			{
-			status = $LOG(STS$K_ERROR, "[#%d] Got PDU with unauthorized .code = %d", ctx->chan, pdu->code);
+			status = $LOG(STS$K_ERROR, "[#%d] Got PDU with unauthorized request code = %d", pfd.fd, inpdu->code);
 			break;
 			}
 
 		/*
 		 * Main request dispatcher
 		 */
-		switch (pdu->code)
+		switch (inpdu->code)
 			{
 			case	STMQR$REQ_AUTH:
 				/*
 				 * Perform authentication of the remote user and set 'state = OK'  in success state
 				 */
-				state = 1 & (status = chkauth( ctx, nonce, sizeof(nonce), pdu));
-				if ( state )
-					$LOG(STS$K_SUCCESS, "[#%d] Open session.", ctx->chan);
+				if ( !uid )
+					{
+					if ( 1 & (status = chkauth( pfd.fd, nonce, sizeof(nonce), inpdu, &uid)) )
+						$LOG(STS$K_SUCCESS, "[#%d] Open session for UID=%d.", pfd.fd, uid);
+					else	uid = 0;
+					}
+				else	$LOG(STS$K_WARN, "[#%d] Ignore ReAuthentication request for UID=%d.", pfd.fd, uid);
+
+				break;
+
+			/* Broadcaster related requests	*/
+			case	STMQR$REQ_REGCID:
+				/*
+				 * Registering stream with ContentId by UID
+				 */
+				if ( !cid )
+					{
+					if ( 1 & (status = regcid(pfd.fd, inpdu, uid, &pstm, &cid)) )
+						bcast = $LOG(STS$K_SUCCESS, "[#%d] Registered CID=%d by UID=%d.", pfd.fd, cid, uid);
+					else	cid = 0;
+					}
+				else	$LOG(STS$K_WARN, "[#%d] Ignore ReRegistrationCID request for UID=%d.", pfd.fd, uid);
+
+				break;
+
+			case	STMQR$REQ_PUTI:
+				if ( cid && pstm )
+					status = tiput(pfd.fd, inpdu, pstm);
+				break;
+
+
+			/* Client related requests	*/
+			case	STMQR$REQ_STARTCID:
+				status = startcid(pfd.fd, inpdu, uid, &pstm);
 				break;
 
 			case	STMQR$REQ_GETI:
-				status = tiget(ctx, pdu);
+				if ( pstm )
+					status = tiget(pfd.fd, inpdu, pstm);
+				else	{
+					STMQR_PDU	outpdu = {0};
+					outpdu.code = status = $LOG(STS$K_ERROR, "[#%d] No steream has bound to UID=%d", chan, uid);
+
+					if  ( !(1 & (status = _stmqr$send_pdu (chan, &outpdu))) )
+						$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+					}
 				break;
-			default:
-				status = $LOG(STS$K_ERROR, "[#%d] Got PDU with unrecognized .code = %d", ctx->chan, pdu->code);
+
+
+			default:{
+				STMQR_PDU	outpdu = {0};
+				outpdu.code = status = $LOG(STS$K_ERROR, "[#%d] Got PDU with unrecognized .code = %d", chan, inpdu->code);
+
+				if  ( !(1 & (status = _stmqr$send_pdu (chan, &outpdu))) )
+					$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+				}
+
 				break;
 			}
 		}
@@ -415,9 +613,8 @@ char	nonce[SHA_DIGEST_LENGTH];
 	/*
 	 * Shutdown context, return context into the free pool
 	 */
-	$LOG(STS$K_INFO, "[#%d] Close session. status = %d, exit_flag = %d", ctx->chan, status, exit_flag);
-	_stmqr$shut(ctx);
-	$INSQTAIL(&free_ctx, ctx, &status);
+	$LOG(STS$K_INFO, "[#%d] Close session. status = %d, exit_flag = %d", pfd.fd, status, exit_flag);
+	_stmqr$shut(pfd.fd);
 }
 
 
@@ -428,16 +625,14 @@ char	nonce[SHA_DIGEST_LENGTH];
  * @param ctx	-	A network context of the main socket
  */
 
-void	listener	(STMQR_CTX *ctx)
+void	listener	(int * chan)
 {
-int	status, sd, count;
-STMQR_CTX	*newctx;
-struct pollfd pfd = {ctx->chan, POLLIN, 0};
+int	status, sd;
+struct pollfd pfd = {*chan, POLLIN, 0};
 struct sockaddr_in rsock;
 pthread_t	ptid;
 
-
-	$TRACE("Starting listener, ctx = %08x, on sd = %d ...", ctx, ctx->chan);
+	$TRACE("Starting listener sd = %d ...", pfd.fd);
 
 	while ( !exit_flag )
 		{
@@ -462,11 +657,11 @@ pthread_t	ptid;
 		 * Accept incoming connections requests
 		 */
 		status = sizeof(rsock);
-		if ( ( sd = accept(ctx->chan, (struct sockaddr*)&rsock, &status) ) == -1 )
-			$LOG(STS$K_FATAL, "accept (%d) -> %d", ctx->chan, errno);
+		if ( ( sd = accept(pfd.fd, (struct sockaddr*)&rsock, &status) ) == -1 )
+			$LOG(STS$K_FATAL, "accept (%d) -> %d", pfd.fd, errno);
 
 		/*
-		 * Set socket mote to non-BLOCKED mode to performs a timeout handling
+		 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 		 */
 		if ( 0 > fcntl(sd, F_SETFL, O_NONBLOCK) )
 			{
@@ -479,39 +674,25 @@ pthread_t	ptid;
 		if ( setsockopt(sd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) == -1 )
 			$LOG(STS$K_ERROR, "setsockopt(%d, SO_KEEPALIVE) -> %d", sd, errno);
 
-		/*
-		 * Loooking for a free slot in the 'clients'
-		 */
-		if ( !(1 & $REMQHEAD(&free_ctx, &newctx, &count)) )
-			{
-			$LOG(STS$K_ERROR, "No free slot for remote client %s:%d, sd = %d",
-				inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd );
+		status = 2 * STMQR$ATTR_TILEN;
 
-			close(sd);
+		if ( setsockopt(sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) == -1 )
+			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_RCVBUF, %d) ->", sd, errno);
 
-			continue;
-			}
+		if ( setsockopt(sd, SOL_SOCKET, SO_SNDBUF, &status, sizeof(status)) == -1 )
+			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_SNDBUF, %d) ->", sd, errno);
 
-		/*
-		 * Initialize client context
-		 */
-		memset(newctx, 0, sizeof(STMQR_CTX));
-		newctx->chan	= sd;
-		newctx->sock	= rsock;
-
-		$TRACE ("New connection from %s:%d, sd = %d, cctx = %08x", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd, newctx);
+		$TRACE ("New connection from %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
 		/*
 		 * Start incomming connection listener ...
 		 */
-		if ( status = pthread_create(&ptid, 0, processor, newctx))
+		if ( status = pthread_create(&ptid, 0, processor, sd))
 			{
 			$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
-			$LOG(STS$K_ERROR, "Cannot create processor thread for  %s:%d, sd = %d, cctx = %08x",
-				inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd, newctx);
+			$LOG(STS$K_ERROR, "Cannot create processor thread for  %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
 			close(sd);
-			$INSQTAIL(&free_ctx, newctx, &count);
 			}
 		}
 }
@@ -522,24 +703,22 @@ pthread_t	ptid;
  */
 void	simpleclient		(void)
 {
-int	status, i;
+int	status, i, chan = 0, uid = 135, cid = 716;
 struct sockaddr_in	lsock;
-STMQR_CTX *ctx;
 STMQR_PDU *ppdu;
-char	nonce [ 128 ], welcome [1024],
-	cid[2][32] = {"MatchTV", "1Channel"},
-	ti[1024];
+char	nonce [ 128 ], welcome [1024], ti[ STMQR$ATTR_TILEN ], pass [] = "kukkiwon";
 short	tilen = 0, lenwel = 0, nonlen = 0;
 ILE3	in_items [] = {
 		{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
-time_t	since[2] = {0, 0};
+time_t	since = 0;
+pthread_t	tid = pthread_self ();
 
 	/*
 	 * Connect to remote server
 	 */
-	status = _stmqr$connect(&ctx, &lsock, "127.0.0.1", STMQR$K_PORT);
+	status = _stmqr$connect(&chan, &lsock, "127.0.0.1", STMQR$K_PORT);
 
 	/*
 	 * I. Authentication phase
@@ -549,7 +728,7 @@ time_t	since[2] = {0, 0};
 	 *	Welcome message - its a just welcome message , no more
 	 *	NoNonce - it's has been randomly generated sequence of octets
 	 */
-	status = _stmqr$read_pdu (ctx, &ppdu);
+	status = _stmqr$read_pdu (chan, &ppdu);
 	status = _stmqr$pdu2ile (ppdu, in_items);
 	free(ppdu);
 
@@ -558,28 +737,227 @@ time_t	since[2] = {0, 0};
 	//$DUMPHEX(nonce, nonlen);
 
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
-	char	user [] = "Darth SysMan",
-		pass [] = "MyC00lestPazzword",
-		digest[SHA_DIGEST_LENGTH];
+	unsigned	_uid = htonl(uid);
+	char	buf[128], user[32],
+		digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
 
 	SHA_CTX	sha;
-
-	SHA1_Init(&sha);
-	SHA1_Update (&sha, user, sizeof(user)-1);
-	SHA1_Update (&sha, pass, sizeof(pass)-1);
-	SHA1_Update (&sha, nonce, nonlen);
-	SHA1_Final (digest, &sha);
-
-	{
-	ILE2	authreq_items [] = {
-		{STMQR$ATTR_USER, sizeof(user) - 1, user},
+	ILE2	out [] = {
+		{STMQR$ATTR_UID, sizeof(_uid), &_uid},
 		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
 
-	status = _stmqr$ile2pdu (&ppdu, authreq_items);
-	}
+	/* UID + pwd */
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, user, sprintf(user, "%d%.*s", uid, sizeof(pass) - 1, pass) );
+	SHA1_Final (digest, &sha);
+	$BIN2HEX(digest, buf, SHA_DIGEST_LENGTH);
+
+	/* SHA1 (SHA1(UID + pwd) + NoOnce)	*/
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, buf, SHA_DIGEST_LENGTH * 2);
+
+	$BIN2HEX(nonce, snonce, nonlen);
+
+	SHA1_Update (&sha, snonce, nonlen * 2);
+	SHA1_Final (digest, &sha);
+
+	/*
+	 * From PDU and send to network ...
+	 */
+	status = _stmqr$ile2pdu (&ppdu, out);
 
 	ppdu->code = STMQR$REQ_AUTH;
-	status = _stmqr$send_pdu (ctx, ppdu);
+	status = _stmqr$send_pdu (chan, ppdu);
+
+	free(ppdu);
+
+	/*
+	 * Wait and read an answer , check Authentication condition status
+	 */
+	if ( !(1 & (status = _stmqr$read_pdu (chan, &ppdu))) )
+		$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+	else	{
+		$TRACE(" <-Answer: code = %08x", ppdu->code);
+		free(ppdu);
+		}
+	}
+
+	if ( !(1 & status) )
+		return;
+
+	/*
+	 * So, at this point we expect that authentication is OK,
+	 * in any other case communication problem is will be take place
+	 */
+
+	/*
+	 * StartCID
+	 */
+	while (1)
+		{
+		unsigned _cid = htonl(cid);
+		ILE2	out [] ={{STMQR$ATTR_CID, sizeof(_cid), &_cid}, $ILENULL};
+
+		$TRACE(" ->StartCID, CID=%d", cid);
+
+		status = _stmqr$ile2pdu (&ppdu, out);
+		ppdu->code = STMQR$REQ_STARTCID;
+		status = _stmqr$send_pdu (chan, ppdu);
+
+		free(ppdu);
+
+		if ( !(1 & (status = _stmqr$read_pdu (chan, &ppdu))) )
+			$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+		else	{
+			$TRACE(" <-Answer: code = %08x", status = ppdu->code);
+			free(ppdu);
+
+			if ( 1 & status )
+				break;
+
+			for (status = 3; status = sleep(status); );
+			}
+		}
+
+
+	/*
+	 * Get Torrent Info in loop ...
+	 */
+	for ( i = 0 ;  !exit_flag; i++ )
+		{
+		ILE3	in [] ={ {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},
+				{STMQR$ATTR_SINCE, sizeof(since), &since, NULL},
+				$ILENULL};
+
+		ILE2	out []={ {STMQR$ATTR_SINCE, sizeof(since), &since}, $ILENULL};
+
+		for (status = 3; status = sleep(status); );
+
+
+		$TRACE(" ->GetTI, CID=%d", cid);
+
+		tilen = 0;
+
+		status = _stmqr$ile2pdu (&ppdu, out);
+		ppdu->code = STMQR$REQ_GETI;
+		status = _stmqr$send_pdu (chan, ppdu);
+
+		free(ppdu);
+
+		if ( 1 & (status = _stmqr$read_pdu (chan, &ppdu)) )
+			{
+			status = _stmqr$pdu2ile (ppdu, in);
+
+			$TRACE("Answer: code = %08x, since = %d, ti [0:%u] = '%.*s'",
+				ppdu->code, since, tilen , $MIN(tilen, 32), ti);
+			free(ppdu);
+			}
+		}
+
+	_stmqr$shut(chan);
+}
+
+
+/*
+ * Emulate bcaster for debuging purpose
+ */
+int	_simplestreamer		(int chan)
+{
+int	status, i, cid = 716, uid = 316;
+short	lenwel = 0, nonlen = 0;
+STMQR_PDU *ppdu;
+char	nonce [ 128 ], welcome [1024], 	ti[1024], pass [] ="kukkiwon";
+
+ILE3	in_items [] = {
+		{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
+		{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
+
+	/*
+	 * I. Authentication phase
+	 *
+	 * After of connection we expect a set of attributes from server as an initation of the authentication phase
+	 * We expect:
+	 *	Welcome message - its a just welcome message , no more
+	 *	NoNonce - it's has been randomly generated sequence of octets
+	 */
+	status = _stmqr$read_pdu (chan, &ppdu);
+	status = _stmqr$pdu2ile (ppdu, in_items);
+	free(ppdu);
+
+	//$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
+	//$TRACE("NoOnce %u octets", nonlen);
+	//$DUMPHEX(nonce, nonlen);
+
+	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
+	unsigned	_uid = htonl(uid);
+	char	buf[128], user[32],
+		digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
+
+	SHA_CTX	sha;
+	ILE2	out [] = {
+		{STMQR$ATTR_UID, sizeof(_uid), &_uid},
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+
+	/* UID + pwd */
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, user, sprintf(user, "%d%.*s", uid, sizeof(pass) - 1, pass) );
+	SHA1_Final (digest, &sha);
+	$BIN2HEX(digest, buf, SHA_DIGEST_LENGTH);
+
+	/* SHA1 (SHA1(UID + pwd) + NoOnce)	*/
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, buf, SHA_DIGEST_LENGTH * 2);
+
+	$BIN2HEX(nonce, snonce, nonlen);
+
+	SHA1_Update (&sha, snonce, nonlen * 2);
+	SHA1_Final (digest, &sha);
+
+	/*
+	 * From PDU and send to network ...
+	 */
+	status = _stmqr$ile2pdu (&ppdu, out);
+
+	ppdu->code = STMQR$REQ_AUTH;
+	status = _stmqr$send_pdu (chan, ppdu);
+
+	free(ppdu);
+
+	/*
+	 * Wait and read an answer , check Authentication condition status
+	 */
+	if ( !(1 & (status = _stmqr$read_pdu (chan, &ppdu))) )
+		return	$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+	else	{
+		$TRACE("<-Answer: code = %08x", ppdu->code);
+		free(ppdu);
+		}
+	}
+
+
+
+	{ /* Registering itself as a stream broadcaster	*/
+	unsigned _cid = ntohl(cid);
+	ILE2	out [] = { {STMQR$ATTR_CID, sizeof(_cid), &_cid}, $ILENULL};
+
+	$TRACE("->RegCID, CID=%d", cid);
+
+	status = _stmqr$ile2pdu (&ppdu, out);
+
+	ppdu->code = STMQR$REQ_REGCID;
+	status = _stmqr$send_pdu (chan, ppdu);
+
+	free(ppdu);
+
+	/*
+	 * Wait and read an answer , check Authentication condition status
+	 */
+	if ( !(1 & (status = _stmqr$read_pdu (chan, &ppdu))) )
+		return	$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+	else	{
+		$TRACE(" <-Answer: code = %08x", ppdu->code);
+		free(ppdu);
+		}
 	}
 
 	/*
@@ -587,58 +965,66 @@ time_t	since[2] = {0, 0};
 	 * in any other case communication problem is will be take place
 	 */
 
-
-
 	/*
-	 * Get Torrent Info in loop ...
+	 * Put some string as Torrent Info in loop ...
 	 */
-	for ( i = 0 ;  !exit_flag; i = !(i++) )
+	for ( i = 0 ;  !exit_flag; i++ )
 		{
+		ILE2	out [] = { {STMQR$ATTR_TINFO, 0, ti}, $ILENULL};
+
 		for (status = 3; status = sleep(status); );
 
-		{
-		ILE2	tireq_items [] = {
-				{STMQR$ATTR_CID, strnlen(cid[i], sizeof(cid[0])), cid[i]},
-				{STMQR$ATTR_SINCE, sizeof(since[0]), &since[i]},
-				$ILENULL};
+		out[0].len = sprintf(ti, "#%d CID=%d, UID=%d", i, cid, uid);
 
-		ILE3	tians_items [] = {
-				{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},
-				{STMQR$ATTR_SINCE, sizeof(since[0]), &since[i], NULL},
-				$ILENULL};
+		$TRACE(" ->PutTI, CID=%d, TI[0:%u] = '%.*s'", cid, out[0].len, out[0].len, ti);
 
-		tilen = 0;
+		status = _stmqr$ile2pdu (&ppdu, out);
+		ppdu->code = STMQR$REQ_PUTI;
+		status = _stmqr$send_pdu (chan, ppdu);
 
-		$TRACE("Request: since = %d, cid [0:%u] = '%.*s'", since[i], sizeof(cid[0]) - 1, sizeof(cid[0]) - 1, cid[i]);
-		status = _stmqr$ile2pdu (&ppdu, tireq_items);
-		ppdu->code = STMQR$REQ_GETI;
-		status = _stmqr$send_pdu (ctx, ppdu);
+		free(ppdu);
 
-		if ( 1 & (status = _stmqr$read_pdu (ctx, &ppdu)) )
-			{
-			status = _stmqr$pdu2ile (ppdu, tians_items);
-			free(ppdu);
-
-			$TRACE("Answer: code = %08x, since = %d, ti [0:%u] = '%.*s'", ppdu->code, since[i], tilen , $MIN(tilen, 32), ti);
-			}
-		else if ( status != STS$K_WARN )
+		if ( ! (1 & (status = _stmqr$read_pdu (chan, &ppdu))) )
 			break;
-		}
+
+		$TRACE(" <-Answer: code = %08x", ppdu->code);
+		free(ppdu);
 
 		}
 
-	_stmqr$shut(ctx);
+	return	status;
 }
+
+/*
+ * Emulate bcaster for debuging purpose
+ */
+void	simplestreamer		(void)
+{
+int	status, chan;
+struct sockaddr_in lsock = {0};
+
+	while ( 1 )
+		{
+		/*
+		 * Connect to remote server
+		 */
+		status = _stmqr$connect(&chan, &lsock, "127.0.0.1", STMQR$K_PORT);
+		_simplestreamer(chan);
+		status = _stmqr$shut(chan);
+		}
+}
+
 
 int	main (int argc, char **argv)
 {
-int	status, i, count;
+int	status, i, lsd = 0;
 struct sockaddr_in	lsock;
-void	*ctx;
-pthread_t ltid, ctid;
+pthread_t ltid, ctid, stid;
+
+	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
-	 * Process command line arguments
+	 * Process configuration options from stdin or from given file
 	*/
 	if ( !(1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return	status;
@@ -646,40 +1032,56 @@ pthread_t ltid, ctid;
 	if ( ! (1 & (status = chkparams ())) )
 		return	status;
 
-	if ( $ASCLEN(&runp.log) )
-		__starlet$setlogfile($ASCPTR(&runp.log));
+	if ( $ASCLEN(&log) )
+		__starlet$setlogfile($ASCPTR(&log));
 
 	/*
-	 * Initialize service's connection pools
+	 *  Initialize DB-connections pool
 	 */
-	for (i = 0; i < MAXCLIENTS; i++)
-		$INSQTAIL(&free_ctx, &clictx[i], &count);
-
-	$LOG(STS$K_INFO, "Initialize %d contexts", MAXCLIENTS);
+	if ( !(1 & (status = __db_init($ASCPTR(&dbuser), $ASCPTR(&dbpass), $ASCPTR(&dbaddr), dbport, $ASCPTR(&dbname), dbthreads))) )
+		return	status;
 
 	/*
-	 * Initialize service
+	 * Allocate a memory for CID-stream pair area
 	 */
+#if	1
+	if ( !(cids = calloc(sizeof(STMQR_CID), maxstreams)) )
+		return	$LOG(STS$K_FATAL, "Cannot allocate %u bytes for index area for %d streams, errno = %d", sizeof(STMQR_CID) * maxstreams, maxstreams, errno);
+	else	$TRACE("Allocated %u bytes for index area for %d streams", sizeof(STMQR_CID) * maxstreams, maxstreams);
+#endif
+
+	/* Initialize incomming connection listener	*/
 	memset ( &lsock, 0, sizeof (struct sockaddr_in));
 
 	lsock.sin_family = AF_INET;
 	lsock.sin_addr.s_addr = INADDR_ANY;
-	lsock.sin_port = htons(runp.port);
+	lsock.sin_port = htons(port);
 
-	if ( !(1 & (status = _stmqr$init_svc(&ctx, &lsock))) )
+	if ( !(1 & (status = _stmqr$init_svc(&lsd, &lsock))) )
 		return	$LOG(STS$K_FATAL, "Error initialization.");
 
 	/*
 	 * Start incomming connection listener ...
 	 */
-	 if ( status = pthread_create(&ltid, 0, listener, ctx))
+	 if ( status = pthread_create(&ltid, 0, listener, &lsd))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	 /*
-	  * Start incomming connection listener ...
+	  * Start 'simple client' thread for debuging purpose ...
 	  */
-	  if ( status = pthread_create(&ctid, 0, simpleclient, 0))
-		 return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+#if	0
+	for (i = 0; i < 13; i++)
+		if ( status = pthread_create(&ctid, 0, simpleclient, 0))
+			return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+#endif
+	  /*
+	   * Start 'simple broadcaster' thread for debuging purpose ...
+	   */
+#if	0
+	for (i = 0; i < 1; i++)
+	if ( status = pthread_create(&stid, 0, simplestreamer, 0))
+		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
+#endif
 
 	 /*
 	  */
@@ -700,9 +1102,10 @@ pthread_t ltid, ctid;
 	/*
 	 *
 	 */
-	_stmqr$shut(ctx);
+	_stmqr$shut(lsd);
+	__db_shut();
 
-	return	0;
+	return	1;
 }
 
 
