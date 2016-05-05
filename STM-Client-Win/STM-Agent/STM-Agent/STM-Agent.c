@@ -22,6 +22,7 @@
  *	15-DEC-2015	ARL	Files sequence checking moved after trying to open file ( inside if CreateFile(FILE_SHARE_READ) )
  *	18-DEC-2015	ARL	'Do/While' loop of processing ReadDirectoryChangesW notifies changed to 'For' loop
  *	14-MAR-2016	ARL	Realized start reading file after first written portion to disk
+ *	05-APR-2016	ARL	Type of connent_id (cid) changed from char[] to int
  *
  * --
  */
@@ -37,33 +38,32 @@
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "AGENT "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
-#define		STMS_K_MAXCIDLEN 64
 
 /*
  * Declarations for use command line arguments
  */
 struct	_runp					/* Configuration vector				*/
 {
-	ASC		cid,			/* A channel id string, used internally		*/
-			dir;			/* A directory root to keep accumulated files	*/
+	ASC		dir;			/* A directory root to keep accumulated files	*/
 	int		trace,			/* Produce extensible diagnostic output		*/
-			chan;			/* Descriptor of I/O network channel		*/
+			chan,			/* Descriptor of I/O network channel		*/
+			cid;			/* A channel id string, used internally		*/
 
 }
 runp =
 {
-		{$ASCINI("")},
 		{$ASCINI("C:\\vcache")},
 		1,
-		-1
+		-1,
+		0
 };
 
 OPTS optstbl [] =
 {
-	{$ASCINI("cid"),	&runp.cid,	sizeof(runp.cid.sts),	OPTS$K_STR},
+	{$ASCINI("cid"),	&runp.cid,	sizeof(runp.cid),	OPTS$K_INT},
 	{$ASCINI("dir"),	&runp.dir,	sizeof(runp.dir.sts),	OPTS$K_STR},
 	{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),	OPTS$K_OPT},
-	{$ASCINI("chan"),	&runp.chan,	sizeof(runp.trace),	OPTS$K_INT},
+	{$ASCINI("chan"),	&runp.chan,	sizeof(runp.chan),	OPTS$K_INT},
 	OPTS_NULL
 };
 
@@ -124,7 +124,7 @@ int usage ()
 
 
 // BackUp 
-int read_stream_stable_old(HANDLE hFile)
+int read_stream_file_stable_old(HANDLE hFile)
 {
 int	status = 0, count;
 DWORD	dTimeout = IOTMO;
@@ -149,11 +149,11 @@ CRITICAL_SECTION read_crsec;
 
 			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
 			{
-				status = $LOG(STS$K_ERROR, "[%d/%s] : SleepConditionVariableCS() -> %d", pid, $ASCPTR(&runp.cid), status);
+				status = $LOG(STS$K_ERROR, "[%d/%d] : SleepConditionVariableCS() -> %d", pid, runp.cid, status);
 				break;
 			}
 			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start READing!!!' signal", pid, $ASCPTR(&runp.cid));
+				$TRACE(__TFAC__ "[%d/%d] : Wake-up on 'start READing!!!' signal", pid, runp.cid);
 		}
 
 		if ( exit_flag )
@@ -165,7 +165,7 @@ CRITICAL_SECTION read_crsec;
 		if ( !ReadFile(hFile, sbuf->buf, IOBUFSZ, &sbuf->len, NULL) )		
 		{
 			$INSQHEAD(&free_bufs, sbuf, &count);
-			status = $LOG(STS$K_ERROR, "[%d/%s] : ReadFile() error : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+			status = $LOG(STS$K_ERROR, "[%d/%d] : ReadFile() error : %d", pid, runp.cid, GetLastError());
 			break;
 		}
 		else if ( !sbuf->len ) /* EOF ? Return buffer into the pool */
@@ -178,7 +178,7 @@ CRITICAL_SECTION read_crsec;
 		{
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
 			{
-				status = $LOG(STS$K_ERROR, "[%d/%s] : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runp.cid), status);
+				status = $LOG(STS$K_ERROR, "[%d/%d] : Insert to busy buffers pool error : %d", pid, runp.cid, status);
 				break;
 			}
 
@@ -188,7 +188,7 @@ CRITICAL_SECTION read_crsec;
 			if ( !count || (count == (IOBUFCNT/4-1)) || (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
 			{
 				WakeConditionVariable(&start_sending_sign);
-				$TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
+				$TRACE(__TFAC__ "[%d/%d] : Start SENDing!!! Ready buffers count = %d", pid, runp.cid, count+1);
 			}
 		}
 	}
@@ -214,7 +214,7 @@ CRITICAL_SECTION read_crsec;
  *
  *--
  */
-int read_stream(HANDLE hFile)
+int read_stream_file(HANDLE hFile)
 {
 char buf[2*IOBUFSZ], *buf1, *buf2;
 int	status, count, len, buflen1, buflen2, i;
@@ -232,7 +232,7 @@ CRITICAL_SECTION read_crsec;
 		 */
 		if ( !ReadFile(hFile, buf, 2*IOBUFSZ, &len, NULL) )		
 		{
-			status = $LOG(STS$K_ERROR, "[%d/%s] : ReadFile() error : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+			status = $LOG(STS$K_ERROR, "[%d/%d] : ReadFile() error : %d", pid, runp.cid, GetLastError());
 			break;
 		}
 		else if ( !len )
@@ -274,7 +274,7 @@ CRITICAL_SECTION read_crsec;
 		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
 		{
 			status = SetFilePointer(hFile, -len, 0, FILE_CURRENT);
-			$TRACE(__TFAC__ "[%d/%s] : Waiting new pieces in file", pid, $ASCPTR(&runp.cid));
+			$TRACE(__TFAC__ "[%d/%d] : Waiting new pieces in file", pid, runp.cid);
 			Sleep(200);
 			continue;
 		}
@@ -293,11 +293,11 @@ CRITICAL_SECTION read_crsec;
 				
 			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
 			{
-				status = $LOG(STS$K_ERROR, "[%d/%s] : SleepConditionVariableCS() -> %d", pid, $ASCPTR(&runp.cid), status);
+				status = $LOG(STS$K_ERROR, "[%d/%d] : SleepConditionVariableCS() -> %d", pid, runp.cid, status);
 				break;
 			}
 			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start READing!!!' signal", pid, $ASCPTR(&runp.cid));
+				$TRACE(__TFAC__ "[%d/%d] : Wake-up on 'start READing!!!' signal", pid, runp.cid);
 		}
 		
 		if ( exit_flag )
@@ -313,7 +313,7 @@ CRITICAL_SECTION read_crsec;
 		 */
 		if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
 		{
-			status = $LOG(STS$K_ERROR, "[%d/%s] : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runp.cid), status);
+			status = $LOG(STS$K_ERROR, "[%d/%d] : Insert to busy buffers pool error : %d", pid, runp.cid, status);
 			break;
 		}
 
@@ -323,7 +323,7 @@ CRITICAL_SECTION read_crsec;
 		if ( !count || (count == (IOBUFCNT/4-1)) || (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
 		{
 			WakeConditionVariable(&start_sending_sign);
-			$TRACE(__TFAC__ "[%d/%s] : Start SENDing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
+			$TRACE(__TFAC__ "[%d/%d] : Start SENDing!!! Ready buffers count = %d", pid, runp.cid, count+1);
 		}		
 
 		status = SetFilePointer(hFile, -buflen2, 0, FILE_CURRENT);
@@ -352,17 +352,18 @@ CRITICAL_SECTION read_crsec;
  *
  *--
  */
-DWORD WINAPI scan_dir (void *arg)
+DWORD WINAPI read_stream(void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
-	FileName[MAX_PATH] = {0}, prevFileName[MAX_PATH] = {0}, buf[32], *cp;
-int	length, fd, wd, status = 0, i, fseq = 0, nextOffset = 0;
+	FileName[MAX_PATH] = {0}, prevFileName[MAX_PATH] = {0}, buf[32], *cp, cid[255];
+int	status = 0, i, fseq = 0, nextOffset = 0, cid_len;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
 HANDLE	hFile, hDir;
 DWORD	BytesReturned, dwOffset = 0;
 
-	$LOG(STS$K_SUCCESS, "[%d/%s] : Start scanning thread for '%s' ...", pid, $ASCPTR(&runp.cid), $ASCPTR(&runp.dir));
+	$LOG(STS$K_SUCCESS, "[%d/%d] : Start scanning thread for '%s' ...", pid, runp.cid, $ASCPTR(&runp.dir));
+	cid_len = sprintf(cid, "%d", runp.cid);
 
 	/*
 	 * Now we will wait new files via WINAPI notify mechanism
@@ -370,20 +371,20 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * and wait notifications by using ReadDirectoryChanges(...)
 	 */
 	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)) == INVALID_HANDLE_VALUE )  
-		return exit_flag = $LOG(STS$K_FATAL, "CreateFile('%s') : %d", dirname, GetLastError());
+		return exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : CreateFile('%s') : %d", pid, runp.cid, dirname, GetLastError());
 
 	/*
 	 * Make a directory specification (construct files filter)
 	 */
-	sprintf(PathMask, "%s\\%s*.dat", dirname, $ASCPTR(&runp.cid));
+	sprintf(PathMask, "%s\\%d*.dat", dirname, runp.cid);
 
 	/*
 	 * Scan given directory for *.dat files ...
 	 */
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
-		return exit_flag = $LOG(STS$K_ERROR,	"[%d/%s] : FindFirstFile('%s') failure : %d\n"
-							"[%d/%s] : Scanning thread for '%s' was stopped", 
-							pid, $ASCPTR(&runp.cid), dirname, status, pid, $ASCPTR(&runp.cid), dirname);
+		return exit_flag = $LOG(STS$K_ERROR,	"[%d/%d] : FindFirstFile('%s') failure : %d\n"
+							"[%d/%d] : Scanning thread for '%s' was stopped", 
+							pid, runp.cid, dirname, status, pid, runp.cid, dirname);
 		
 	/* 
 	 * Looking for a latest stream file for the <CID> 
@@ -408,30 +409,31 @@ DWORD	BytesReturned, dwOffset = 0;
 	 */
 	if ( fname[0] )
 	{		
-		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
+		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 		{
 			if ( cp = strstr(fname, "---") )
 			{
 				if ( sscanf(cp, "---%10[^\n.]", buf) )
 					fseq = atoi(buf);
 
-				$LOG(STS$K_INFO, "[%d/%s] : '%s', Seq. No = %d", pid, $ASCPTR(&runp.cid), fname, fseq);
+				$LOG(STS$K_INFO, "[%d/%d] : '%s', Seq. No = %d", pid, runp.cid, fname, fseq);
 			}
 
-			$LOG(STS$K_INFO, "[%d/%s] : Start transferring '%s'", pid, $ASCPTR(&runp.cid),  fname);
+			$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
+			strcpy(prevFileName, fname);
 			SetEvent(hRDCEvent);
 
-			if ( read_stream(hFile) == STS$K_ERROR )
-				$LOG(STS$K_ERROR, "[%d/%s] : Error while reading from file '%s' : %d", pid, $ASCPTR(&runp.cid), fname, GetLastError());
+			if ( read_stream_file(hFile) == STS$K_ERROR )
+				$LOG(STS$K_ERROR, "[%d/%d] : Error while reading from file '%s' : %d", pid, runp.cid, fname, GetLastError());
 
 			CloseHandle(hFile);
-			$LOG(STS$K_INFO, "[%d/%s] : Transferring '%s' finished", pid, $ASCPTR(&runp.cid), fname);			
+			$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);			
 		}
-		else if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
-			$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, status);
+		else /*if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )*/
+			$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
 	}		
 
-	$LOG(STS$K_INFO, "[%d/%s] : Start waiting new files...", pid,  $ASCPTR(&runp.cid));
+	$LOG(STS$K_INFO, "[%d/%d] : Start waiting new files...", pid, runp.cid);
 
 	/*
 	 * Wait new files via notify mechanism
@@ -440,7 +442,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	{
 		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
 		{
-			exit_flag = $LOG(STS$K_FATAL, "[%d/%s] : ReadDirectoryChangesW('%s') failure -> %d", pid,  $ASCPTR(&runp.cid), dirname, GetLastError());
+			exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : ReadDirectoryChangesW('%s') failure -> %d", pid,  runp.cid, dirname, GetLastError());
 			break;
 		}
 
@@ -460,19 +462,65 @@ DWORD	BytesReturned, dwOffset = 0;
 
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
-			 */
-			if ( !strstr(FileName, ".dat") || strnicmp(FileName, $ASCPTR(&runp.cid), $ASCLEN(&runp.cid)) || !strcmp(FileName, prevFileName) )
+			 */			
+			if ( !strstr(FileName, ".dat") || strnicmp(FileName, &cid[0], cid_len)/* || !strcmp(FileName, prevFileName)*/ )
 				continue;			
 
 			/*
 			 * Open next file in directory
 			 */
-			sprintf(fname, "%s\\%s", dirname, FileName);			
-			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
+			sprintf(fname, "%s\\%s", dirname, FileName);		
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
+			{
+				$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, GetLastError());
+				continue;
+			}		
+
+			if ( cp = strstr(FileName, "---") )
+			{
+				if ( sscanf(cp, "---%10[^\n.]", buf) )
+				{					
+					if ( fseq > atoi(buf) )
+					{
+						$LOG (STS$K_ERROR, "[%d/%d] : '%s' out of sequence (expected > %u)", pid, runp.cid, buf, fseq);
+						CloseHandle(hFile);
+						continue;
+					}
+					else if ( fseq == atoi(buf) )
+					{
+						CloseHandle(hFile);
+						continue;
+					}
+					else
+					{
+						$LOG(STS$K_INFO, "[%d/%d] : Current Seq. No = %d, new Seq. No = %s", pid, runp.cid, fseq, buf);
+						fseq = atoi(buf);						
+					}
+				}
+			}	
+
+			/*
+			 * Sent Signal for prevent destroy this thread
+			 */						
+			//strcpy(prevFileName, FileName);
+			SetEvent(hRDCEvent);	
+			
+			/*
+			 *  Reading file to stream buffer
+			 */
+			$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
+			if ( read_stream_file(hFile) == STS$K_ERROR )
+				$LOG(STS$K_ERROR, "[%d/%d] : Reading from file '%s' failure : %d", pid, runp.cid, fname, GetLastError());
+
+			CloseHandle(hFile);
+			$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);				
+			$LOG(STS$K_INFO, "[%d/%d] : Waiting new file...", pid, runp.cid);			
+
+	/*		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
 			{
 				/*
 				 * Sent Signal for prevent destroy this thread
-				 */						
+				 *					
 				strcpy(prevFileName, FileName);
 				SetEvent(hRDCEvent);
 
@@ -480,11 +528,11 @@ DWORD	BytesReturned, dwOffset = 0;
 				{
 					if ( sscanf(cp, "---%10[^\n.]", buf) )
 					{
-						$LOG(STS$K_INFO, "[%d/%s] : Current Seq. No = %d, new Seq. No = %s", pid, $ASCPTR(&runp.cid), fseq, buf);
+						$LOG(STS$K_INFO, "[%d/%d] : Current Seq. No = %d, new Seq. No = %s", pid, runp.cid, fseq, buf);
 
 						if ( fseq > atoi(buf) )
 						{
-							$LOG (STS$K_ERROR, "[%d/%s] : '%s' out of sequence (expected > %u)", pid, $ASCPTR(&runp.cid), buf, fseq);
+							$LOG (STS$K_ERROR, "[%d/%d] : '%s' out of sequence (expected > %u)", pid, runp.cid, buf, fseq);
 							CloseHandle(hFile);
 							continue;
 						}
@@ -494,23 +542,24 @@ DWORD	BytesReturned, dwOffset = 0;
 
 				/*
 				 *  Reading file to stream buffer
-				 */
-				$LOG(STS$K_INFO, "[%d/%s] : Start transferring '%s'", pid, $ASCPTR(&runp.cid),  fname);
-				if ( read_stream(hFile) == STS$K_ERROR )
-					$LOG(STS$K_ERROR, "[%d/%s] : Reading from file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, GetLastError());
+				 *
+				$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
+				if ( read_stream_file(hFile) == STS$K_ERROR )
+					$LOG(STS$K_ERROR, "[%d/%d] : Reading from file '%s' failure : %d", pid, runp.cid, fname, GetLastError());
 
 				CloseHandle(hFile);
-				$LOG(STS$K_INFO, "[%d/%s] : Transferring '%s' finished", pid, $ASCPTR(&runp.cid), fname);
-				$TRACE(__TFAC__ "[%d/%s] : Waiting new file...", pid,  $ASCPTR(&runp.cid));
+				$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);				
+				$LOG(STS$K_INFO, "[%d/%d] : Waiting new file...", pid, runp.cid);
 			}
 			else if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
-				$LOG(STS$K_ERROR, "[%d/%s] : Opening file '%s' failure : %d", pid, $ASCPTR(&runp.cid), fname, status);
+				$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
+	*/
 		} 
 	}
 
 	WakeConditionVariable(&start_sending_sign);
 	SetEvent(hRDCEvent);
-	return $LOG(exit_flag, "[%d/%s] : Scanning thread for '%s' was stopped", pid, $ASCPTR(&runp.cid), dirname);
+	return $LOG(exit_flag, "[%d/%d] : Scanning thread for '%s' was stopped", pid, runp.cid, dirname);
 }
 
 
@@ -539,14 +588,14 @@ DWORD dTimeout = IOTMO;
 CRITICAL_SECTION send_crsec;
 struct _stm_buf	*sbuf;
 
-	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending video data on net I/O chan = %d ...", pid, $ASCPTR(&runp.cid), client_sock);
+	$LOG(STS$K_SUCCESS, "[%d/%d] : Start sending video data on net I/O chan = %d ...", pid, runp.cid, client_sock);
 	InitializeCriticalSection(&send_crsec);
 
 	/*
 	 * Send HTTP's header of answer to client
 	 */
 	if ( (status = send(client_sock, ans, sizeof(ans), 0)) != sizeof(ans) )
-		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		exit_flag = $LOG(STS$K_ERROR, "[%d/%d] : Error while sending answer header to client : %d", pid, runp.cid, GetLastError());
 
 	/*
 	 * Start sending video stream
@@ -567,11 +616,11 @@ struct _stm_buf	*sbuf;
 
 			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
 			{
-				exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : SleepConditionVariableCS() -> %d", pid, $ASCPTR(&runp.cid), status);
+				exit_flag = $LOG(STS$K_ERROR, "[%d/%d] : SleepConditionVariableCS() -> %d", pid, runp.cid, status);
 				break;
 			}
 			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start SENDing' signal", pid, $ASCPTR(&runp.cid));
+				$TRACE(__TFAC__ "[%d/%d] : Wake-up on 'start SENDing' signal", pid, runp.cid);
 		}
 
 		if ( exit_flag ) 
@@ -582,7 +631,7 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
 		{
-			$LOG(STS$K_INFO, "[%d/%s] : Stream sending stopped, error code: %d", pid, $ASCPTR(&runp.cid), (status = GetLastError()));
+			$LOG(STS$K_INFO, "[%d/%d] : Stream sending stopped, error code: %d", pid, runp.cid, (status = GetLastError()));
 			(status == WSAECONNRESET) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
 			break;
 		}
@@ -592,7 +641,7 @@ struct _stm_buf	*sbuf;
 		 */
 		if ( (status = $INSQTAIL(&free_bufs, sbuf, &count)) != SS$_NORMAL )
 		{
-			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runp.cid), status);
+			exit_flag = $LOG(STS$K_ERROR, "[%d/%d] : Insert to busy buffers pool error : %d", pid, runp.cid, status);
 			break;
 		}
 
@@ -602,14 +651,14 @@ struct _stm_buf	*sbuf;
 		if ( (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-IOBUFCNT/10-1)) || (count == (IOBUFCNT-1)) )
 		{
 			WakeConditionVariable(&start_reading_sign);
-			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
+			$TRACE(__TFAC__ "[%d/%d] : Start READing!!! Ready buffers count = %d", pid, runp.cid, count+1);
 		}
 	}
 	
 	DeleteCriticalSection(&send_crsec);
 	WakeConditionVariable(&start_reading_sign);
 	SetEvent(hRDCEvent);
-	return $LOG(exit_flag, "[%d/%s] : Streaming thread %d was stopped", pid, $ASCPTR(&runp.cid), client_sock);	
+	return $LOG(exit_flag, "[%d/%d] : Streaming thread %d was stopped", pid, runp.cid, client_sock);	
 }
 
 
@@ -635,20 +684,20 @@ WSADATA WsaData;
 	 */
 	__starlet$getparams(argc, argv, optstbl);
 
-	$LOG(STS$K_INFO, "[%d/%s] : Started, net I/O chan = %d", pid, $ASCPTR(&runp.cid), runp.chan);
+	$LOG(STS$K_INFO, "[%d/%d] : Started, net I/O chan = %d", pid, runp.cid, runp.chan);
 
 	/*
 	 * Create Event for ReadDirectoryChangesW
 	 */
 	if ( (hRDCEvent = CreateEvent(NULL, FALSE, FALSE, NULL)) == NULL )
-		return $LOG(STS$K_FATAL, "[%d/%s] : CreateEvent() failure -> %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return $LOG(STS$K_FATAL, "[%d/%d] : CreateEvent() failure -> %d", pid, runp.cid, GetLastError());
 
 	/*
 	 * Initialize WSA
 	 */
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
-		return $LOG(STS$K_FATAL, "WSAStartup(2.2) :  %d", GetLastError());
-	$TRACE(__TFAC__ "[%d/%s] : WSA Initialization (v2.2) : SUCCESS", pid, $ASCPTR(&runp.cid));	
+		return $LOG(STS$K_FATAL, "[%d/%d] : WSAStartup(2.2) :  %d", pid, runp.cid, GetLastError());
+	$TRACE(__TFAC__ "[%d/%d] : WSA Initialization (v2.2) : SUCCESS", pid, runp.cid);	
 
 	/*
 	 * Free buffer pool pre initialization
@@ -661,10 +710,10 @@ WSADATA WsaData;
 	/*
 	 * Start dir scanning thread
 	 */
-	if ( (scan_tid = CreateThread(NULL, 0, scan_dir, (void*)$ASCPTR(&runp.dir), 0, NULL)) == NULL )
+	if ( (scan_tid = CreateThread(NULL, 0, read_stream, (void*)$ASCPTR(&runp.dir), 0, NULL)) == NULL )
 	{
 		closesocket(runp.chan);
-		return $LOG(STS$K_FATAL, "[%d/%s] : Creation scanning thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return $LOG(STS$K_FATAL, "[%d/%d] : Creation scanning thread was failed : %d", pid, runp.cid, GetLastError());
 	}
 
 	/*
@@ -673,7 +722,7 @@ WSADATA WsaData;
 	if ( (strm_tid = CreateThread(NULL, 0, send_stream, (void*)&runp.chan, 0, NULL)) == NULL )
 	{
 		closesocket(runp.chan);
-		return $LOG(STS$K_FATAL, "[%d/%s] : Creation streaming thread was failed : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+		return $LOG(STS$K_FATAL, "[%d/%d] : Creation streaming thread was failed : %d", pid, runp.cid, GetLastError());
 	}
 	
 	/*
@@ -686,17 +735,19 @@ WSADATA WsaData;
 		if ( status == WAIT_TIMEOUT )
 		{
 			TerminateThread(scan_tid, 0);
-			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Waiting stream files timeout, aborting...", pid, $ASCPTR(&runp.cid));
+			exit_flag = $LOG(STS$K_ERROR, "[%d/%d] : Waiting stream files timeout, aborting...", pid, runp.cid);			
 		}
 		else if ( status == WAIT_FAILED )
-			$LOG(STS$K_ERROR, "[%d/%s] : WaitForSingleObject() failed -> %d", pid, $ASCPTR(&runp.cid), GetLastError());
+			$LOG(STS$K_ERROR, "[%d/%d] : WaitForSingleObject() failed -> %d", pid, runp.cid, GetLastError());
 	}
-
-	TerminateThread(scan_tid, 0);
+	
 	WaitForSingleObject(strm_tid, 100);	
-	WaitForSingleObject(scan_tid, 100);	
-	closesocket(runp.chan);
+	WaitForSingleObject(scan_tid, 100);			
+	TerminateThread(scan_tid, 0);
+	TerminateThread(strm_tid, 0);
 	CloseHandle(hRDCEvent);
+	status = closesocket(runp.chan);
+	$LOG(exit_flag, "[%d/%d] : Stopped, net I/O chan = %d, closesocket status = %d", pid, runp.cid, runp.chan, status);
 	return exit_flag;
 }
 

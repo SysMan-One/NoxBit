@@ -24,7 +24,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__			/* Enable $TRACE facility macro			*/
+#define		__TRACE__			/* Enable $TRACE facility macro			*/
 #define		__FAC__	"MOVIE"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "MOVIE "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
@@ -259,6 +259,32 @@ char buf[2*IOBUFSZ], *buf1, *buf2;
 }
 
 
+
+void CALLBACK OnSocketSent(DWORD dwError, DWORD cbTransferred, LPWSAOVERLAPPED lpOverlapped, DWORD dwFlags)
+{
+int status, count;
+struct _stm_buf	*sbuf = lpOverlapped->hEvent;
+
+	
+	$TRACE(__TFAC__ "[%d/%s] : OnSocketSend", pid, $ASCPTR(&runp.cid));
+
+	/*
+	 * Return buffer to free buffers pool
+	 */
+	if ( (status = $INSQTAIL(&free_bufs, sbuf, &count)) != SS$_NORMAL )
+		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runp.cid), status);
+
+	/*
+	 * Number of free buffers 50% / 75% / 100% - send signal
+	 */
+	if ( (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
+	{
+		WakeConditionVariable(&start_reading_sign);
+		$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
+	}
+}
+
+
 /*
  *++
  *
@@ -278,6 +304,116 @@ char buf[2*IOBUFSZ], *buf1, *buf2;
  *--
  */
 DWORD WINAPI send_stream(void *arg)
+{
+int status, count, i, client_sock = *(int*)arg;
+DWORD dTimeout = IOTMO, SendBytes, Flags;
+CRITICAL_SECTION send_crsec;
+struct _stm_buf	*sbuf;
+
+WSABUF DataBuf;
+WSAOVERLAPPED SendOverlapped;
+HANDLE hEvent = WSACreateEvent();	// Allow using Completion Routines
+
+	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending video data on net I/O chan = %d ...", pid, $ASCPTR(&runp.cid), client_sock);
+	InitializeCriticalSection(&send_crsec);
+
+	/*
+	 * Prepare HTTP answer for client
+	 */
+	ans_sz = sprintf(ans,	"HTTP/1.1 206 Partial Content\r\n"
+				"Version: HTTP/1.1\r\n"				
+				"Content-Type: video/x-msvideo\r\n"
+				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
+		 		"Content-Length: %d\r\n"								
+		 		"Content-Range: bytes %d-%d/%d\r\n"
+				"Connection: close\r\n"
+		 		"\r\n", hFile_sz-hFile_pos, hFile_pos, hFile_sz-1, hFile_sz);
+
+	$TRACE(__TFAC__ "[%d/%s] : Answer for client [0:%d]=\n%.*s", pid, $ASCPTR(&runp.cid), ans_sz, ans_sz, ans);
+
+	/*
+	 * Send HTTP's header of answer to client
+	 */	
+	DataBuf.len = ans_sz;
+	DataBuf.buf = ans;
+	if ( WSASend(client_sock, &DataBuf, 1, &SendBytes, 0, NULL, NULL) == SOCKET_ERROR )
+		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+
+	/*
+	 * Start sending video stream
+	 */
+	while ( !exit_flag )
+	{
+		/*
+		 * Wait and get portion of data from stream buffer
+		 */
+		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
+		{
+			/* 
+			 * Stop waiting new data and exit thread if file was finished reading 
+			 */
+			if ( rth_finished )
+			{
+				exit_flag = STS$K_SUCCESS;
+				break;
+			}
+
+			/*
+			 * Start waiting for any busy buffer
+			 */
+			EnterCriticalSection(&send_crsec);
+			status = SleepConditionVariableCS(&start_sending_sign, &send_crsec, dTimeout);
+			LeaveCriticalSection(&send_crsec);
+
+			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+			{
+				exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : SleepConditionVariableCS() -> %d", pid, $ASCPTR(&runp.cid), status);
+				break;
+			}
+			else if ( status != ERROR_TIMEOUT )
+				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start SENDing' signal", pid, $ASCPTR(&runp.cid));
+		}
+
+		if ( exit_flag ) 
+			break;
+
+		/*
+		 * Make sure the SendOverlapped struct is zeroed out and
+		 * Prepare buffer to send
+		 */
+		SecureZeroMemory((PVOID) & SendOverlapped, sizeof (WSAOVERLAPPED));			
+		DataBuf.len = sbuf->len;
+		DataBuf.buf = sbuf->buf;
+		SendOverlapped.hEvent = sbuf;
+
+		/*
+		 * Send portion to VT
+		 */
+		if ( (WSASend(client_sock, &DataBuf, 1, NULL, 0, &SendOverlapped, OnSocketSent) == SOCKET_ERROR) && ( (status = WSAGetLastError()) != WSA_IO_PENDING) )
+		{				
+			$LOG(STS$K_INFO, "[%d/%s] : Stream sending stopped, error code: %d", pid, $ASCPTR(&runp.cid), status);
+			(status == WSAECONNRESET) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
+			break;
+		}
+
+		/*
+		 * The completion routine will not be invoked until the thread is in an alertable wait state
+		 */
+		if ( WSAWaitForMultipleEvents(1, &hEvent, FALSE, INFINITE, TRUE) == WSA_WAIT_FAILED) 
+		{
+			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : WSAWaitForMultipleEvents failed, error code: %d", pid, $ASCPTR(&runp.cid), WSAGetLastError());
+			break;
+		}
+	}
+
+	CloseHandle(hEvent);
+	DeleteCriticalSection(&send_crsec);
+	WakeConditionVariable(&start_reading_sign);
+	return $LOG(exit_flag, "[%d/%s] : Streaming thread %d was stopped", pid, $ASCPTR(&runp.cid), client_sock);	
+}
+
+
+DWORD WINAPI send_stream_stable(void *arg)
 {
 int status, count, i, client_sock = *(int*)arg;
 DWORD dTimeout = IOTMO;
@@ -375,6 +511,145 @@ struct _stm_buf	*sbuf;
 		}
 	}
 
+	DeleteCriticalSection(&send_crsec);
+	WakeConditionVariable(&start_reading_sign);
+	return $LOG(exit_flag, "[%d/%s] : Streaming thread %d was stopped", pid, $ASCPTR(&runp.cid), client_sock);	
+}
+
+
+DWORD WINAPI send_stream_overlapped_stable(void *arg)
+{
+int status, count, i, client_sock = *(int*)arg;
+DWORD dTimeout = IOTMO;
+CRITICAL_SECTION send_crsec;
+struct _stm_buf	*sbuf;
+
+WSAOVERLAPPED SendOverlapped;
+WSABUF DataBuf;
+DWORD SendBytes;
+DWORD Flags;
+
+
+	$LOG(STS$K_SUCCESS, "[%d/%s] : Start sending video data on net I/O chan = %d ...", pid, $ASCPTR(&runp.cid), client_sock);
+	InitializeCriticalSection(&send_crsec);
+
+	/*
+	 * Prepare HTTP answer for client
+	 */
+	ans_sz = sprintf(ans,	"HTTP/1.1 206 Partial Content\r\n"
+				"Version: HTTP/1.1\r\n"				
+				"Content-Type: video/x-msvideo\r\n"
+				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
+		 		"Content-Length: %d\r\n"								
+		 		"Content-Range: bytes %d-%d/%d\r\n"
+				"Connection: close\r\n"
+		 		"\r\n", hFile_sz-hFile_pos, hFile_pos, hFile_sz-1, hFile_sz);
+
+	$TRACE(__TFAC__ "[%d/%s] : Answer for client [0:%d]=\n%.*s", pid, $ASCPTR(&runp.cid), ans_sz, ans_sz, ans);
+
+
+	/*
+	 * Send HTTP's header of answer to client
+	 */
+	if ( send(client_sock, ans, ans_sz, 0) != ans_sz )
+		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while sending answer header to client : %d", pid, $ASCPTR(&runp.cid), GetLastError());
+
+
+	/*
+	 * Make sure the SendOverlapped struct is zeroed out and
+	 * create an event handle and setup the overlapped structure.	
+	 */
+	SecureZeroMemory((PVOID) & SendOverlapped, sizeof (WSAOVERLAPPED));	
+	if ( (SendOverlapped.hEvent = WSACreateEvent()) == NULL ) 
+		exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Error while creating Event for overlapped sending : %d", pid, $ASCPTR(&runp.cid), WSAGetLastError());
+
+	/*
+	 * Start sending video stream
+	 */
+	while ( !exit_flag )
+	{
+		/*
+		 * Wait and get chunk/portion of data from stream buffer
+		 */
+		while ( ($REMQHEAD(&busy_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
+		{
+			/* 
+			 * Stop waiting new data and exit thread if file was finished reading 
+			 */
+			if ( rth_finished )
+			{
+				exit_flag = STS$K_SUCCESS;
+				break;
+			}
+
+			/*
+			 * Start waiting for any busy buffer
+			 */
+			EnterCriticalSection(&send_crsec);
+			status = SleepConditionVariableCS(&start_sending_sign, &send_crsec, dTimeout);
+			LeaveCriticalSection(&send_crsec);
+
+			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+			{
+				exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : SleepConditionVariableCS() -> %d", pid, $ASCPTR(&runp.cid), status);
+				break;
+			}
+			else if ( status != ERROR_TIMEOUT )
+				$TRACE(__TFAC__ "[%d/%s] : Wake-up on 'start SENDing' signal", pid, $ASCPTR(&runp.cid));
+		}
+
+		if ( exit_flag ) 
+			break;
+
+		/*
+		 * Send portion to terminal
+		 */		
+		DataBuf.len = sbuf->len;
+		DataBuf.buf = sbuf->buf;
+		
+		if ( (WSASend(client_sock, &DataBuf, 1, &SendBytes, 0, &SendOverlapped, NULL) == SOCKET_ERROR) && ( (status = WSAGetLastError()) != WSA_IO_PENDING) )
+		{				
+			$LOG(STS$K_INFO, "[%d/%s] : Stream sending stopped, error code: %d", pid, $ASCPTR(&runp.cid), status);
+			(status == WSAECONNRESET) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
+			break;
+		}
+
+		if ( WSAWaitForMultipleEvents(1, &SendOverlapped.hEvent, TRUE, INFINITE, TRUE) == WSA_WAIT_FAILED) 
+		{			
+			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : WSAWaitForMultipleEvents failed, error code: %d", pid, $ASCPTR(&runp.cid), WSAGetLastError());
+			break;
+		}
+		 
+		if (  WSAGetOverlappedResult(client_sock, &SendOverlapped, &SendBytes, FALSE, &Flags) == FALSE) 
+		{			
+			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : WSASend failed, error code: %d", pid, $ASCPTR(&runp.cid), WSAGetLastError());
+			break;
+		}
+		
+		//$LOG(STS$K_INFO, "[%d/%s] : Wrote %d bytes", pid, $ASCPTR(&runp.cid), SendBytes);
+
+		WSAResetEvent(SendOverlapped.hEvent);
+
+		/*
+		 * Return buffer to free buffers pool
+		 */
+		if ( (status = $INSQTAIL(&free_bufs, sbuf, &count)) != SS$_NORMAL )
+		{
+			exit_flag = $LOG(STS$K_ERROR, "[%d/%s] : Insert to busy buffers pool error : %d", pid, $ASCPTR(&runp.cid), status);
+			break;
+		}
+
+		/*
+		 * Number of free buffers 50% / 75% / 100% - send signal
+		 */
+		if ( (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
+		{
+			WakeConditionVariable(&start_reading_sign);
+			$TRACE(__TFAC__ "[%d/%s] : Start READing!!! Ready buffers count = %d", pid, $ASCPTR(&runp.cid), count+1);
+		}
+	}
+
+	WSACloseEvent(SendOverlapped.hEvent);
 	DeleteCriticalSection(&send_crsec);
 	WakeConditionVariable(&start_reading_sign);
 	return $LOG(exit_flag, "[%d/%s] : Streaming thread %d was stopped", pid, $ASCPTR(&runp.cid), client_sock);	

@@ -20,13 +20,11 @@
 *  Creation date: 15-DEC-2015
 *
 *  Modification history:
+*	15-MAR-2016	RRL	Added TMQR$REQ_PUTI,
+*	31-MAR-2016	RRL	Removed unused structures/objects definitions.
 *
 *--
 */
-
-
-
-
 
 
 #ifndef _STM_QINFO_H_
@@ -38,35 +36,60 @@ extern "C" {
 #endif
 
 
-#define	STMQR$K_PORT		8869
+#define	STMQR$K_PORT		0x0dec	/*3564			*/
 
-#define	STMQR$REQ_AUTH		1
-#define	STMQR$REQ_GETI		2
+#define	STMQR$REQ_AUTH		1	/* Authenticate		*/
+#define	STMQR$REQ_REGCID	2	/* Registering Stream with Content Id at QI	*/
+#define	STMQR$REQ_STARTCID	3	/* Start sending stream with CID		*/
+#define	STMQR$REQ_LINKUID	4	/* Map User's Ids	*/
+#define	STMQR$REQ_GETI		5	/* Get TI		*/
+#define	STMQR$REQ_PUTI		6	/* Put TI		*/
+#define	STMQR$REQ_QUIT		7	/* Logout		*/
 
 #define	STMQR$ATTR_WELCOME	1
-#define	STMQR$ATTR_USER		2
+#define	STMQR$ATTR_UID		2
 #define	STMQR$ATTR_DIGEST	3
 #define	STMQR$ATTR_NONCE	4
 #define	STMQR$ATTR_SINCE	5
+#define	STMQR$ATTR_VTID		6	/* VideoTerminal (eq. TV, VLC, FlashPlayer)	*/
 
-#define	STMQR$ATTR_CID		3
-#define	STMQR$ATTR_TINFO	4
+#define	STMQR$ATTR_CID		7
+#define	STMQR$ATTR_TINFO	8
+#define	STMQR$ATTR_TILEN	4096
+#define	STMQR$ATTR_AUTH		9
+
+#define	STMQR$ACCT_START	1
+#define	STMQR$ACCT_STOP		2
+#define	STMQR$ACCT_BSTART	3
+#define	STMQR$ACCT_BSTOP	4
 
 
-
-
-
-/**
-
-*/
-typedef	struct _stmqr_ctx
+/*
+ * A data area to keep all infor about Stream
+ */
+#ifndef WIN32
+typedef	struct	_stmqr_stm
 	{
-	ENTRY	entry;		/**< Entry header	*/
+	pthread_rwlock_t	tilock;	/* A longword supposed to lock changes of TI
+					in configuration: multiple readers - single writer,
+					the writer is preffered*/
+	pthread_cond_t		ticond;
 
-	int	chan;		/**< Network I/O channel	*/
-	struct sockaddr_in sock;/**< sockaddr_in structure */
-}	STMQR_CTX;
+	volatile unsigned short tilen;	/* A length actual data in the 'ti'	*/
+	char	ti [STMQR$ATTR_TILEN];	/* An area to keep TI			*/
+	time_t	since;			/* A timestamp of the 'ti'		*/
 
+	unsigned		cid,	/* Content Id				*/
+				owner;	/* Owner's User Id			*/
+	ASC	auth;			/* An Authorization URL			*/
+}	STMQR_STM;
+
+typedef	struct	_stmqr_cid
+	{
+	unsigned	cid;
+	STMQR_STM *	stm;
+} STMQR_CID;
+#endif
 
 #pragma	pack(push)
 #pragma	pack(1)
@@ -82,7 +105,9 @@ typedef	struct	_stmqr_tlv	{
 
 
 
-#define STMQR_PDU_SZ	6	/**< sizeof (len) + sizeof(code) */
+#define STMQR$K_PDU_HDRSZ	6	/**< sizeof (len) + sizeof(code) */
+#define STMQR$K_PDU_MAXSZ	(4096+STMQR_TLV_SZ+STMQR$K_PDU_HDRSZ)
+
 
 typedef	struct	_stmqr_pdu	{
 	unsigned short	len;	/**< Pay load length	*/
@@ -93,22 +118,33 @@ typedef	struct	_stmqr_pdu	{
 				/**< MSB is set - 'code' is status, MSB is zero  - 'code' is a request code */
 	unsigned	code;	/**< Request/Answer/Status code longword */
 
-	STMQR_TLV	tlv[1];	/**< Pay load		*/
+	union	{
+		STMQR_TLV	tlv[1];	/**< Pay load		*/
+		char	data[STMQR$K_PDU_MAXSZ];
+		};
 }	STMQR_PDU;
+
 
 #pragma	pack(pop)
 
-int	_stmqr$init_svc	(void **ctx, struct sockaddr_in *lsock);
-int	_stmqr$connect	(void **ctx, struct sockaddr_in *lsock, char *host, unsigned port);
-int	_stmqr$shut	(void *);
+int	_stmqr$init_svc	(int *chan, struct sockaddr_in *lsock);
+int	_stmqr$connect	(int *chan, struct sockaddr_in *lsock, char *host, unsigned port, unsigned portend);
+int	_stmqr$shut	(int chan);
 
-int	_stmqr$read_pdu	(void *ctx, STMQR_PDU **pdu);
-int	_stmqr$send_pdu	(void *ctx, STMQR_PDU *pdu);
+int	_stmqr$read_pdu	(int chan, STMQR_PDU *pdu, unsigned short maxlen);
+int	_stmqr$send_pdu	(int chan, STMQR_PDU *pdu);
 
-int	_stmqr$ile2pdu	(STMQR_PDU **pdu, ILE2 *items);
+int	_stmqr$ile2pdu	(STMQR_PDU *pdu, ILE2 *items, unsigned short maxlen);
 int	_stmqr$pdu2ile	(STMQR_PDU *pdu, ILE3	*items);
 
 
+
+int	__db_init	(char *user, char *pass, char *addr, unsigned port, char *dbname, unsigned threads);
+int	__db_shut	(void);
+int	__db_chkauth	(unsigned uid, char *nonce, unsigned short nonlen, char *digest, unsigned short diglen);
+int	__db_getstream	(unsigned uid, unsigned	cid, ASC *auth);
+int	__db_signreq	(unsigned uid, char *inbuf, unsigned short inlen, char	*outbuf, unsigned short *outlen);
+int	__db_accntg	(unsigned uid, unsigned cid, unsigned short sidlen, char *sid, unsigned atype);
 
 #ifdef __cplusplus
 }
