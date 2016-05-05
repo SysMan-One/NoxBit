@@ -34,7 +34,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__			/* Enable $TRACE facility macro			*/
+//#define		__TRACE__		/* Enable $TRACE facility macro			*/
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "AGENT "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
@@ -47,14 +47,15 @@ struct	_runp					/* Configuration vector				*/
 	ASC		dir;			/* A directory root to keep accumulated files	*/
 	int		trace,			/* Produce extensible diagnostic output		*/
 			chan,			/* Descriptor of I/O network channel		*/
-			cid;			/* A channel id string, used internally		*/
-
+			cid,			/* A channel id string, used internally		*/
+			delay;			/* Delay in seconds before start streaming	*/
 }
 runp =
 {
 		{$ASCINI("C:\\vcache")},
 		1,
 		-1,
+		0,
 		0
 };
 
@@ -64,6 +65,7 @@ OPTS optstbl [] =
 	{$ASCINI("dir"),	&runp.dir,	sizeof(runp.dir.sts),	OPTS$K_STR},
 	{$ASCINI("trace"),	&runp.trace,	sizeof(runp.trace),	OPTS$K_OPT},
 	{$ASCINI("chan"),	&runp.chan,	sizeof(runp.chan),	OPTS$K_INT},
+	{$ASCINI("delay"),	&runp.delay,	sizeof(runp.delay),	OPTS$K_INT},
 	OPTS_NULL
 };
 
@@ -75,6 +77,7 @@ const char _usage [] =
 	"  options:	-dir		- where were store temp files\n"
 //	"		-cid		- for internal use\n"
 	"		-trace		- additional tracing\n"
+	"		-delay		- start streaming delay in seconds\n"
 	"example:	-dir=C:\\temp -trace=1\n"
 };
 
@@ -101,7 +104,6 @@ struct _stm_buf					/* One item of Stream buffer			*/
 {
 	ENTRY	links;				/* Left, right links, used by queue macros	*/
 	int	len;				/* Actual length of data in the buffer		*/
-	int	ref;				/* Count of reference				*/
 	char buf[IOBUFSZ];			/* Buffer itself				*/
 } _stm_buf_area[IOBUFCNT];			/* We declare a static buffers area		*/
 
@@ -124,7 +126,7 @@ int usage ()
 
 
 // BackUp 
-int read_stream_file_stable_old(HANDLE hFile)
+int read_stream_file(HANDLE hFile)
 {
 int	status = 0, count;
 DWORD	dTimeout = IOTMO;
@@ -214,7 +216,7 @@ CRITICAL_SECTION read_crsec;
  *
  *--
  */
-int read_stream_file(HANDLE hFile)
+int read_stream_file_stable_new(HANDLE hFile)
 {
 char buf[2*IOBUFSZ], *buf1, *buf2;
 int	status, count, len, buflen1, buflen2, i;
@@ -355,7 +357,7 @@ CRITICAL_SECTION read_crsec;
 DWORD WINAPI read_stream(void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
-	FileName[MAX_PATH] = {0}, prevFileName[MAX_PATH] = {0}, buf[32], *cp, cid[255];
+	FileName[MAX_PATH] = {0}, buf[32], *cp, cid[255];
 int	status = 0, i, fseq = 0, nextOffset = 0, cid_len;
 WIN32_FIND_DATA fspec, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
@@ -384,8 +386,8 @@ DWORD	BytesReturned, dwOffset = 0;
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
 		return exit_flag = $LOG(STS$K_ERROR,	"[%d/%d] : FindFirstFile('%s') failure : %d\n"
 							"[%d/%d] : Scanning thread for '%s' was stopped", 
-							pid, runp.cid, dirname, status, pid, runp.cid, dirname);
-		
+							pid, runp.cid, dirname, status, pid, runp.cid, dirname);	
+
 	/* 
 	 * Looking for a latest stream file for the <CID> 
 	 */
@@ -407,31 +409,26 @@ DWORD	BytesReturned, dwOffset = 0;
 	/*
 	 * Open latest file in directory
 	 */
-	if ( fname[0] )
-	{		
-		if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE )
+	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ /*| FILE_SHARE_WRITE*/, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) )
+	{
+		if ( cp = strstr(fname, "---") )
 		{
-			if ( cp = strstr(fname, "---") )
-			{
-				if ( sscanf(cp, "---%10[^\n.]", buf) )
-					fseq = atoi(buf);
+			if ( sscanf(cp, "---%10[^\n.]", buf) )
+				fseq = atoi(buf);
 
-				$LOG(STS$K_INFO, "[%d/%d] : '%s', Seq. No = %d", pid, runp.cid, fname, fseq);
-			}
-
-			$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
-			strcpy(prevFileName, fname);
-			SetEvent(hRDCEvent);
-
-			if ( read_stream_file(hFile) == STS$K_ERROR )
-				$LOG(STS$K_ERROR, "[%d/%d] : Error while reading from file '%s' : %d", pid, runp.cid, fname, GetLastError());
-
-			CloseHandle(hFile);
-			$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);			
+			$LOG(STS$K_INFO, "[%d/%d] : '%s', Seq. No = %d", pid, runp.cid, fname, fseq);
 		}
-		else /*if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )*/
-			$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
-	}		
+
+		$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
+		SetEvent(hRDCEvent);
+
+		if ( read_stream_file(hFile) == STS$K_ERROR )
+			$LOG(STS$K_ERROR, "[%d/%d] : Error while reading from file '%s' : %d", pid, runp.cid, fname, GetLastError());
+
+		CloseHandle(hFile);
+		$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);			
+	}
+	else Sleep(runp.delay * 1000); /* Sleep any seconds before start streaming files */
 
 	$LOG(STS$K_INFO, "[%d/%d] : Start waiting new files...", pid, runp.cid);
 
@@ -457,22 +454,23 @@ DWORD	BytesReturned, dwOffset = 0;
 			/*
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
 			 */
-			WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
-			FileName[pInfo->FileNameLength/2] = 0;			
+			status = WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
+			FileName[status] = 0;			
 
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */			
-			if ( !strstr(FileName, ".dat") || strnicmp(FileName, &cid[0], cid_len)/* || !strcmp(FileName, prevFileName)*/ )
+			if ( !strstr(FileName, ".dat") || strnicmp(FileName, &cid[0], cid_len) )
 				continue;			
 
 			/*
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, FileName);		
-			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ /*| FILE_SHARE_WRITE*/, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
 			{
-				$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, GetLastError());
+				if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
+					$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
 				continue;
 			}		
 
@@ -502,7 +500,6 @@ DWORD	BytesReturned, dwOffset = 0;
 			/*
 			 * Sent Signal for prevent destroy this thread
 			 */						
-			//strcpy(prevFileName, FileName);
 			SetEvent(hRDCEvent);	
 			
 			/*

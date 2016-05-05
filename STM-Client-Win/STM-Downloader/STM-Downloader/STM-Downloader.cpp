@@ -836,7 +836,7 @@ WSADATA WsaData;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
-	settings.disk_cache_algorithm = session_settings::avoid_readback;
+	//settings.disk_cache_algorithm = session_settings::avoid_readback;
 	//settings.disk_cache_algorithm = session_settings::lru;
 	
 	settings.volatile_read_cache = false;

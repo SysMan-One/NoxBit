@@ -81,7 +81,8 @@ struct	_runp					/* Configuration vector					*/
 	unsigned int	trace,			/* Produce extensible diagnostic output			*/
 			port_min,		/* Bottom border of rang listen ports for libTorrent	*/
 			port_max,		/* Top border of rang listen ports for libTorrent	*/
-			time_update;		/* Interval for update torrent files on RPC		*/
+			time_update,		/* Interval for update torrent files on RPC		*/
+			delay;			/* Delay in seconds before start streaming		*/
 }
 runp =
 {
@@ -95,6 +96,7 @@ runp =
 		6881,
 		6889,
 		3,
+		0
 };
 
 OPTS optstbl [] =
@@ -108,6 +110,7 @@ OPTS optstbl [] =
 		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),		OPTS$K_INT},
 		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),		OPTS$K_INT},
 		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
+		{$ASCINI("delay"),	&runp.delay,		sizeof(runp.delay),		OPTS$K_INT},
 		OPTS_NULL
 };
 
@@ -690,7 +693,7 @@ char agent_path[MAX_PATH];
 	{
 		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
 		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
-		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -trace=%d", client_sock, agent.cid, $ASC(&runp.dir), runp.trace);
+		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -trace=%d -delay=%d", client_sock, agent.cid, $ASC(&runp.dir), runp.trace, runp.delay);
 	}
 	else /* agent_type == STM_Movie */
 	{
