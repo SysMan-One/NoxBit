@@ -47,6 +47,8 @@
 **				added inline routines:
 **				__starlet$trim() - removes leading and trailing spaces or tabs,
 **				__starlet$uncomment() - removes comments;
+**	19-APR-2016	RRL	Added __starlet$collapse() - Removes all spaces or tabs;
+**				added source string length checking into the __starlet$trim ();
 **
 */
 
@@ -86,8 +88,20 @@ extern "C" {
 
 #define	CRLFCRLF	0x0a0d0a0d
 
+/*
+ * A Macro to compute an arrays size in elements at compilation time
+ */
+#define	$ARRSZ(a)	(sizeof(a)/sizeof(a[0]))
+
+
+
+
 #pragma	pack	(push)
 #pragma	pack	()
+
+
+
+
 
 #if WIN32
 #define inline	__inline
@@ -978,7 +992,7 @@ char *	cp;
 	/*
 	 * Trim all space and tabs at begin of the string ...
 	 */
-	for (count = 0, cp = src; isspace (*cp); count++, cp++);
+	for (count = 0, cp = src; isspace (*cp) && (count < srclen); count++, cp++);
 
 	if ( count )
 		{
@@ -992,7 +1006,7 @@ char *	cp;
 	/*
 	 * Trim spaces at end of string ...
 	 */
-	for (count = 0, cp = src + srclen; isspace (*(--cp)); count++);
+	for (count = 0, cp = src + srclen; isspace (*(--cp)) && (count < srclen); count++);
 
 	if ( count )
 		{
@@ -1002,6 +1016,53 @@ char *	cp;
 
 	return	srclen;
 }
+
+
+
+/*
+ *
+ *  Description: removes all spaces or tabs (HT and VT, CR, LF) from string
+ *  Input:
+ *	src:	a pointer to the buffer wit string to process
+ *	srclen:	a length of the source buffer
+ *
+ *  Return:
+ *	a length of the actual data in the source buffer
+ *
+ */
+inline static int	__starlet$collapse	(
+		char	*src,
+		int	srclen
+			)
+{
+int	count;
+char *	cp;
+
+	if ( !srclen )
+		return 0;
+
+	/*
+	 * Remove all spaces or tabs
+	 */
+	for (count = 0, cp = src; srclen; src++, srclen--)
+		if ( !isspace (*src) )
+			{
+			*(cp++) = *src;
+			count++;
+			}
+
+	return	count;
+}
+
+
+
+
+
+
+#ifdef	__TRACE__
+	#define	$TRACEBACK(expr)	{if ( (expr) ) __starlet$traceback ( #expr, (expr) ); }
+#endif
+
 
 
 

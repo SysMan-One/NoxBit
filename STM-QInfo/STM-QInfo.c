@@ -23,6 +23,13 @@
 *
 *  Modification history:
 *	30-MAR-2016	RRL	Redesign routines.
+*	 6-APR-2016	RRL	Fixed bug in the _stmqr$connect() with socket descriptors exhousting
+*				if connect() fail.
+*	 8-APR-2016	RRL	Fixed possible memory leak in the _stmqr$read_pdu(),
+*				added to _stmqr$connect() an ability of the connect to port range.
+*	20-APR-2016	RRL	Rewrote some PDU's manipulation routines to use staticaly allocated buffers.
+*	26-APR-2016	RRL	Some changes to compiling under Windoze.
+*	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the _stmqr$connect ().
 *
 *--
 */
@@ -31,8 +38,7 @@
 #include	<string.h>
 
 #if WIN32
-	#include	<windows.h>
-	#include	<WinSock.h>
+	#include	<WinSock2.h>
 
 	#define		errno	WSAGetLastError()
 
@@ -42,24 +48,24 @@
 #else
 	#include	<arpa/inet.h>
 	#include	<netinet/in.h>
-	#include	<sys/socket.h>
 	#include	<netdb.h>
+	#include	<sys/socket.h>
 	#include	<errno.h>
 	#include	<fcntl.h>
 	#include	<unistd.h>
 	#include	<time.h>
 	#include	<poll.h>
 	#include	<pthread.h>
+
+	extern int	h_errno;
 #endif
 
 
 #include	<openssl/sha.h>
 
 #define		__FAC__	"STMQR"		/* Enable empty FAC prefix	*/
-#define		__TFAC__ "STMQR: "	/* Special prefix for $TRACE	*/
+#define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Trace and logging utils	*/
-
-
 #include	"STM-QInfo.h"
 
 
@@ -68,12 +74,14 @@ static const int on	= 1;
 
 /**
  * @brief _stmqr$connect - Initialize a context for network service, establish a connection
- *	to specified remote  address and port.
+ *	to specified remote  address and port. If there is a 'portend' parameter is take place:
+ *	then connect(host:port), connect(host:port+1) .... connect(host:portend).
  *
  * @param ctx	-	a created context , supposed to be used in all sequentive calls
  * @param lsock	-	A local socket structure filled by this routine
  * @param host	-	A remote host IP address or name
  * @param port	-	A TCP port number
+ * @param portend -	A highest TCP port number to try
  *
  * @return
  *	Condition code, see STS$K_* constants.
@@ -82,18 +90,31 @@ int	_stmqr$connect	(
 			int *	chan,
 	struct sockaddr_in *	lsock,
 		char	*	host,
-		unsigned	port
+		unsigned	port,
+		unsigned	portend
 			)
 {
-int	status, sd, i;
-struct hostent * hp = NULL;
-struct sockaddr_in rsock;
+int	status, sd, i, herror = 0;
+struct hostent *hp = NULL, hpbuf = {0};
+struct sockaddr_in rsock = {0};
+char	buf[2048];
 
 #ifdef	WIN32
 WSADATA WsaData;
 	if ( (WSAStartup(MAKEWORD(2, 2), &WsaData)) != NO_ERROR )
 		return	$LOG(STS$K_ERROR, "WSAStartup() -> %d", errno);
 #endif
+
+	/*
+	 * If there is a port range has been defined by 'portend'
+	 * try to connect() in loop ...
+	 */
+	if ( portend )
+		{
+		for ( i = $MIN(port, portend); i < $MAX(port, portend); i++ )
+			if ( 1 & (status = _stmqr$connect(chan, lsock, host, i, 0)) )
+				return	status;
+		}
 
 	/*
 	 * Create handle of socket
@@ -108,18 +129,28 @@ WSADATA WsaData;
 	rsock.sin_family = AF_INET;
 	rsock.sin_port   = htons(port);
 
+#ifndef	WIN32
 	if ( -1 !=  (status = inet_addr(host)) )
 		rsock.sin_addr.s_addr = status;
-	else if ( (hp = gethostbyname(host)) )
+	else if ( !(status = gethostbyname_r(host, &hpbuf, buf, sizeof(buf), &hp, &herror)) )
 		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", host);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, status = %d, errno = %d, herror = %d",
+			host, status, errno, herror);
+#else
+	if ( -1 !=  (status = inet_addr(host)) )
+		rsock.sin_addr.s_addr = status;
+	else if ( hp = gethostbyname(host) )
+		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d: %s",
+		host, errno,  hstrerror(h_errno));
+#endif
 
 	/*
 	 * Try to connect a remote host
 	 */
 	for (i = 1; i < 13; i++)
 		{
-		$LOG(STS$K_INFO, "Connecting to %s:%u ...", inet_ntoa(rsock.sin_addr), port);
+		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, inet_ntoa(rsock.sin_addr), port);
 
 		if ( !(status = connect(sd, (struct sockaddr *) &rsock, sizeof(struct sockaddr_in))) )
 			break;
@@ -138,8 +169,15 @@ WSADATA WsaData;
 	 * Check result of establishing of TCP-connection
 	 */
 	if ( !status )
-		$LOG(STS$K_INFO, "[%d] Connected to %s:%u", sd, inet_ntoa(rsock.sin_addr), port);
-	else	return STS$K_ERROR;
+		$LOG(STS$K_INFO, "[#%d] Connected to %s (%s:%u)", sd, host, inet_ntoa(rsock.sin_addr), port);
+	else	{
+#if	WIN32
+		closesocket(sd);
+#else
+		close(sd);
+#endif
+		return STS$K_ERROR;
+		}
 
 	/*
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
@@ -236,6 +274,11 @@ int	_stmqr$shut	(
 			int	chan
 			)
 {
+#ifndef	WIN32
+	shutdown(chan, SHUT_RDWR);
+#else
+	shutdown(chan, SD_BOTH);
+#endif
 	close(chan);
 
 	return	STS$K_SUCCESS;
@@ -253,7 +296,8 @@ int	_stmqr$shut	(
  * @return
  *	Condition code, see STS$K_* constants.
  */
-inline static int ___read_n_bytes
+//inline static
+inline	int ___read_n_bytes
 			(
 			int	sd,
 			int	tmo,
@@ -281,7 +325,7 @@ struct timeval	tmos;
 #else
 		else if ( (status < 0) && (errno != WSAEWOULDBLOCK) )
 #endif
-			return	$LOG(STS$K_ERROR, "recv() -> %d, requested %d bytes, rest %d bytes", errno, bufsz, restbytes);
+			return	$LOG(STS$K_ERROR, "[#%d] recv() -> %d, requested %d bytes, rest %d bytes", sd, errno, bufsz, restbytes);
 		else if ( status > 0 )
 			{
 			/*
@@ -307,19 +351,19 @@ struct timeval	tmos;
 
 		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
 #endif
-			return	$LOG(STS$K_ERROR, "poll/select() -> %d, requested %d bytes, rest %d bytes", errno, bufsz, restbytes);
+			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, requested %d bytes, rest %d bytes", sd, errno, bufsz, restbytes);
 		retrycount--;
 		}
 
 
-	return	$LOG(STS$K_ERROR, "Did not get requested %d bytes %d times, rest %d bytes", bufsz, 13, restbytes);
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d bytes %d times, rest %d bytes", sd, bufsz, 13, restbytes);
 }
 
 
 
 /**
  * @brief _stmqr$read_pdu - Read from network buffer a Protocol Data Unit,
- *	get firstly word-length-prefixe, allocate a memory for whole PDU, read PDU into the has been allocated
+ *	get firstly word-length-prefix, check buffers space  for whole PDU, read PDU into the has been allocated
  *	block.
  *
  * @param ctx	-	a STMQR network context
@@ -331,39 +375,37 @@ struct timeval	tmos;
  */
 int	_stmqr$read_pdu	(
 		int		chan,
-		STMQR_PDU **	pdu
+		STMQR_PDU *	pdu,
+	unsigned short		maxlen
 			)
 {
 int	status;
 unsigned short len;
-STMQR_PDU *	ppdu;
 
 	/*
 	 * Try to read word-length-prefix
 	 */
-	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &len, sizeof(unsigned short)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &len, sizeof(len)))) )
 		return	status;
 
 	len	= ntohs(len);
 
-	if ( ! (ppdu = malloc(len + STMQR_PDU_SZ)) )
-		return	$LOG(STS$K_ERROR, "malloc(%d) -> %d", len, errno);
+	if ( maxlen < (sizeof(pdu->len) + sizeof(pdu->code) + len ) )
+		return	$LOG(STS$K_ERROR, "Not enough space (%d bytes) to place whole PDU (%d bytes) ",
+			maxlen, sizeof(pdu->len) + sizeof(pdu->code) + len);
 
-	ppdu->len = len;
+	pdu->len = len;
 
 	/*
 	 * Read from socket rest part of the PDU: request code, TLVs ...
 	 */
-	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &ppdu->code, len + sizeof(unsigned)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &pdu->code, len + sizeof(pdu->code)))) )
 		return	status;
 
-	ppdu->code	= ntohl(ppdu->code);
+	pdu->code	= ntohl(pdu->code);
 
 //	$TRACE(__TFAC__ "PDU:%d octets, code = %08x from %s:%d", ppdu->len, ppdu->code,
 //			inet_ntoa(_ctx->sock.sin_addr), ntohs(_ctx->sock.sin_port) );
-
-	*pdu	= ppdu;
-
 //	$DUMPHEX(ppdu, ppdu->len + STMQR_PDU_SZ);
 
 	return	STS$K_SUCCESS;
@@ -385,7 +427,7 @@ int	_stmqr$send_pdu	(
 		STMQR_PDU *	pdu
 			)
 {
-int	status, len = pdu->len + STMQR_PDU_SZ;
+int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
 
 	/*
 	 * Host -> NBO
@@ -394,7 +436,7 @@ int	status, len = pdu->len + STMQR_PDU_SZ;
 	pdu->code= htonl(pdu->code);
 
 	if ( (status = send(chan, pdu, len, 0 )) != len )
-		status = $LOG(STS$K_ERROR, "send(%d, %d) -> %d", chan, len, errno);
+		status = $LOG(STS$K_ERROR, "send(%d, %d from %d bytes) -> %d", chan, status, len, errno);
 	else	status = STS$K_SUCCESS;
 
 	return	status;
@@ -488,13 +530,13 @@ STMQR_TLV	*tlv;
  */
 
 int	_stmqr$ile2pdu	(
-		STMQR_PDU **	pdu,
-		ILE2	*	items
+		STMQR_PDU *	pdu,
+		ILE2	*	items,
+		unsigned short maxlen
 			)
 {
 int	len = 0;
 STMQR_TLV	*tlv;
-STMQR_PDU *ppdu;
 ILE2 *	ilep;
 
 	/*
@@ -504,13 +546,13 @@ ILE2 *	ilep;
 		for (ilep = items; ilep->code; ilep++)
 			len	+= STMQR_TLV_SZ + ilep->len;
 
-	if ( ! (ppdu = malloc(len + STMQR_PDU_SZ)) )
-		return	$LOG(STS$K_ERROR, "malloc(%d) -> %d", len, errno);
+	if ( maxlen < (len + STMQR$K_PDU_HDRSZ) )
+		$LOG(STS$K_ERROR, "Not enough space (%d bytes) to place whole PDU (%d bytes) ", maxlen, len + STMQR$K_PDU_HDRSZ);
 
-	ppdu->len	= len;
+	pdu->len	= len;
 
 	if ( items )
-		for ( tlv = &ppdu->tlv[0]; items->code; items++ )
+		for ( tlv = &pdu->tlv[0]; items->code; items++ )
 			{
 			tlv->tag = htons(items->code);
 			tlv->len = htons(items->len);
@@ -519,8 +561,6 @@ ILE2 *	ilep;
 
 			tlv	= ((char *) tlv) + items->len + STMQR_TLV_SZ;
 			}
-
-	*pdu	= ppdu;
 
 	return	STS$K_SUCCESS;
 }

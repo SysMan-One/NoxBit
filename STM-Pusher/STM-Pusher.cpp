@@ -45,6 +45,7 @@
 *	25-NOV-2015	RRL	Added -log=<logfile> option.
 *	14-DEC-2015	RRL	Replaced strstr() with __starlet$pattern_match ().
 *	28-DEC-2015	RRL	Fixed bug with the using __starlet$pattern_match ().
+*	 4-APR-2016	RRL	Changes in the options processing stuff. Some code cleaning.
 *
 *--
 */
@@ -91,30 +92,26 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 #define	STMS$K_PORTMIN	6881	/* A port range is supposed to be used as main port of the	*/
 #define	STMS$K_PORTMAX	16881	/* STM-Pusher							*/
 
-typedef struct	_runp	{ /* A global configuration vector */
-	ASC		log,	/* Log file name				*/
-			spool;	/* A directory root to keep accumulated files	*/
+ASC		flog = {0},	/* Log file name				*/
+				/* A directory root to keep accumulated files	*/
+		spool = {$ASCINI("/tmp/")};
 
-	unsigned	trace,	/* Produce extensible diagnostic output		*/
-			seeder;	/* Start in seeder mode				*/
-	time_t		rescan;	/* An interval to rescan .torrent files		*/
-	} RUNP;
-
-RUNP runp = {
-		{0},		/* STDOUT is  default output device		*/
-		{$ASCINI("/tmp/")},
-		1,
-		13
-};
+unsigned	trace = 0,	/* Produce extensible diagnostic output		*/
+		seeder = 1;	/* Start in seeder mode				*/
+time_t		rescan = 13;	/* An interval to rescan .torrent files		*/
 
 /*
  * Command line arguments table
  */
 OPTS	optstbl [] = {
-		{$ASCINI("log"),	&runp.log, sizeof(runp.log.sts),		OPTS$K_STR},
-		{$ASCINI("spool"),	&runp.spool, sizeof(runp.spool.sts),		OPTS$K_STR},
-		{$ASCINI("trace"),	&runp.trace, sizeof(runp.trace),		OPTS$K_OPT},
-		{$ASCINI("rescan"),	&runp.rescan, sizeof(runp.rescan),		OPTS$K_INT},
+		{$ASCINI("config"),	NULL,	0,				OPTS$K_CONF},
+
+		{$ASCINI("log"),	&flog, sizeof(flog.sts),		OPTS$K_STR},
+		{$ASCINI("spool"),	&spool, sizeof(spool.sts),		OPTS$K_STR},
+		{$ASCINI("trace"),	&trace, sizeof(trace),			OPTS$K_OPT},
+		{$ASCINI("rescan"),	&rescan, sizeof(rescan),		OPTS$K_INT},
+
+
 		OPTS_NULL	/* EOL	*/
 };
 
@@ -157,7 +154,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 */
 	if ( 0 > (pfd.fd = inotify_init()) )
 		status = $LOG(STS$K_FATAL, "inotify_init() -> %d", errno);
-	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&runp.spool), IN_CLOSE_WRITE)) )
+	else  if ( 0 > (wd = inotify_add_watch(pfd.fd, $ASCPTR(&spool), IN_CLOSE_WRITE)) )
 		status = $LOG(STS$K_FATAL, "inotify_add_watch() -> %d", errno);
 	else if ( 0 > fcntl(pfd.fd, F_SETFL, O_NONBLOCK) )
 		status = $LOG(STS$K_ERROR, "fcntl(O_NONBLOCK) -> %d", errno);
@@ -172,9 +169,9 @@ struct pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Prepare to scan directory
 	 */
-	if ( !(dir = opendir ($ASCPTR(&runp.spool))) )
+	if ( !(dir = opendir ($ASCPTR(&spool))) )
 		{
-		$LOG(STS$K_ERROR, "opendir(%s) -> %d", $ASCPTR(&runp.spool), errno);
+		$LOG(STS$K_ERROR, "opendir(%s) -> %d", $ASCPTR(&spool), errno);
 
 		exit_flag = status;
 		return	NULL;
@@ -188,17 +185,12 @@ struct pollfd pfd = {0, POLLIN, 0};
 		if ( !__starlet$pattern_match (dent->d_name, "*.torrent") )
 			continue;
 
-
-
-		//if ( !strstr (dent->d_name, ".torrent") )
-		//	continue;
-
 		/*
 		 * Initalize a new torrent object
 		 */
 		add_torrent_params tp;
-		tp.save_path = $ASCPTR(&runp.spool);
-		tp.name = $ASCPTR(&runp.spool);
+		tp.save_path = $ASCPTR(&spool);
+		tp.name = $ASCPTR(&spool);
 		tp.name += dent->d_name;
 		tp.flags = add_torrent_params::flag_seed_mode;
 		//tp.flags |= add_torrent_params::flag_super_seeding;
@@ -232,7 +224,6 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 	$LOG(STS$K_INFO, "Initialy loaded %u torrents.", i);
 
-
 	/*
 	 * Now we wait for file creation events and process only new files
 	 */
@@ -242,7 +233,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * If it is not first loop, then we start monitoring for file events;
 		 * at the time we catch a fact of event, and we ignoring a file name in the event
 		 */
-		if( 0 >  (status = poll(&pfd, 1, runp.rescan * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, rescan * 1000)) )
 			{
 			$LOG(STS$K_ERROR, "poll() -> %d", errno);
 			continue;
@@ -274,20 +265,17 @@ struct pollfd pfd = {0, POLLIN, 0};
 //				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
 
 				if ( !__starlet$pattern_match (event->name, "*.torrent") )
-				//if ( !strstr (event->name, ".torrent") )
 					continue;
 
-
-
-//				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&runp.spool), event->len, event->name);
+//				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
 				 */
 				add_torrent_params tp;
 
-				tp.save_path = $ASCPTR(&runp.spool);
-				tp.name = $ASCPTR(&runp.spool);
+				tp.save_path = $ASCPTR(&spool);
+				tp.name = $ASCPTR(&spool);
 				tp.name += event->name;
 
 				tp.flags = 0;
@@ -451,8 +439,8 @@ int	chkparams	(void)
 	/*
 	 * Check and add path separator at end of directory specification
 	 */
-	if ( runp.spool.sts[runp.spool.len - 1] != __PATH_SEPARATOR )
-		runp.spool.sts[runp.spool.len++] = __PATH_SEPARATOR;
+	if ( spool.sts[spool.len - 1] != __PATH_SEPARATOR )
+		spool.sts[spool.len++] = __PATH_SEPARATOR;
 
 	return	STS$K_SUCCESS;
 }
@@ -466,7 +454,6 @@ pthread_t	stid;
 error_code ec;
 std::deque<alert*> alerts;
 
-
 	$LOG(STS$K_INFO, "Starting ... (built at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
@@ -478,8 +465,8 @@ std::deque<alert*> alerts;
 	if ( ! (1 & (status = chkparams ())) )
 		return	status;
 
-	if ( $ASCLEN(&runp.log) )
-		__starlet$setlogfile($ASCPTR(&runp.log));
+	if ( $ASCLEN(&flog) )
+		__starlet$setlogfile($ASCPTR(&flog));
 
 	/*
 	 * Initalize BitTorrent session
@@ -533,7 +520,6 @@ std::deque<alert*> alerts;
 	//settings.active_downloads = -1;
 	settings.active_seeds = -1;
 
-
 #if 0
 	settings.enable_outgoing_utp = false;
 	settings.enable_incoming_utp = false;
@@ -551,28 +537,32 @@ std::deque<alert*> alerts;
 	 /*
 	  * Eat, sleep, ...
 	  */
-	 while ( !exit_flag )
-		 {
-		 for (status = runp.rescan + 3; status = ::sleep(status); );
+	while ( !exit_flag )
+		{
+		for (status = rescan + 3; status = ::sleep(status); );
 
-		 /*
-		  * Display alerts ...
-		  */
-		 s.pop_alerts(&alerts);
+		if ( trace )
+			{
+			/*
+			* Display alerts ...
+			*/
+			s.pop_alerts(&alerts);
 
-		 for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
-			 switch( (*a)->type() )
-				 {
-				 case	717:
-				 case	733:
-					 break;
-				 default:
-					 $TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
-				 }
+			for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
+				switch( (*a)->type() )
+					{
+					case	717:
+					case	733:
+					case	1308:
+						break;
+					default:
+						$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+					}
+			}
 
-		 /* Purge/unload has been expiried torrents, dump some statistics */
-		 unloader();
-		 }
+		/* Purge/unload has been expiried torrents, dump some statistics */
+		unloader();
+		}
 
 	 /*
 	  * Wait for exiting threads ...

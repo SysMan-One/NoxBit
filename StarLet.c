@@ -55,10 +55,14 @@
 #include	<stdlib.h>
 #include	<errno.h>
 #include	<ctype.h>
+#include	<execinfo.h>
 
 
 #ifndef	WIN32
 #include	<arpa/inet.h>
+#include	<pthread.h>
+#else
+	#define	pthread_self()	(0xDEADBEEF)
 #endif
 
 #ifndef	__TRACE__
@@ -282,7 +286,7 @@ char	buf[256];
 	if ( fconf && (*fconf) )
 		{
 		if ( !(finp = fopen(fconf, "r")) )
-			return	$LOG(STS$K_FATAL, "Error open file '%s', errno = ", fconf, errno);
+			return	$LOG(STS$K_FATAL, "Error open file '%s', errno = %d", fconf, errno);
 		}
 
 	/*
@@ -1003,6 +1007,33 @@ int done = FALSE, matched_to_eos = FALSE;
 
 }
 /******************* end of C_STR$pattern_match *******************/
+
+
+void	__starlet$traceback	(char *expr, int cond)
+{
+int j, nptrs;
+    #define SIZE 100
+void *buffer[100];
+char **strings;
+
+	if ( !cond )
+		return;
+
+	nptrs = backtrace(buffer, SIZE);
+	fprintf(stderr, "Breake on condition '%s', depth = %d", expr, nptrs);
+
+	if ( !(strings = backtrace_symbols(buffer, nptrs)) )
+		{
+		perror("backtrace_symbols");
+		exit(EXIT_FAILURE);
+		}
+
+	for (j = 0; j < nptrs; j++)
+		fprintf(stderr, "\t%s\n", strings[j]);
+
+	exit(EXIT_FAILURE);
+}
+
 
 
 #ifndef	WIN32

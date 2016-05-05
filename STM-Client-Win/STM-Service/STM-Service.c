@@ -7,7 +7,7 @@
  *
  *  AUTHOR: Ruslan R. Laishev
  *
- *  CREATION DATE: 03-NOV-2015
+ *  CREATION DATE:  3-NOV-2015
  *
  *  MODIFICATION HISTORY:
  *	26-NOV-2015	RRL	Initial coding.
@@ -15,6 +15,8 @@
  *	30-NOV-2015	RRL	Set service as "Autostart" during installing with "-install" command;
  *				removed stuff related to event notification of state of child process.
  *	 2-DEC-2015	RRL	Added child process termination during Stopping Service.
+ *	19-APR-2016	RRL	Fixed logic bug with process termination due missing 'log_dir' key,
+ *				replaced some macros with routines.
  *--
  */
 #include	<windows.h>
@@ -23,7 +25,6 @@
 #include	<stdarg.h>
 #include	<process.h>
 #include	"service.h"
-
 
 #define		_CRT_SECURE_NO_WARNINGS		1
 
@@ -52,18 +53,13 @@ STARTUPINFO	si;
 PROCESS_INFORMATION	pi;
 char		command_line[MAX_PATH],
 		log_fspec[MAX_PATH];
-DWORD		port = 0;
+DWORD		port = 6689;
+char	exe_path[MAX_PATH] = "STM-Hypervisor";
 
 /*
  * Which registry key in HKLM should we get config info from?
  */
 #define REG_KEY "SOFTWARE\\StarLet-TV"
-
-/*
-** Globals
-*/
-DWORD	port;
-char	exe_path[MAX_PATH] = "STM-Hypervisor";
 
 /* clear an object */
 #define CLEAR(x) memset(&(x), 0, sizeof(x))
@@ -75,6 +71,7 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
 #define M_SYSERR  (MSG_FLAGS_ERROR|MSG_FLAGS_SYS_CODE) /* error + system code */
 #define M_ERR     (MSG_FLAGS_ERROR)                    /* error */
 
+#if 0
 /* write error to event log */
 #define MSG(flags, ...) \
         { \
@@ -82,7 +79,30 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
            stms_snprintf (x_msg, sizeof(x_msg), __VA_ARGS__);      \
            AddToMessageLog ((flags), x_msg); \
         }
+#endif
 
+
+/* write error to event log */
+void	log2evt (
+		DWORD flags,
+		LPCSTR format,
+		...
+		)
+{
+char x_msg[256];
+va_list arglist;
+int len = 0;
+
+	va_start (arglist, format);
+	len = vsnprintf (x_msg, sizeof(x_msg), format, arglist);
+	va_end (arglist);
+
+	x_msg[len] = '\0';
+
+	AddToMessageLog (flags, x_msg);
+}
+
+#if 0
 /* get a registry string */
 #define QUERY_REG_STRING(name, data) \
 	{ \
@@ -91,11 +111,13 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
 	if (status != ERROR_SUCCESS || type != REG_SZ) \
 		{ \
 		SetLastError (status); \
-		MSG (M_SYSERR, error_format_str, name); \
+		log2evt(M_SYSERR, error_format_str, name); \
 		RegCloseKey (stms_key); \
 		goto finish; \
 		} \
 	}
+
+
 
 /* get a registry string */
 #define QUERY_REG_DWORD(name, data) \
@@ -105,16 +127,16 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
 	if (status != ERROR_SUCCESS || type != REG_DWORD || len != sizeof (DWORD)) \
 		{ \
 		SetLastError (status); \
-		MSG (M_SYSERR, error_format_dword, name); \
+		log2evt(M_SYSERR, error_format_dword, name); \
 		RegCloseKey (stms_key); \
 		goto finish; \
 		} \
 	}
+#endif
 
-#define SHOW_PARM(name, value, format)	MSG(M_INFO, "[%s\\%u]  " #name " = " format, __FUNCTION__, __LINE__, (value))
+#define SHOW_PARM(name, value, format)	log2evt(M_INFO, "[%s\\%u]  " #name " = " format, __FUNCTION__, __LINE__, (value))
 #define SHOW_STR(var)			SHOW_PARM(var, (var ? var : "UNDEF(NULL)"), "'%s'")
 #define SHOW_INT(var)			SHOW_PARM(var, var, "%d") 
-
 
 int stms_snprintf(char *str, size_t size, const char *format, ...)
 {
@@ -132,6 +154,39 @@ int len = -1;
 	return (len >= 0 && len < size);
 }
 
+/*
+**
+*/
+int	getreg_string (HKEY  key, LPCSTR name, LPBYTE out, LPDWORD outlen)
+{
+DWORD	type = 0,
+	status = RegQueryValueEx(key, name, NULL, &type, out, outlen);
+
+	if ( status != ERROR_SUCCESS || (type != REG_SZ) )
+	{
+		SetLastError (status);
+		log2evt(M_SYSERR, "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s", name);
+	}
+
+	return	status;
+}
+
+/*
+**
+*/
+int	getreg_dword (HKEY  key, LPCSTR name, LPDWORD out)
+{
+DWORD	len = sizeof(DWORD), type = 0,
+	status = RegQueryValueEx(key, name, NULL, &type, (LPBYTE) out, &len);
+
+	if ( (status != ERROR_SUCCESS) || (type != REG_DWORD) || (len != sizeof (DWORD)) )
+	{
+		SetLastError (status);
+		log2evt(M_SYSERR, "Error querying registry key of type REG_DWORD: HKLM\\" REG_KEY "\\%s", name);
+	}
+
+	return	status;
+}
 
 int	init_security_attributes_allow_all (struct security_attributes *obj)
 {
@@ -162,7 +217,6 @@ struct security_attributes sa;
 	return CreateEvent (NULL, (BOOL)manual_reset, (BOOL)initial_state, name);
 }
 
-
 int	start_stms_instances	(void)
 {
 int	i = 0;
@@ -179,46 +233,42 @@ DWORD	exit_code = 0;
 			if ( exit_code == STILL_ACTIVE )
 				return	1;
 
-			MSG(M_SYSERR, "StarLet-TV instance has stoped, exe='%s', cmdline='%s', exit_code=0x%x(%d)",
+			log2evt(M_SYSERR, "StarLet-TV instance has stoped, exe='%s', cmdline='%s', exit_code=0x%x(%d)",
 					exe_path, command_line, exit_code, exit_code);
 			}
 		else	{
-			MSG(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
+			log2evt(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
 				exe_path, command_line, pi.dwProcessId, pi.dwProcessId, pi.dwThreadId, pi.dwThreadId);
 
 			return	1;
 			}
 		}
 
-	MSG(M_INFO, "Starting StarLet-TV instance process , exe='%s', cmdline='%s'", exe_path, command_line);
+	log2evt(M_INFO, "Starting StarLet-TV instance process , exe='%s', cmdline='%s'", exe_path, command_line);
 		
 	/* Open logfile as stdout/stderr for soon-to-be-spawned subprocess */
 	log_handle = CreateFile (log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &sa.sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
 	if ( log_handle == INVALID_HANDLE_VALUE )
-		MSG (M_SYSERR, "Cannot open logfile '%s'", log_fspec); 
+		log2evt(M_SYSERR, "Cannot open logfile '%s'", log_fspec); 
 
 	/* Append to logfile - set file pointer to EOF */
 	if ( SetFilePointer (log_handle, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER )
 		{
-		MSG (M_SYSERR, "Cannot seek to end of logfile: %s", log_fspec);
+		log2evt(M_SYSERR, "Cannot seek to end of logfile: %s", log_fspec);
 		CloseHandle (log_handle);
 		}
 
 	/* Update SYS$OUPUT/SYS$ERROR ... */
-	//si.hStdOutput = si.hStdError = log_handle;
+	si.hStdOutput = si.hStdError = log_handle;
 
 	/*
 	** Create an StarLet Streaming-system instance process
 	*/
 	if ( !CreateProcess(exe_path, command_line, NULL, NULL, TRUE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi) )
-		{
-		MSG (M_SYSERR, "CreateProcess failed, exe='%s', cmdline='%s'", exe_path, command_line);
-		}
-	else	{
-		MSG(M_INFO, "Created process , exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
+		log2evt(M_SYSERR, "CreateProcess failed, exe='%s', cmdline='%s'", exe_path, command_line);
+	else	log2evt(M_INFO, "Created process , exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
 			exe_path, command_line, pi.dwProcessId, pi.dwProcessId, pi.dwThreadId, pi.dwThreadId);
-		}
 
 	/*
 	** Close unneeded handles,
@@ -226,38 +276,33 @@ DWORD	exit_code = 0;
 	*/
 	Sleep (1000);
 	if ( !CloseHandle (log_handle) )
-		MSG (M_SYSERR, "CloseHandle failed");
+		log2evt(M_SYSERR, "CloseHandle failed");
 
 	return	1;	/* SS$_NORMAL	*/
 }
 
 VOID ServiceStart (DWORD dwArgc, LPTSTR *lpszArgv)
 {
-unsigned status;
-DWORD	len, type;
-char	error_format_str[] = "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s",
-	error_format_dword[] = "Error querying registry key of type REG_DWORD: HKLM\\" REG_KEY "\\%s",
-	*cp;
-
+DWORD	len,status;
+char *	cp, buf[MAX_PATH];
 HKEY stms_key;
-char	buf[MAX_PATH];
 
 	ResetError ();
 
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
-		MSG (M_ERR, "ReportStatusToSCMgr #1 failed");
+		log2evt(M_ERR, "ReportStatusToSCMgr #1 failed");
 		goto finish;
 		}
 
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
-		MSG (M_ERR, "ReportStatusToSCMgr #2 failed");
+		log2evt(M_ERR, "ReportStatusToSCMgr #2 failed");
 		goto finish;
 		}
 
 	/*
-	* Read info from registry in key HKLM\SOFTWARE\stms
+	* Preinitialize a log file specification
 	*/
 	if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
 		{
@@ -267,41 +312,41 @@ char	buf[MAX_PATH];
 	else	strcpy(log_fspec, "%TEMP%\\STM-Service.log");
 
 	GetModuleFileName(0, buf, MAX_PATH);
-	MSG (M_INFO, "GetModuleFileName() -> %s", buf);
+	log2evt(M_INFO, "GetModuleFileName() -> %s", buf);
 
 
 	if ( cp = strrchr(buf, '\\') )
 		*cp = '\0';
 	else	buf[0] = '\0';
 
-	MSG (M_INFO, "Path to .exe : '%s'", buf);
-
-	stms_snprintf(exe_path, MAX_PATH, "%s\\%s", buf, "STM-Hypervisor.exe");
-	MSG (M_INFO, "Executable filespec: '%s'", exe_path);
+	log2evt(M_INFO, "Path to .exe : '%s'", buf);
+	exe_path[sprintf(exe_path, "%s\\%s", buf, "STM-Hypervisor.exe")] = '\0';
+	log2evt(M_INFO, "Executable filespec: '%s'", exe_path);
 
 
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
 		{
 		SetLastError (status);
-		MSG (M_SYSERR, "Registry key 'HKLM\\" REG_KEY "' not found");
+		log2evt(M_SYSERR, "Registry key 'HKLM\\" REG_KEY "' not found");
 		}
 	else	{
-		QUERY_REG_STRING ("log_dir", log_fspec);	/* get path to log directory */
-		QUERY_REG_DWORD	("port", port);	/* get priority for spawned stms subprocesses */
+		len = sizeof(log_fspec);
+		status = getreg_string(stms_key, "log_dir", (LPBYTE) log_fspec, &len);
+		status = getreg_dword (stms_key, "port", &port);
 
 		RegCloseKey (stms_key);
 		}
 
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
-		MSG (M_ERR, "ReportStatusToSCMgr #3 failed");
+		log2evt(M_ERR, "ReportStatusToSCMgr #3 failed");
 		goto finish;
 		}
 
 	/* Make security attributes struct for logfile handle so it can be inherited. */
 	if ( !init_security_attributes_allow_all (&sa) )
 		{
-		MSG (M_SYSERR, "InitializeSecurityDescriptor  failed");
+		log2evt(M_SYSERR, "InitializeSecurityDescriptor  failed");
 		goto finish;
 		}
 
@@ -321,7 +366,7 @@ char	buf[MAX_PATH];
 	/* We are now fully started */
 	if ( !ReportStatusToSCMgr(SERVICE_RUNNING, NO_ERROR, 0) )
 		{
-		MSG (M_ERR, "ReportStatusToSCMgr SERVICE_RUNNING failed");
+		log2evt(M_ERR, "ReportStatusToSCMgr SERVICE_RUNNING failed");
 		goto finish;
 		}
 
@@ -335,7 +380,7 @@ char	buf[MAX_PATH];
 
 		if ( status != WAIT_TIMEOUT )
 			{
-			MSG (M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
+			log2evt(M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
 			break;
 			}
 
@@ -349,16 +394,12 @@ finish:	/*
 	HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pi.dwProcessId);
 
 	if (hp == NULL)
-		MSG (M_SYSERR, "OpenProcess() -> %d", GetLastError());
+		log2evt(M_SYSERR, "OpenProcess() -> %d", GetLastError());
 
 	if ( !TerminateProcess(hp, 0) )
-		{
-		MSG (M_SYSERR, "TerminateProcess() -> %d", GetLastError());
-		}
+		log2evt(M_SYSERR, "TerminateProcess() -> %d", GetLastError());
 	else if ( WAIT_OBJECT_0 == (status = WaitForSingleObject (hp, TIMEOUT)) )
-		{
-		MSG (M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
-		}
+		log2evt(M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
 	}
 
 	// Close process and thread handles. 
