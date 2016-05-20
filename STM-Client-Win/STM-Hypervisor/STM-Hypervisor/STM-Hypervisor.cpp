@@ -35,7 +35,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro		*/
+//#define		__TRACE__			/* Enable $TRACE facility macro		*/
 #define		__FAC__	"VISOR"			/* Faclitity prefix for the $LOG stuff	*/
 #define		__TFAC__ "VISOR:"		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
@@ -96,7 +96,7 @@ runp =
 		6881,
 		6889,
 		3,
-		0
+		5
 };
 
 OPTS optstbl [] =
@@ -914,10 +914,10 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 	 * in any other case communication problem is will be take place
 	 */	
 
-	( req_type == STMQR$REQ_STARTCID ) ? 
+/*	( req_type == STMQR$REQ_STARTCID ) ? 
 		$TRACE(" ->StartCID, CID=%d", cid): 
 		$TRACE(" ->LinkUID, CID=%d", cid);
-
+*/
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = req_type;
 	if ( (status = _stmqr$send_pdu(chan, &pdu)) != STS$K_SUCCESS )

@@ -126,7 +126,7 @@ int usage ()
 
 
 // BackUp 
-int read_stream_file(HANDLE hFile)
+int read_stream_file_stable_v1(HANDLE hFile)
 {
 int	status = 0, count;
 DWORD	dTimeout = IOTMO;
@@ -216,7 +216,7 @@ CRITICAL_SECTION read_crsec;
  *
  *--
  */
-int read_stream_file_stable_new(HANDLE hFile)
+int read_stream_file_stable_v2(HANDLE hFile)
 {
 char buf[2*IOBUFSZ], *buf1, *buf2;
 int	status, count, len, buflen1, buflen2, i;
@@ -276,7 +276,7 @@ CRITICAL_SECTION read_crsec;
 		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
 		{
 			status = SetFilePointer(hFile, -len, 0, FILE_CURRENT);
-			$TRACE(__TFAC__ "[%d/%d] : Waiting new pieces in file", pid, runp.cid);
+			$LOG(STS$K_INFO, "[%d/%d] : Waiting new pieces in file", pid, runp.cid);
 			Sleep(200);
 			continue;
 		}
@@ -329,6 +329,183 @@ CRITICAL_SECTION read_crsec;
 		}		
 
 		status = SetFilePointer(hFile, -buflen2, 0, FILE_CURRENT);
+	}
+
+	DeleteCriticalSection(&read_crsec);
+	return status;
+}
+
+/*
+ *++
+ *
+ * DESCRIPTION: Read a has been opened data file by portion IOBUFSZ, fill busy buffers pool by ready to send data.
+ *
+ *  INPUT:
+ *      hFile[in] - handle of file, which will be read
+ *
+ *  OUTPUT:
+ *	fill busy buffers pool by ready data to send
+ *
+ *  RETURN VALUE:
+ *      status code (See StarLet.h ->STS$K Codes)
+ *
+ *--
+ */
+int read_stream_file(HANDLE hFile)
+{
+int status = STS$K_SUCCESS, count = 0, i;
+DWORD	dTimeout = IOTMO;
+CRITICAL_SECTION read_crsec;
+struct _stm_buf	*sbuf1, *sbuf2;
+
+	InitializeCriticalSection(&read_crsec);
+
+	/*
+	 * Get free buffer for reading first portion
+	 */ 
+	while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf1, &count) != SS$_NORMAL) )
+	{
+		EnterCriticalSection(&read_crsec);
+		status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
+		LeaveCriticalSection(&read_crsec);
+			
+		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+		{
+			exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : SleepConditionVariableCS() -> %d", pid, runp.cid, status);
+			DeleteCriticalSection(&read_crsec);
+			return STS$K_ERROR;
+		}
+		else if ( status != ERROR_TIMEOUT )
+			$TRACE(__TFAC__ "[%d/%d] : Wake-up on 'start READing!!!' signal", pid, runp.cid);
+	}
+
+	/*
+	 * Read first buffer from file
+	 */
+	if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, &sbuf1->len, NULL) ) 
+	{
+		DeleteCriticalSection(&read_crsec);
+		return $LOG(STS$K_ERROR, "[%d/%d] : ReadFile() error : %d", pid, runp.cid, GetLastError());	
+	}	
+	else if ( !sbuf1->len )
+	{
+		if ( (status = $INSQTAIL(&free_bufs, sbuf1, &count)) != SS$_NORMAL )			
+			exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
+
+		DeleteCriticalSection(&read_crsec);
+		return STS$K_SUCCESS;
+	}	
+
+	while ( !exit_flag )
+	{
+		/*
+		 * Get second buffer and read portion from file to it
+		 */
+		while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf2, &count) != SS$_NORMAL) )
+		{
+			EnterCriticalSection(&read_crsec);
+			status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
+			LeaveCriticalSection(&read_crsec);
+			
+			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+			{
+				exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : SleepConditionVariableCS() -> %d", pid, runp.cid, status);
+				DeleteCriticalSection(&read_crsec);
+				return STS$K_ERROR;
+			}
+			else if ( status != ERROR_TIMEOUT )
+				$TRACE(__TFAC__ "[%d/%d] : Wake-up on 'start READing!!!' signal", pid, runp.cid);
+		}
+
+		/*
+		 * Read second buffer from file
+		 */
+		if ( !ReadFile(hFile, sbuf2->buf, IOBUFSZ, &sbuf2->len, NULL) ) 
+		{
+			DeleteCriticalSection(&read_crsec);
+			return $LOG(STS$K_ERROR, "[%d/%d] : ReadFile() error : %d", pid, runp.cid, GetLastError());	
+		}	
+		else if ( !sbuf2->len )
+		{
+			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &count)) != SS$_NORMAL )			
+				exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to busy buffers pool error : %d", pid, runp.cid, status);
+			else if ( (status = $INSQTAIL(&free_bufs, sbuf2, &count)) != SS$_NORMAL )			
+				exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
+
+			DeleteCriticalSection(&read_crsec);
+			return STS$K_SUCCESS;
+		}	
+
+		/*
+		 * After reading we have 4 possible cases:
+		 *
+		 * 	|<---------2*IOBUFSZ-------->|
+		 *	|-first-buffer||second-buffer|
+		 * 1.	|---IOBUFSZ---||---IOBUFSZ---|
+		 * 2.	|---IOBUFSZ---||--len2--|
+		 * 3.	|---IOBUFSZ---|
+		 * 4.	|---len1---|
+		 *
+		 * if case 1, we check second buffer for containing any data (buffer are not empty) and insert first buffer to stream queue if checking success
+		 * And if check fails (second buffer are empty) - wait some time and retry to read current fragment from file
+		 * case 2-4 means end of file (or file is too small). In this case we just move first buffer to stream queue and if we have second buffer with 'len2' bytes,
+		 * it will be moved to queue in the next iteration of reading loop
+		 */ 
+
+		/*
+		 * Check any data in second buffer if it exist
+		 */
+		for (i = 0; (i < sbuf2->len) && !sbuf2->buf[i]; i++);
+		//for (i = 0; (i < buflen2/sizeof(int)) && !((int*)buf2[i*sizeof(int)]); i++);
+		
+		/* 
+		 * Wait some time and re-read current fragment from file
+		 */
+		if ( ((sbuf1->len + sbuf2->len) == 2*IOBUFSZ) && (i == sbuf2->len) )
+		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
+		{
+			status = SetFilePointer(hFile, -(sbuf1->len + sbuf2->len), 0, FILE_CURRENT);
+			$LOG(STS$K_INFO, "[%d/%d] : Waiting new pieces in file", pid, runp.cid);
+			Sleep(300);
+
+			/*
+			 * Read first buffer from file
+			 */	
+			if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, &sbuf1->len, NULL) ) 
+			{
+				DeleteCriticalSection(&read_crsec);
+				return $LOG(STS$K_ERROR, "[%d/%d] : ReadFile() error : %d", pid, runp.cid, GetLastError());	
+			}	
+			else if ( !sbuf1->len )
+			{
+				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &count)) != SS$_NORMAL )			
+					exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
+		
+				DeleteCriticalSection(&read_crsec);
+				return STS$K_SUCCESS;
+			}	
+			continue;
+		}
+			
+		/*
+		 * Move buf1 to queue
+		 */
+		if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &count)) != SS$_NORMAL )
+		{
+			exit_flag = status = $LOG(STS$K_ERROR, "[%d/%d] : Insert to busy buffers pool error : %d", pid, runp.cid, status);
+			break;
+		}
+
+		/*
+		 * Number of busy buffers is 1 / 25% / 50% / 75% /100%
+		 */			
+		if ( !count || (count == (IOBUFCNT/4-1)) || (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
+		{
+			WakeConditionVariable(&start_sending_sign);
+			$TRACE(__TFAC__ "[%d/%d] : Start SENDing!!! Ready buffers count = %d", pid, runp.cid, count+1);
+		}			
+		
+		sbuf1 = sbuf2;		
 	}
 
 	DeleteCriticalSection(&read_crsec);
@@ -419,16 +596,16 @@ DWORD	BytesReturned, dwOffset = 0;
 			$LOG(STS$K_INFO, "[%d/%d] : '%s', Seq. No = %d", pid, runp.cid, fname, fseq);
 		}
 
-		$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
+		$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid, fname);
 		SetEvent(hRDCEvent);
 
-		if ( read_stream_file(hFile) == STS$K_ERROR )
+		if ( read_stream_file(hFile) != STS$K_SUCCESS )
 			$LOG(STS$K_ERROR, "[%d/%d] : Error while reading from file '%s' : %d", pid, runp.cid, fname, GetLastError());
 
 		CloseHandle(hFile);
-		$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);			
+		$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);
+		runp.delay = 0;
 	}
-	else Sleep(runp.delay * 1000); /* Sleep any seconds before start streaming files */
 
 	$LOG(STS$K_INFO, "[%d/%d] : Start waiting new files...", pid, runp.cid);
 
@@ -437,10 +614,21 @@ DWORD	BytesReturned, dwOffset = 0;
 	 */
 	while ( !exit_flag )
 	{
-		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, NULL, NULL) )
+		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, // FILE_NOTIFY_CHANGE_CREATION |
+			FILE_NOTIFY_CHANGE_LAST_WRITE/* |
+			/*FILE_NOTIFY_CHANGE_SIZE*/, &BytesReturned, NULL, NULL) )
 		{
 			exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : ReadDirectoryChangesW('%s') failure -> %d", pid,  runp.cid, dirname, GetLastError());
 			break;
+		}
+
+		$LOG(STS$K_INFO, "[%d/%d] : Received notify", pid, runp.cid);
+
+		if ( runp.delay )
+		{
+			$LOG(STS$K_INFO, "[%d/%d] : Delay %d sec", pid, runp.cid, runp.delay);
+			Sleep(runp.delay * 1000);
+			runp.delay = 0;
 		}
 
 		for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
@@ -455,7 +643,10 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
 			 */
 			status = WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
-			FileName[status] = 0;			
+			FileName[status/2] = 0;	
+
+			$LOG(STS$K_INFO, "[%d/%d] : File %s", pid, runp.cid, FileName);
+
 
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
@@ -467,7 +658,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, FileName);		
-			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ /*| FILE_SHARE_WRITE*/, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
 			{
 				if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
 					$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
@@ -506,7 +697,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 *  Reading file to stream buffer
 			 */
 			$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
-			if ( read_stream_file(hFile) == STS$K_ERROR )
+			if ( read_stream_file(hFile) != STS$K_SUCCESS )
 				$LOG(STS$K_ERROR, "[%d/%d] : Reading from file '%s' failure : %d", pid, runp.cid, fname, GetLastError());
 
 			CloseHandle(hFile);

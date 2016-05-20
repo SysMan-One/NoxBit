@@ -141,8 +141,7 @@ WSADATA WsaData;
 		rsock.sin_addr.s_addr = status;
 	else if ( hp = gethostbyname(host) )
 		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d: %s",
-		host, errno,  hstrerror(h_errno));
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d", host, errno);
 #endif
 
 	/*
@@ -567,7 +566,7 @@ ILE2 *	ilep;
 
 
 #ifdef	WIN32
-#define	_STM_QINFO_DEBUG_	1
+#define	_STM_QINFO_DEBUG_	0
 #endif
 
 #if	_STM_QINFO_DEBUG_

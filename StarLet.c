@@ -55,12 +55,13 @@
 #include	<stdlib.h>
 #include	<errno.h>
 #include	<ctype.h>
-#include	<execinfo.h>
+
 
 
 #ifndef	WIN32
 #include	<arpa/inet.h>
 #include	<pthread.h>
+#include	<execinfo.h>
 #else
 	#define	pthread_self()	(0xDEADBEEF)
 #endif
@@ -1009,6 +1010,8 @@ int done = FALSE, matched_to_eos = FALSE;
 /******************* end of C_STR$pattern_match *******************/
 
 
+#ifndef	WIN32
+
 void	__starlet$traceback	(char *expr, int cond)
 {
 int j, nptrs;
@@ -1033,6 +1036,7 @@ char **strings;
 
 	exit(EXIT_FAILURE);
 }
+#endif
 
 
 
