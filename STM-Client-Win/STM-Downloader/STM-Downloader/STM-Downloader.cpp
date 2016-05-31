@@ -70,7 +70,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__			/* Enable $TRACE facility macro			*/
+//#define		__TRACE__			/* Enable $TRACE facility macro			*/
 #define		__FAC__	"DWNLD"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "DWNLD:"		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
@@ -149,7 +149,8 @@ int tor_states_sz = sizeof(tor_states)/sizeof(tor_states[0]);
  * Globals
  */
 using namespace libtorrent;			/* For except libTorrent::<some_class/method>		*/
-HANDLE hPipe;					/* Descriptor of Named Pipe				*/
+HANDLE	hPipe,					/* Descriptor of Named Pipe				*/
+	hKill;					/* Event for Kill Downloader				*/
 
 #define STOP_DOWNLOAD	0
 #define START_DOWNLOAD	1
@@ -764,7 +765,7 @@ int main(int argc, char* argv[])
 {
 HANDLE		dwnldr_tid,		/* Downloader thread			*/
 		pipe_tid;		/* Get content_id from pipe thread	*/
-int status;
+int status = 0;
 std::deque<alert*> alerts;
 WSADATA WsaData;
 
@@ -880,6 +881,7 @@ WSADATA WsaData;
 		 * Display alerts ...
 		 */	
 		alerts.clear();
+		s.wait_for_alert(libtorrent::time_duration(3000));
 		s.pop_alerts(&alerts);
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
@@ -907,16 +909,19 @@ WSADATA WsaData;
 					//$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());					
 			}
 
-		sleep(3000);
+	/*	sleep(3000);
+		status += 3;
+		if ( status >= 3600 )
+			return STS$K_SUCCESS;*/
 	}		
 
 	/*
 	 *  Wait Downloader thread
 	 */			
-	WaitForSingleObject(dwnldr_tid, 100);
-	WaitForSingleObject(pipe_tid, 100);
 	TerminateThread(pipe_tid, 0);
 	TerminateThread(dwnldr_tid, 0);
+	WaitForSingleObject(dwnldr_tid, 100);
+	WaitForSingleObject(pipe_tid, 100);
 
 	/*
 	 * Clean all resources

@@ -485,7 +485,7 @@ char dwnld_path[MAX_PATH];
  */
 DWORD WINAPI child_monitor (void *arg)
 {
-DWORD dTimeout = 5000, status = 0;
+DWORD dTimeout = 5000, status = 0, DloaderKillTime = 0;
 int i;
 int cid;
 CID_INFO cid_info;
@@ -503,7 +503,20 @@ CID_INFO cid_info;
 			continue;
 		}
 		else if ( status == WAIT_TIMEOUT )
-			continue;
+		{
+			/*
+			 * Kill Downloader for prevent memory leak
+			 */
+			if ( DloaderKillTime >= 14400 )
+			{
+				TerminateProcess(hchld_proc[0], STS$K_SUCCESS);
+				DloaderKillTime = 0;
+			}
+			else
+				DloaderKillTime += 5;
+
+			continue;	
+		}
 
 		/*
 		 * Get index of signaled handle in process handles array
@@ -986,8 +999,8 @@ PROC_INFO agent;
 	 * Initialization of STM_Downloader control objects and child monitor Event
 	 */
 	memset(&downloader, 0, sizeof(downloader));	
-	InitializeCriticalSection (&crsec_dloader);	
-	InitializeCriticalSection (&crsec_agents);	
+	InitializeCriticalSection(&crsec_dloader);	
+	InitializeCriticalSection(&crsec_agents);	
 	
 	/*
 	 * Create a passive TCP-socket
