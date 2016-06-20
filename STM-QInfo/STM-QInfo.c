@@ -30,6 +30,7 @@
 *	20-APR-2016	RRL	Rewrote some PDU's manipulation routines to use staticaly allocated buffers.
 *	26-APR-2016	RRL	Some changes to compiling under Windoze.
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the _stmqr$connect ().
+*	 5-MAY-2016	RRL	Fixed compilation problem in the _stmqr$connect () under Windoze.
 *
 *--
 */
@@ -141,8 +142,8 @@ WSADATA WsaData;
 		rsock.sin_addr.s_addr = status;
 	else if ( hp = gethostbyname(host) )
 		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d: %s",
-		host, errno,  hstrerror(h_errno));
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d",
+			host, errno);
 #endif
 
 	/*

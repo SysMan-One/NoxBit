@@ -46,6 +46,8 @@
 *	14-DEC-2015	RRL	Replaced strstr() with __starlet$pattern_match ().
 *	28-DEC-2015	RRL	Fixed bug with the using __starlet$pattern_match ().
 *	 4-APR-2016	RRL	Changes in the options processing stuff. Some code cleaning.
+*	31-MAY-2016	RRL	Added signal handler to correct shutdown the process;
+*				fixed a logic bug in the chkparams() with the path validation.
 *
 *--
 */
@@ -66,6 +68,7 @@
 	#include	<unistd.h>
 	#include	<sys/inotify.h>
 	#include	<poll.h>
+	#include	<signal.h>
 #endif
 
 /*
@@ -440,9 +443,18 @@ int	chkparams	(void)
 	 * Check and add path separator at end of directory specification
 	 */
 	if ( spool.sts[spool.len - 1] != __PATH_SEPARATOR )
-		spool.sts[spool.len++] = __PATH_SEPARATOR;
+		{
+		spool.sts[spool.len++]	= __PATH_SEPARATOR;
+		spool.sts[spool.len]	= '\0';
+		}
 
 	return	STS$K_SUCCESS;
+}
+
+void	sig_handler (int signo)
+{
+	if ( (signo == SIGTERM) || (signo == SIGINT) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
 }
 
 
@@ -527,6 +539,15 @@ std::deque<alert*> alerts;
 	settings.enable_incoming_tcp = false;
 #endif
 	s.set_settings(settings);
+
+	/*
+	 * Establishning a signals handler
+	 */
+	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+
 
 	/*
 	 * Start

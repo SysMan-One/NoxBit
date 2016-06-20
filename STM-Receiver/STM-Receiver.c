@@ -79,6 +79,7 @@
 *				at night time. Compution of 'chunksz' is produced/provided by ARL;
 *				addded a sending TI after reconnection to the QI-node;
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the open_http_stream ();
+*	 9-JUN-2016	RRL	Limit adjastment of the chunk size by lower and upper limits.
 *
 *
 *--
@@ -106,6 +107,7 @@
 	#include	<sys/stat.h>
 	#include	<time.h>
 	#include	<poll.h>
+	#include	<signal.h>
 #endif
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
@@ -124,7 +126,9 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
 #define	STMS$K_MAXCHUNKS	64
-#define	STMS$K_MAXTILEN		8192*2	/* Maximum .torrent file length		*/
+#define	STMS$K_MAXTILEN		8192*2		/* Maximum .torrent file length		*/
+#define	STMS$K_MINCHUNKSZ	(512*1024)	/* Minimum chunk size = 1 MB		*/
+#define	STMS$K_MAXCHUNKSZ	(3*1024*1024)
 
 #define	STMS$K_SRCHTTP		0	/* Source is the HTTP Stream		*/
 #define	STMS$K_SRCMCAST		1	/* Source is UDP Multicast		*/
@@ -132,6 +136,9 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 /*
  * Global configuration parameters
  */
+const mode_t dirprot = (__S_IREAD |__S_IWRITE |__S_IEXEC) | ((__S_IREAD |__S_IEXEC) >> 3) | ((__S_IREAD |__S_IEXEC) >> 6),
+	fileprot =  (__S_IREAD |__S_IWRITE) | (__S_IREAD >> 3) | (__S_IREAD >> 6) ;
+
 ASC		logfile = {0},		/* STDOUT is the default output device		*/
 					/* Log file name				*/
 
@@ -168,24 +175,25 @@ time_t		rtt = 13;		/* ReTry Time - an interval in second to reconnect*/
 int		stype = STMS$K_SRCHTTP;	/* HTTP - 0, UDP Multicast - 1			*/
 
 OPTS	optstbl [] = {
-	{$ASCINI("config"),	NULL,		0,			OPTS$K_CONF},
+	{$ASCINI("config"),	NULL,		0,	OPTS$K_CONF},
 
-	{$ASCINI("trace"),	&trace,		sizeof(trace),		OPTS$K_OPT},
+	{$ASCINI("trace"),	&trace,		0,	OPTS$K_OPT},
 	{$ASCINI("log"),	&logfile,	sizeof(logfile.sts),	OPTS$K_STR},
 
 	{$ASCINI("source"),	&source,	sizeof(source.sts),	OPTS$K_STR},
 	{$ASCINI("spool"),	&spool,		sizeof(spool.sts),	OPTS$K_STR},
-	{$ASCINI("cid"),	&cid,		sizeof(cid),		OPTS$K_INT},
-	{$ASCINI("bitrate"),	&bitrate,	sizeof(bitrate),	OPTS$K_INT},
-	{$ASCINI("chunkdt"),	&chunkdt,	sizeof(chunkdt),	OPTS$K_INT},
-	{$ASCINI("chunksz"),	&chunksz,	sizeof(chunksz),	OPTS$K_INT},
-	{$ASCINI("keep"),	&keep,		sizeof(keep),		OPTS$K_INT},
-	{$ASCINI("filedt"),	&filedt,	sizeof(filedt),		OPTS$K_INT},
+	{$ASCINI("cid"),	&cid,		0,	OPTS$K_INT},
+	{$ASCINI("bitrate"),	&bitrate,	0,	OPTS$K_INT},
+	{$ASCINI("chunkdt"),	&chunkdt,	0,	OPTS$K_INT},
+	{$ASCINI("chunksz"),	&chunksz,	0,	OPTS$K_INT},
+
+	{$ASCINI("keep"),	&keep,		0,	OPTS$K_INT},
+	{$ASCINI("filedt"),	&filedt,	0,	OPTS$K_INT},
 	{$ASCINI("ltt"),	&ltt,		sizeof(ltt.sts),	OPTS$K_STR},
 
 	{$ASCINI("reghost"),	&reghost,	sizeof(reghost.sts),	OPTS$K_STR},
 
-	{$ASCINI("uid"),	&uid,		sizeof(uid),		OPTS$K_INT},
+	{$ASCINI("uid"),	&uid,		0,	OPTS$K_INT},
 	{$ASCINI("pass"),	&pass,		sizeof(pass.sts),	OPTS$K_STR},
 
 	OPTS_NULL
@@ -226,9 +234,11 @@ int	status, retlen = 0, fout, hlen;
 	/*
 	* Create torrent file ...
 	*/
-	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY, 0)) )
+	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY | O_TRUNC, fileprot)) )
 		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
 	else	$TRACE("Created '%s', handle=%d",  tfspec, fout);
+
+	chmod(tfspec, fileprot);
 
 	/*
 	* First announcer
@@ -357,7 +367,7 @@ int	status, retlen = 0, fout, hlen;
  */
 int	chkparams	(void)
 {
-char	buf[16];
+char	buf[512];
 
 	/*
 	 * Stream URL cannot be empty!
@@ -422,7 +432,10 @@ char	buf[16];
 	 * Check and add path separator at end of directory specification
 	 */
 	if ( spool.sts[spool.len - 1] != __PATH_SEPARATOR )
+		{
 		spool.sts[spool.len++] = __PATH_SEPARATOR;
+		spool.sts[spool.len] = '\0';
+		}
 
 	return	STS$K_SUCCESS;
 }
@@ -803,8 +816,10 @@ char	sfspec[256];
 		/*
 		 * Create file ...
 		 */
-		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY | O_TRUNC, 0)) )
+		if ( 0 > (fout = open(sfspec, O_CREAT | O_WRONLY | O_TRUNC, fileprot)) )
 			return	$LOG(STS$K_ERROR, "open('%s') -> %d", sfspec, errno);
+
+		chmod(sfspec, fileprot);
 
 		$TRACE("Opened '%s', handle=%d", sfspec, fout);
 
@@ -904,7 +919,7 @@ char	sfspec[256];
 	status = make_torrinfo	(filelen);
 
 	$TRACE("Current chunksz = %u, calculated chunksz = %u octets", chunksz, filelen / chunkdt);
-	chunksz = (filelen / chunkdt);
+	chunksz = $RANGE(STMS$K_MINCHUNKSZ, STMS$K_MAXCHUNKSZ, (filelen / chunkdt));
 	$TRACE("New chunksz = %u", chunksz);
 
 
@@ -1282,6 +1297,15 @@ char	host[128], sport[32];
 
 }
 
+
+
+void	sig_handler (int signo)
+{
+	if ( (signo == SIGTERM) || (signo == SIGINT) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+}
+
+
 int	main	(int argc, char *argv[])
 {
 int	status;
@@ -1312,6 +1336,14 @@ pthread_t rcvtid, regtid;
 	else	outparams ();
 
 	/*
+	 * Establishning a signals handler
+	 */
+	if ( (status = signal(SIGTERM, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (status = signal(SIGINT, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+
+	/*
 	 * Start HTTP/TCP stream receiver receiver thread
 	 */
 	if ( status = pthread_create(&rcvtid, 0, receiver, 0 ))
@@ -1338,7 +1370,7 @@ pthread_t rcvtid, regtid;
 		/*
 		 * Sleep for chunk delta time
 		 */
-		for (status = 2 * keep; status = sleep(status); );
+		for (status = STMS$K_MINDELTA; status = sleep(status); );
 		}
 
 	/*
@@ -1346,10 +1378,6 @@ pthread_t rcvtid, regtid;
 	 */
 	if ( status = pthread_join (rcvtid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
-
-	if ( status = pthread_join (regtid, NULL ))
-		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
-
 
 	return	STS$K_SUCCESS;
 }

@@ -33,6 +33,10 @@
 **				_starlet$trim() - removes leading and trailing spaces or tabs.
 **	25-MAR-2016	RRL	Added __starlet$readconfig() to process options from a given file;
 **				added new OPTS$K_CONF option to mark a configuration file to be processed recursively.
+**	19-MAY-2016	RRL	Added __starlet$showparams() utility routine.
+**	30-MAY-2016	RRL	Added alias of the pthread_self under WIN32.
+**	 7-JUN-2016	RRL	Added __starlet$rewindlogfile() routine to rewind a file pointer of the log file to being;
+**				changed fopen's mode from "a" to "w+".
 **
 **
 */
@@ -55,12 +59,13 @@
 #include	<stdlib.h>
 #include	<errno.h>
 #include	<ctype.h>
-#include	<execinfo.h>
-
 
 #ifndef	WIN32
+#include	<execinfo.h>
 #include	<arpa/inet.h>
 #include	<pthread.h>
+#elif	WIN32
+	#define	pthread_self()	GetCurrentThreadId()
 #else
 	#define	pthread_self()	(0xDEADBEEF)
 #endif
@@ -77,11 +82,59 @@
 #pragma GCC diagnostic ignored  "-Wparentheses"
 #endif
 
-
-
 FILE	*logoutput = NULL;	/* Default descriptor for default output device		*/
 
 
+/*
+ *
+ *  Description: out to the current SYS$OUTPUT option's name  and values.
+ *
+ *  Input:
+ *
+ *	opts:	options' table, address of array terminated by 'NUL' entry
+ *
+
+ *  Return:
+ *	SS$_NORMAL
+ *
+ */
+int	__starlet$showparams	(
+			OPTS *	opts
+			)
+{
+OPTS	*optp;
+
+	for (optp = opts; $ASCLEN(&optp->name); optp++)
+		{
+		switch ( optp->type )
+			{
+			case	OPTS$K_PORT:
+				$LOG(STS$K_INFO, "%.*s = %d (0x%04.4x)", $ASC(&optp->name),
+					 *((unsigned short *) optp->ptr), *((unsigned short *) optp->ptr));
+				break;
+
+			case	OPTS$K_IP4:
+				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), inet_ntoa( *((struct in_addr *) optp->ptr)) );
+				break;
+
+			case	OPTS$K_OPT:
+				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
+				break;
+
+			case	OPTS$K_INT:
+				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
+				break;
+
+			case	OPTS$K_STR:
+				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
+				break;
+			}
+		}
+
+	return	STS$K_SUCCESS;
+}
+
+#if 0
 /*
  *
  *  Description: processing command line arguments to extract parameters according of options table;
@@ -116,8 +169,6 @@ char	buf[132];
 	 */
 	if ( argc == 2 )
 		{
-		//$TRACE ("Try to open input file '%s'", argv[1]);
-
 		if ( ! (finp = fopen(argv[1], "r")) )
 			return	$LOG(STS$K_FATAL, "Error open file '%s', errno = ", argv[1], errno);
 		}
@@ -132,8 +183,6 @@ char	buf[132];
 
 		if ( !__starlet$trim(buf, strlen(buf)) )
 			continue;
-
-		//$TRACE("Processing line #%u: '%s'", i, buf);
 
 		if ( (*(argp = buf) != '-') && (*(argp = buf) != '/') )
 			{
@@ -157,10 +206,6 @@ char	buf[132];
 		*/
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
 			{
-//			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
-//				$ASCLEN(&optp->name), $ASC(&optp->name) );
-
-
 #if WIN32
 			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #else
@@ -213,44 +258,14 @@ char	buf[132];
 			}
 		}
 
-
-	for (optp = opts; $ASCLEN(&optp->name); optp++)
-		{
-		switch ( optp->type )
-			{
-			case	OPTS$K_PORT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%04.4x)", $ASC(&optp->name),
-					 *((unsigned short *) optp->ptr), *((unsigned short *) optp->ptr));
-				break;
-
-			case	OPTS$K_IP4:
-				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), inet_ntoa( *((struct in_addr *) optp->ptr)) );
-				break;
-
-			case	OPTS$K_OPT:
-				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
-				break;
-
-			case	OPTS$K_INT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
-				break;
-
-			case	OPTS$K_STR:
-				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
-				break;
-			}
-		}
-
-
 	if ( finp != stdin )
 		fclose(finp);
-
 
 	return	STS$K_SUCCESS;
 }
 
 
-
+#endif
 
 
 /*
@@ -300,8 +315,6 @@ char	buf[256];
 		if ( !__starlet$trim(buf, strlen(buf)) )
 			continue;
 
-		//$TRACE("Processing line #%u: '%s'", i, buf);
-
 		if ( (*(argp = buf) != '-') && (*(argp = buf) != '/') )
 			{
 			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", buf);
@@ -324,10 +337,6 @@ char	buf[256];
 		*/
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
 			{
-//			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
-//				$ASCLEN(&optp->name), $ASC(&optp->name) );
-
-
 #if WIN32
 			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #else
@@ -342,6 +351,9 @@ char	buf[256];
 			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
 			continue;
 			}
+
+		if ( valp && *valp)
+			__starlet$trim (valp, strlen(valp));
 
 		switch ( optp->type )
 			{
@@ -360,19 +372,16 @@ char	buf[256];
 
 			case	OPTS$K_OPT:
 				* ((int *)optp->ptr) = 1;
-//				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
 				break;
 
 			case	OPTS$K_INT:
 				* ((int *) optp->ptr) = atoi(valp);
-//				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
 				break;
 
 			case	OPTS$K_STR:
 				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
 				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
 				((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
-//				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
 				break;
 
 			default:
@@ -380,44 +389,12 @@ char	buf[256];
 			}
 		}
 
-
-	for (optp = opts; $ASCLEN(&optp->name); optp++)
-		{
-		switch ( optp->type )
-			{
-			case	OPTS$K_PORT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%04.4x)", $ASC(&optp->name),
-					 *((unsigned short *) optp->ptr), *((unsigned short *) optp->ptr));
-				break;
-
-			case	OPTS$K_IP4:
-				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), inet_ntoa( *((struct in_addr *) optp->ptr)) );
-				break;
-
-			case	OPTS$K_OPT:
-				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
-				break;
-
-			case	OPTS$K_INT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
-				break;
-
-			case	OPTS$K_STR:
-				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
-				break;
-			}
-		}
-
-
-	if ( finp != stdin )
+	if ( finp && (finp != stdin) )
 		fclose(finp);
 
 
 	return	STS$K_SUCCESS;
 }
-
-
-
 
 
 /*
@@ -448,12 +425,13 @@ char	*argp, *valp;
 OPTS	*optp;
 
 	/*
-	* We expect to see opts in form: -<options_name>=<options_value>
+	* We expect to see opts in form:
+	*	-<options_name>=<options_value>
+	*  or
+	*	/<options_name>=<options_value>
 	*/
 	for ( i = 1; i < argc; i++ )
 		{
-//		$TRACE("Processing argument #%u/%u = '%s'", i, argc, argv[i]);
-
 		if ( (*(argp = argv[i]) != '-') && (*(argp = argv[i]) != '/') )
 			{
 			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
@@ -476,10 +454,6 @@ OPTS	*optp;
 		*/
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
 			{
-//			$TRACE("argp[0:%u]='%.*s' vs optp.name[0:%u]='%.*s'", argslen, argslen, argp,
-//				$ASCLEN(&optp->name), $ASC(&optp->name) );
-
-
 #if WIN32
 			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #else
@@ -516,51 +490,20 @@ OPTS	*optp;
 
 			case	OPTS$K_OPT:
 				* ((int *)optp->ptr) = 1;
-//				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
 				break;
 
 			case	OPTS$K_INT:
 				* ((int *) optp->ptr) = atoi(valp);
-//				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
 				break;
 
 			case	OPTS$K_STR:
 				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
 				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
 				((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
-//				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
 				break;
 
 			default:
 				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
-			}
-		}
-
-
-	for (optp = opts; $ASCLEN(&optp->name); optp++)
-		{
-		switch ( optp->type )
-			{
-			case	OPTS$K_PORT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%04.4x)", $ASC(&optp->name),
-					 *((unsigned short *) optp->ptr), *((unsigned short *) optp->ptr));
-				break;
-
-			case	OPTS$K_IP4:
-				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), inet_ntoa( *((struct in_addr *) optp->ptr)) );
-				break;
-
-			case	OPTS$K_OPT:
-				$LOG(STS$K_INFO, "%.*s = %s", $ASC(&optp->name), * ((int *)optp->ptr) ? "ON" : "OFF");
-				break;
-
-			case	OPTS$K_INT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
-				break;
-
-			case	OPTS$K_STR:
-				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
-				break;
 			}
 		}
 
@@ -693,8 +636,8 @@ void	starlet$trace	(
 			)
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08x %s\\%06.6u] "},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08x %s\\%s\\%06.6u] "},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%06.6u] "},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%s\\%06.6u] "},
 	out[1024];
 unsigned olen;
 struct tm *tm_ptr;
@@ -727,13 +670,13 @@ struct timespec now;
 
 	/* Write to file and flush buffer */
 	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
-	fflush (logoutput);
+	fflush (logoutput ? logoutput : stdout);
 }
 
 /*
  *
  */
-const char severity[STS$K_UNDEF + 1][16] = { "-W:", "-S:", "-E:", "-I:", "-F:", "-?:"};
+const char severity[STS$K_UNDEF + 1][16] = { "-W: ", "-S: ", "-E: ", "-I: ", "-F: ", "-?: "};
 
 unsigned	starlet$log
 			(
@@ -778,7 +721,7 @@ struct timespec now;
 	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
 
 	if ( _sev != STS$K_SUCCESS )
-		fflush (logoutput);
+		fflush (logoutput ? logoutput : stdout);
 
 	return	_sev;
 }
@@ -797,8 +740,8 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08x %s\\%06.6u] %%%s%3s"},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08x %s\\%s\\%06.6u] %%%s%3s"},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%06.6u] %%%s%3s"},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%s\\%06.6u] %%%s%3s"},
 	out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
@@ -835,7 +778,8 @@ struct timespec now;
 	fwrite (out, olen , 1, logoutput ? logoutput : stdout);
 
 	if ( _sev != STS$K_SUCCESS )
-		fflush (logoutput);
+		fflush (logoutput ? logoutput : stdout);
+
 	return	_sev;
 }
 
@@ -861,12 +805,42 @@ int	__starlet$setlogfile	(
 	if ( !*logfile)
 		return	STS$K_SUCCESS;
 
-	if ( logoutput = fopen(logfile, "a") )
+	if ( logoutput = fopen(logfile, "w+") )
 		return $LOG(STS$K_SUCCESS, "Log file '%s' has been opened.", logfile);
+
+	if ( 0 > fseek(logoutput, 0L, SEEK_END) )
+		$LOG(STS$K_ERROR, "fseek() -> %d", errno);
 
 	return	$LOG(STS$K_ERROR, "Error opening log file '%s', errno = %d.", logfile, errno);
 }
 
+
+/*
+ * Description: compare a current file size with the 'limit' and rewind a current file pointer at beigining of file.
+ *
+ *  Return:
+ *	condition status, see STS$ constants
+ */
+int	__starlet$rewindlogfile	(
+			int	limit
+				)
+{
+int	status;
+
+	if ( !logoutput || !limit )
+		return	STS$K_SUCCESS;
+
+	if ( 0 > (status = ftell (logoutput)) )
+		return	$LOG(STS$K_ERROR, "ftell() -> %d", errno);
+
+	if ( status < limit )
+		return	STS$K_SUCCESS;
+
+	if ( 0 > fseek(logoutput, 0L, SEEK_SET) )
+		$LOG(STS$K_ERROR, "fseek() -> %d", errno);
+
+	return	STS$K_SUCCESS;
+}
 
 
 
@@ -966,13 +940,13 @@ int	__starlet$pattern_match	(
 {
 int done = FALSE, matched_to_eos = FALSE;
 
-	while((*pattern$ != '\0') && (!done) && ( ((*str$=='\0') && ( (*pattern$==WILD_STAR)) ) || (*str$!='\0')) )
+	while( (*pattern$ != '\0') && (!done) && ( ((*str$=='\0') && ( (*pattern$==WILD_STAR)) ) || (*str$!='\0')) )
 		{
 		switch (*pattern$)
 			{
 			case WILD_STAR:
 				pattern$++;
-				matched_to_eos=FALSE;
+				matched_to_eos = FALSE;
 				while ( (*str$ != '\0') && (! ( matched_to_eos = __starlet$pattern_match( str$++, pattern$))));
 
 				if ( matched_to_eos )
@@ -1009,6 +983,7 @@ int done = FALSE, matched_to_eos = FALSE;
 /******************* end of C_STR$pattern_match *******************/
 
 
+#ifndef	WIN32
 void	__starlet$traceback	(char *expr, int cond)
 {
 int j, nptrs;
@@ -1034,6 +1009,7 @@ char **strings;
 	exit(EXIT_FAILURE);
 }
 
+#endif
 
 
 #ifndef	WIN32

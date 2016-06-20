@@ -875,6 +875,7 @@ typedef struct _opts	{
 int	__starlet$getparams	(int, char *[], OPTS *);
 int	__starlet$readparams	(int, char *[], OPTS *);
 int	__starlet$readconfig	(char *, OPTS *);
+int	__starlet$showparams	(OPTS *	opts);
 
 int	__starlet$setlogfile	(const char *);
 int	__starlet$pattern_match	(char * str$, char * pattern$);

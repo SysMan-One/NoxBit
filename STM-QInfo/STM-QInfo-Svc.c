@@ -26,6 +26,9 @@
 *	31-MAR-2016	RRL	Removed unused structures/objects definitions, some cosmetic code reorganazing.
 *	 4-APR-2016	RRL	Recoding parallel access by using RW locks;
 *				changed tiget() to performs localy maintained 'since';
+*	30-MAY-2016	RRL	Changed listener() routine to start threads as DETACHED.;
+*				added signal handler to correct shutdown the process;
+*				fixed a logic bug in the chkparams() with the path validation.
 *
 *--
 */
@@ -54,6 +57,7 @@
 #include	<poll.h>
 #include	<pthread.h>
 #include	<malloc.h>
+#include	<signal.h>
 
 #endif
 
@@ -129,8 +133,12 @@ static	int	icmp	(
 }
 
 
+#if 0
+
 #pragma	pack	(push)
 #pragma	pack	(1)
+
+
 
 struct natpmp_request {
 	u_int8_t		 version;
@@ -159,8 +167,6 @@ struct natpmp_response {
 };
 
 #pragma	pack	(pop)
-
-#if 0
 
 int	__nat_pmp_addmap	(void)
 {
@@ -244,7 +250,10 @@ int	chkparams	(void)
 	 * Check and add path separator at end of directory specification
 	 */
 	if ( spool.sts[spool.len - 1] != __PATH_SEPARATOR )
-		spool.sts[spool.len++] = __PATH_SEPARATOR;
+		{
+		spool.sts[spool.len++]	= __PATH_SEPARATOR;
+		spool.sts[spool.len]	= '\0';
+		}
 
 	dbthreads	= $MAX(1, dbthreads);
 
@@ -332,7 +341,7 @@ struct sockaddr_in lsock;
 	 */
 	{
 	static const char	urlfmt [] = "GET /%s"
-			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&hash='%.*s' HTTP/1.1\r\n"
+			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&dig='%.*s' HTTP/1.1\r\n"
 			"Host: %s\r\n"
 			"User-Agent: QInfo X-01\r\n\r\n";
 
@@ -1118,8 +1127,12 @@ int	status, sd;
 struct pollfd pfd = {*chan, POLLIN, 0};
 struct sockaddr_in rsock;
 pthread_t	ptid;
+pthread_attr_t tattr;
 
 	$TRACE("Starting listener sd = %d ...", pfd.fd);
+
+	status = pthread_attr_init (&tattr);
+	status = pthread_attr_setdetachstate (&tattr, PTHREAD_CREATE_DETACHED);
 
 	while ( !exit_flag )
 		{
@@ -1177,7 +1190,7 @@ pthread_t	ptid;
 		/*
 		 * Start incomming connection listener ...
 		 */
-		if ( status = pthread_create(&ptid, NULL, processor, sd))
+		if ( status = pthread_create(&ptid, &tattr, processor, sd))
 			{
 			$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 			$LOG(STS$K_ERROR, "Cannot create processor thread for  %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
@@ -1479,13 +1492,19 @@ struct sockaddr_in lsock = {0};
 }
 
 
+void	sig_handler (int signo)
+{
+	if ( (signo == SIGTERM) || (signo == SIGINT) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+}
+
+
 int	main (int argc, char **argv)
 {
 int	status, lsd = 0, i;
 struct sockaddr_in	lsock;
-pthread_t ltid, ctid, stid;
+pthread_t ltid = {0}, ctid, stid;
 struct __stats curstats = {0}, oldstats = {0};
-
 
 //	__nat_pmp_addmap();
 
@@ -1527,6 +1546,14 @@ struct __stats curstats = {0}, oldstats = {0};
 		return	$LOG(STS$K_FATAL, "Error initialization.");
 
 	/*
+	 * Establishning a signals handler
+	 */
+	if ( (status = signal(SIGTERM, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (status = signal(SIGINT, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+
+	/*
 	 * Start incomming connection listener ...
 	 */
 	 if ( status = pthread_create(&ltid, 0, listener, &lsd))
@@ -1561,10 +1588,10 @@ struct __stats curstats = {0}, oldstats = {0};
 		curstats = __stats;
 
 		$LOG(STS$K_INFO, " - Subs - | - Pubs - | - TIput -| - TIget -| StartCID | -RegCID- | - Auth - |");
+
 		$LOG(STS$K_INFO, "%10u|%10u|%10u|%10u|%10u|%10u|%10u|",
 			curstats.subscribers, curstats.publishers, curstats.reqs_tiput, curstats.reqs_tiget, curstats.reqs_startcid,
 			curstats.reqs_regcid, curstats.reqs_auth);
-
 
 		$LOG(STS$K_INFO, "%+10d|%+10d|%+10d|%+10d|%+10d|%+10d|%+10d|",
 			curstats.subscribers - oldstats.subscribers, curstats.publishers - oldstats.publishers,
@@ -1575,19 +1602,17 @@ struct __stats curstats = {0}, oldstats = {0};
 		oldstats= curstats;
 		}
 
-	 /*
-	  * Wait for exiting threads ...
-	  */
-	 if ( status = pthread_join (ltid, NULL ))
-		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+	$LOG(STS$K_INFO, "Stopping ...");
 
-	/*
-	 *
-	 */
 	_stmqr$shut(lsd);
+
+	/* Wait for exiting threads ... */
+	if ( ltid && (status = pthread_join (ltid, NULL)) )
+		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+
 	__db_shut();
 
-	return	1;
+	return	$LOG(STS$K_INFO, "Program stop.");
 }
 
 
