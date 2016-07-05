@@ -48,6 +48,7 @@
 *	 4-APR-2016	RRL	Changes in the options processing stuff. Some code cleaning.
 *	31-MAY-2016	RRL	Added signal handler to correct shutdown the process;
 *				fixed a logic bug in the chkparams() with the path validation.
+*	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
 *
 *--
 */
@@ -100,6 +101,7 @@ ASC		flog = {0},	/* Log file name				*/
 		spool = {$ASCINI("/tmp/")};
 
 unsigned	trace = 0,	/* Produce extensible diagnostic output		*/
+		logsize = 0,		/* A limit log file size in octets		*/
 		seeder = 1;	/* Start in seeder mode				*/
 time_t		rescan = 13;	/* An interval to rescan .torrent files		*/
 
@@ -109,7 +111,9 @@ time_t		rescan = 13;	/* An interval to rescan .torrent files		*/
 OPTS	optstbl [] = {
 		{$ASCINI("config"),	NULL,	0,				OPTS$K_CONF},
 
-		{$ASCINI("log"),	&flog, sizeof(flog.sts),		OPTS$K_STR},
+		{$ASCINI("logfile"),	&flog, sizeof(flog.sts),		OPTS$K_STR},
+		{$ASCINI("logsize"),	&logsize,	0,			OPTS$K_INT},
+
 		{$ASCINI("spool"),	&spool, sizeof(spool.sts),		OPTS$K_STR},
 		{$ASCINI("trace"),	&trace, sizeof(trace),			OPTS$K_OPT},
 		{$ASCINI("rescan"),	&rescan, sizeof(rescan),		OPTS$K_INT},
@@ -540,6 +544,14 @@ std::deque<alert*> alerts;
 #endif
 	s.set_settings(settings);
 
+	{
+	char spid[32];
+
+	sprintf(spid, "%08x STM-Pusher", getpid());
+	peer_id	pid (spid);
+	s.set_peer_id (pid);
+	}
+
 	/*
 	 * Establishning a signals handler
 	 */
@@ -561,6 +573,10 @@ std::deque<alert*> alerts;
 	while ( !exit_flag )
 		{
 		for (status = rescan + 3; status = ::sleep(status); );
+
+		/* Rewind logfile ... */
+		__starlet$rewindlogfile(logsize);
+
 
 		if ( trace )
 			{
@@ -591,6 +607,5 @@ std::deque<alert*> alerts;
 	 if ( status = pthread_join (stid, NULL ))
 		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-
-	 return	$LOG(STS$K_INFO, "Stop, exit_flag = %d", exit_flag);
+	 return	$LOG(STS$K_INFO, "Stop program, exit_flag = %d", exit_flag);
 }

@@ -80,6 +80,8 @@
 *				addded a sending TI after reconnection to the QI-node;
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the open_http_stream ();
 *	 9-JUN-2016	RRL	Limit adjastment of the chunk size by lower and upper limits.
+*	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
+*	29-JUN-2016	RRL	Added logic into the regcom() to check and publish TI at interval basis.
 *
 *
 *--
@@ -148,7 +150,9 @@ ASC		logfile = {0},		/* STDOUT is the default output device		*/
 unsigned	bitrate = 512000,	/* A stream bitrate and chunk size in bytes	*/
 		chunksz,
 		filesz,			/* A single file size = bitrate * filedt	*/
-		trace = 1;		/* Produce extensible diagnostic output		*/
+		trace = 0,		/* Produce extensible diagnostic output		*/
+		logsize = 0;		/* A limit log file size in octets		*/
+
 
 time_t		keep = STMS$K_MINDELTA * 2,/* A time to keep stream			*/
 		chunkdt = STMS$K_MINDELTA,/* A duration of video fragment in the chunk,	*/
@@ -168,33 +172,36 @@ unsigned	cid,			/* Channel Id					*/
 		uid;			/* User Id					*/
 
 					/* Local Torrent Trecker to be as first announcer*/
-ASC		ltt = {$ASCINI("http://217.12.199.132:2710/announce")};
+ASC		ltt = {$ASCINI("http://217.12.199.132:2710/announce")},
+		ttlist = {0};
 
 time_t		rtt = 13;		/* ReTry Time - an interval in second to reconnect*/
 					/* to the 'source' after drop of connection	*/
 int		stype = STMS$K_SRCHTTP;	/* HTTP - 0, UDP Multicast - 1			*/
 
 OPTS	optstbl [] = {
-	{$ASCINI("config"),	NULL,		0,	OPTS$K_CONF},
+	{$ASCINI("config"),	NULL,		0,			OPTS$K_CONF},
 
-	{$ASCINI("trace"),	&trace,		0,	OPTS$K_OPT},
-	{$ASCINI("log"),	&logfile,	sizeof(logfile.sts),	OPTS$K_STR},
+	{$ASCINI("trace"),	&trace,		0,			OPTS$K_OPT},
+	{$ASCINI("logfile"),	&logfile,	sizeof(logfile.sts),	OPTS$K_STR},
+	{$ASCINI("logsize"),	&logsize,	0,			OPTS$K_INT},
 
 	{$ASCINI("source"),	&source,	sizeof(source.sts),	OPTS$K_STR},
 	{$ASCINI("spool"),	&spool,		sizeof(spool.sts),	OPTS$K_STR},
-	{$ASCINI("cid"),	&cid,		0,	OPTS$K_INT},
-	{$ASCINI("bitrate"),	&bitrate,	0,	OPTS$K_INT},
-	{$ASCINI("chunkdt"),	&chunkdt,	0,	OPTS$K_INT},
-	{$ASCINI("chunksz"),	&chunksz,	0,	OPTS$K_INT},
+	{$ASCINI("cid"),	&cid,		0,			OPTS$K_INT},
+	{$ASCINI("bitrate"),	&bitrate,	0,			OPTS$K_INT},
+	{$ASCINI("chunkdt"),	&chunkdt,	0,			OPTS$K_INT},
+	{$ASCINI("chunksz"),	&chunksz,	0,			OPTS$K_INT},
 
-	{$ASCINI("keep"),	&keep,		0,	OPTS$K_INT},
-	{$ASCINI("filedt"),	&filedt,	0,	OPTS$K_INT},
+	{$ASCINI("keep"),	&keep,		0,			OPTS$K_INT},
+	{$ASCINI("filedt"),	&filedt,	0,			OPTS$K_INT},
 	{$ASCINI("ltt"),	&ltt,		sizeof(ltt.sts),	OPTS$K_STR},
 
 	{$ASCINI("reghost"),	&reghost,	sizeof(reghost.sts),	OPTS$K_STR},
 
-	{$ASCINI("uid"),	&uid,		0,	OPTS$K_INT},
+	{$ASCINI("uid"),	&uid,		0,			OPTS$K_INT},
 	{$ASCINI("pass"),	&pass,		sizeof(pass.sts),	OPTS$K_STR},
+	{$ASCINI("ttlist"),	&ttlist,	sizeof(ttlist.sts),	OPTS$K_STR},
 
 	OPTS_NULL
 };
@@ -208,10 +215,11 @@ char	hash[STMS$K_MAXCHUNKS + 5] [SHA_DIGEST_LENGTH],	/* Piece hashes	*/
 	tibuf[STMS$K_MAXTILEN],		/* Torrent Info	as is	*/
 	ti[STMQR$ATTR_TILEN];		/* Torrent Info	as is	*/
 unsigned short tilen;
+unsigned tiseq = 0;			/* A TI sequence number	*/
 
-					/* Mutex and condition variables has been used
-					 * for signaling that new TI is ready to send
-					 * to registry host				*/
+					/* Mutex and condition variables has been used	*/
+					/* for signaling that new TI is ready to send	*/
+					/* to registry host				*/
 pthread_mutex_t	timtx = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t	ticond= PTHREAD_COND_INITIALIZER;
 
@@ -252,13 +260,13 @@ int	status, retlen = 0, fout, hlen;
 	retlen += sprintf(tibuf + retlen, "l");
 
 	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710/announce"));
+	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710"));
 
 	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710/announce"));
+	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710"));
 
-//	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://185.74.220.78:2710/announce"));
-//	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://192.168.2.171:2710/announce"));
+	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://185.74.220.78:2710"));
+	//retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://192.168.2.133:2710"));
 
 /*
 	while (announce_list++)
@@ -337,8 +345,9 @@ int	status, retlen = 0, fout, hlen;
 		$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 	else	{
 		memcpy(ti, tibuf, tilen = $MIN(retlen, STMQR$ATTR_TILEN));
+		$ATOMIC_INC(tiseq);	/* Increment serial number of the TI	*/
 
-		$TRACE("Made a TI copy, %d bytes.", tilen);
+		$TRACE("Made a TI copy, %d bytes, tiseq = %u", tilen, tiseq);
 
 		if ( status = pthread_cond_broadcast (&ticond) )
 			$LOG(STS$K_FATAL, "pthread_cond_broadcast() -> %d, errno = %d", status, errno);
@@ -1058,7 +1067,7 @@ int	status;
 STMQR_PDU pdu;
 ILE2	out [] = { {STMQR$ATTR_TINFO, tilen, ti}, $ILENULL};
 
-	$TRACE("  ->PutTI, CID=%d", cid);
+	$TRACE("  ->PutTI, CID=%d, tiseq = %u", cid, tiseq);
 
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_PUTI;
@@ -1182,8 +1191,9 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {_tmo, 0};
 struct sockaddr_in lsock;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 char	host[128], sport[32];
+unsigned	__tiseq = 0;
 
-	$LOG(STS$K_INFO, "Start Registry communication thread, reghost='%s' ... ", reghost);
+	$LOG(STS$K_INFO, "Start Registry communication thread, reghost='%s', _tmo = %d ... ", reghost, _tmo);
 
 	/*
 	 * QI = '172.16.1.24:3353'
@@ -1270,13 +1280,15 @@ char	host[128], sport[32];
 			continue;
 			}
 
-		if ( status == ETIMEDOUT )
+		if ( (status == ETIMEDOUT) && (__tiseq == tiseq) )
 			continue;
 
 		if ( status = pthread_mutex_lock(&timtx) )
 			$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 		else	{
 			status = qi_tiput(chan);
+
+			__tiseq = tiseq;
 
 			if ( pthread_mutex_unlock(&timtx) )
 				$LOG(STS$K_FATAL, "pthread_mutex_unlock(), errno = %d", errno);
@@ -1293,7 +1305,7 @@ char	host[128], sport[32];
 
 	_stmqr$shut(chan);
 
-	$LOG(STS$K_INFO, "Stop Registry communication thread. ");
+	$LOG(STS$K_INFO, "Stop Registry communication thread, exit_flag = %d", exit_flag);
 
 }
 
@@ -1371,6 +1383,9 @@ pthread_t rcvtid, regtid;
 		 * Sleep for chunk delta time
 		 */
 		for (status = STMS$K_MINDELTA; status = sleep(status); );
+
+		/* Rewind logfile ... */
+		__starlet$rewindlogfile(logsize);
 		}
 
 	/*
@@ -1379,5 +1394,8 @@ pthread_t rcvtid, regtid;
 	if ( status = pthread_join (rcvtid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	return	STS$K_SUCCESS;
+
+	status = $LOG(STS$K_INFO, "Stop programm. exit_flag = %d", exit_flag);
+	return	exit_flag ? exit_flag : status;
+
 }

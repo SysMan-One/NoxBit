@@ -29,6 +29,15 @@
 *	30-MAY-2016	RRL	Changed listener() routine to start threads as DETACHED.;
 *				added signal handler to correct shutdown the process;
 *				fixed a logic bug in the chkparams() with the path validation.
+*	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
+*	23-JUN-2016	RRL	Added handling of the STMQR$ATTR_TOKEN attribute.
+*	27-JUN-2016	RRL	Added &sn=<ip:port> to StartCID & LinkUID requests.
+*	29-JUN-2016	RRL	Improved communication error handling;
+*				ulimit -n 512000!
+*				sudo hping3 -c 10000 -d 120 -S -w 64 --flood 185.74.220.78 -p 3564
+*	30-JUN-2016	RRL	Fixed error with getpeername()  on the closed TCP-connection.
+*	 1-JUN-2016	RRL	Set idletmo to non-zero value to prevent infinity loooping in the processor().
+*
 *
 *--
 */
@@ -67,7 +76,7 @@
 #include	"STM-QInfo.h"
 
 static const int on	= 1,		/* Just ON option		*/
-		tmo	= 3;		/* Timeout in seconds for I/O, poll, select */
+		tmo	= 13;		/* Timeout in seconds for I/O, poll, select */
 
 volatile int	exit_flag = 0;
 					/* A mutex to sync access to the cids/streams
@@ -87,29 +96,32 @@ ASC	logfile = {0},			/* Log file name				*/
 	dbuser,	dbpass, dbaddr, dbname;
 
 unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
+	logsize = 0,			/* A limit log file size in octets		*/
 	maxstreams = 512,		/* A maximum served streams count		*/
 	dbport = 0,
 	dbthreads = 5,			/* A size of connections pool to DB Server	*/
-	idletmo = 0;			/* A max Idle loops for the client context	*/
+	idletmo = 3;			/* A max Idle loops for the client context	*/
 unsigned short	port = STMQR$K_PORT;	/* A TCP port number to listen on		*/
 
 
 OPTS	optstbl [] = {
 	{$ASCINI("config"),	NULL,	0,			OPTS$K_CONF},
 
-	{$ASCINI("log"),	&logfile, sizeof(logfile.sts),	OPTS$K_STR},
-	{$ASCINI("trace"),	&trace, sizeof(trace),		OPTS$K_OPT},
+	{$ASCINI("logfile"),	&logfile, sizeof(logfile.sts),	OPTS$K_STR},
+	{$ASCINI("logsize"),	&logsize,	0,		OPTS$K_INT},
+	{$ASCINI("trace"),	&trace,		0,		OPTS$K_OPT},
+
 	{$ASCINI("port"),	&port, sizeof(port),		OPTS$K_PORT},
 
-	{$ASCINI("maxstreams"),	&maxstreams, sizeof(maxstreams),OPTS$K_INT},
-	{$ASCINI("idletmo"),	&idletmo, sizeof(idletmo),	OPTS$K_INT},
+	{$ASCINI("maxstreams"),	&maxstreams, 0,			OPTS$K_INT},
+	{$ASCINI("idletmo"),	&idletmo, 0,			OPTS$K_INT},
 
 	{$ASCINI("dbuser"),	&dbuser, sizeof(dbuser.sts),	OPTS$K_STR},
 	{$ASCINI("dbpass"),	&dbpass, sizeof(dbpass.sts),	OPTS$K_STR},
 	{$ASCINI("dbaddr"),	&dbaddr, sizeof(dbaddr.sts),	OPTS$K_STR},
 	{$ASCINI("dbport"),	&dbport, sizeof(dbport),	OPTS$K_PORT},
 	{$ASCINI("dbname"),	&dbname, sizeof(dbname.sts),	OPTS$K_STR},
-	{$ASCINI("dbthreads"),	&dbthreads, sizeof(dbthreads),	OPTS$K_INT},
+	{$ASCINI("dbthreads"),	&dbthreads, 0,			OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -256,6 +268,8 @@ int	chkparams	(void)
 		}
 
 	dbthreads	= $MAX(1, dbthreads);
+	idletmo		- $MAX(1, idletmo);
+	idletmo		= $RANGE(idletmo, 1, idletmo);
 
 	return	STS$K_SUCCESS;
 }
@@ -266,7 +280,9 @@ int	reqbyurl(
 	unsigned	owner,
 	unsigned	cid,
 		ASC *	vtid,
-		ASC *	auth
+		ASC *	auth,
+		ASC *	token,
+struct sockaddr_in *	rsock
 		)
 
 {
@@ -274,6 +290,10 @@ int	status, port = 80, chan = 0, diglen = 0;
 char	proto[32] = {"http"}, host[255] = {0}, sport[32] ={0}, path[32] = "/", urlreq [ 1024 ], tmp[1024],
 	dig[128] = {0};
 struct sockaddr_in lsock;
+ASC	emptytoken = {0};
+
+	if ( !token )
+		token = &emptytoken;
 
 	/*
 	 * http://172.0.0.1/
@@ -329,7 +349,8 @@ struct sockaddr_in lsock;
 	/*
 	 * Sign request
 	 */
-	status = sprintf(tmp, "%.*s%d%d%.*s", $ASC(req), cid, uid, $ASC(vtid) );
+	status = sprintf(tmp, "%.*s%d%d%.*s%.*s%s:%u", $ASC(req), cid, uid, $ASC(vtid), $ASC(token),
+		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
 	$TRACE("p_data[0:%u] = '%.*s'", status, status, tmp);
 	diglen = sizeof(dig);
 	status = __db_signreq(owner, tmp, status, dig, &diglen);
@@ -341,11 +362,12 @@ struct sockaddr_in lsock;
 	 */
 	{
 	static const char	urlfmt [] = "GET /%s"
-			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&dig='%.*s' HTTP/1.1\r\n"
+			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&token='%.*s'&sn='%s:%u'&dig='%.*s' HTTP/1.1\r\n"
 			"Host: %s\r\n"
 			"User-Agent: QInfo X-01\r\n\r\n";
 
-	status = sprintf(urlreq, urlfmt, path, $ASC(req), cid, uid, $ASC(vtid), diglen, dig, host);
+	status = sprintf(urlreq, urlfmt, path, $ASC(req), cid, uid, $ASC(vtid), $ASC(token),
+		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), diglen, dig, host);
 
 	$TRACE("URL-encoded HTTP request[0:%u]='%*s'", status, status, urlreq);
 	}
@@ -358,12 +380,12 @@ struct sockaddr_in lsock;
 		status = $LOG(STS$K_ERROR, "Error send() to %s:%d, errno = %d", host, port, errno);
 	else	if ( 1 & (status = ___read_n_bytes (chan, 1533, tmp, 15)) )
 		{
-		$TRACE("HTTP status[0:%u]='%*s'", 15, 15, tmp);
+		$TRACE("HTTP status[0:%u]='%.*s'", 15, 15, tmp);
 
 		tmp[15] = '\0';
 
 		if ( 2 != sscanf( tmp, "%s %d", proto,  &status) )
-			status = $LOG(STS$K_ERROR, "Error parsing string '%s'", tmp);
+			status = $LOG(STS$K_ERROR, "Error parsing string '%.*s'", 15, tmp);
 		else	status = status == 200 ? SS$_NORMAL : SS$_CANCEL;
 		}
 
@@ -502,13 +524,22 @@ char	sid [ 64 ];
 	/*
 	 * Form Acccounting=Start
 	 */
-	sidlen = sprintf(sid, "%d:%x", chan, pthread_self() );
+	{
+	struct sockaddr_in saddr;
+	socklen_t slen = sizeof(saddr);
+
+
+	if ( status = getpeername(chan, &saddr, &slen ) )
+		$LOG(status, "[#%d] getpeername(%d) -> %d, errno = %d", chan, chan, status, errno);
+
+	sidlen = sprintf(sid, "%d:%x,%s:%d", chan, pthread_self(), inet_ntoa(saddr.sin_addr), ntohs(saddr.sin_port) );
 
 	$TRACE("UID=%d, CID=%d, SID[0:%u] = '%.*s'", uid, cid, sidlen, sidlen, sid);
 
 	if ( !(1 & __db_accntg (uid, cid, sidlen, sid, STMQR$ACCT_BSTART)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Accounting=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 			chan, uid, cid, sidlen, sidlen, sid);
+	}
 
 	return	SS$_NORMAL;
 }
@@ -545,7 +576,7 @@ ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
 	if ( status = pthread_rwlock_unlock (&pstm->tilock) )
 		status = $LOG(STS$K_FATAL, "[#%d] pthread_rwlock_unlock(&pstm->tilock) -> %d, errno = %d", chan, status, errno);
 
-	$TRACE("[#%d] %08x CID=%d <- PutTI[0:%u]='%.*s', since = %d", chan, pstm, pstm->cid, tilen, $MIN(32, tilen), ti, pstm->since);
+//	$TRACE("[#%d] %08x CID=%d <- PutTI[0:%u]='%.*s', since = %d", chan, pstm, pstm->cid, tilen, $MIN(32, tilen), ti, pstm->since);
 
 	/*
 	 * Send SUCCESS
@@ -557,7 +588,7 @@ ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 	}
 
-	return	SS$_NORMAL;
+	return	status;
 }
 
 
@@ -656,7 +687,7 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 	}
 
-	return	SS$_NORMAL;
+	return	status;
 }
 
 int	tiget	(
@@ -681,7 +712,7 @@ time_t	s = *since;
 //			pstm, pstm->cid, pstm->since, *since, pstm->tilen);
 
 		if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-			$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+			return $LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 
 		return	SS$_NORMAL;
 		}
@@ -695,10 +726,7 @@ time_t	s = *since;
 	else	{
 		ILE2	out []={{STMQR$ATTR_TINFO, pstm->tilen, pstm->ti}, $ILENULL };
 
-		//$TRACE("[#%d] %08x since = %d, TI[0:%u]='%.*s ...'", chan, pstm, *since, out[0].len, $MIN(16, out[0].len), out[0].ptr);
-
 		$TRACE("[#%d] %08x CID=%d -> GetTI[0:%u]='%.*s', since = %d", chan, pstm, pstm->cid, pstm->tilen, $MIN(32, pstm->tilen), pstm->ti, pstm->since);
-
 
 		status = _stmqr$ile2pdu(&pdu, &out, sizeof(pdu));
 
@@ -725,7 +753,8 @@ int	startcid	(
 		int		chan,
 		STMQR_PDU *	pdu,
 		unsigned	uid,
-		STMQR_STM **	pstm
+		STMQR_STM **	pstm,
+	struct sockaddr_in *	saddr
 		)
 {
 unsigned status, cid = 0;
@@ -779,7 +808,7 @@ STMQR_PDU	ppdu ;
 		{
 		const ASC	r = {$ASCINI("StartCID")};
 
-		if ( !(1 & (status = reqbyurl (&r, uid, _pstm->owner, cid, &vtid, &_pstm->auth))) )
+		if ( !(1 & (status = reqbyurl (&r, uid, _pstm->owner, cid, &vtid, &_pstm->auth, NULL, saddr))) )
 			{
 			ppdu.len = 0;
 			ppdu.code = $LOG(STS$K_FATAL, "[#%d] Authorization check error UID=%d CID=%d", chan, uid, cid);
@@ -805,31 +834,41 @@ STMQR_PDU	ppdu ;
 	/*
 	 * From Acccounting=startcid
 	 */
-	sidlen = sprintf(sid, "%d:%x", chan, pthread_self() );
+	{
+	struct sockaddr_in saddr;
+	socklen_t slen = sizeof(saddr);
+
+	if ( status = getpeername(chan, &saddr, &slen ) )
+		$LOG(status, "[#%d] getpeername(%d) -> %d, errno = %d", chan, chan, status, errno);
+
+	sidlen = sprintf(sid, "%d:%x,%s:%d", chan, pthread_self(), inet_ntoa(saddr.sin_addr), ntohs(saddr.sin_port) );
 
 	$TRACE("UID=%d, CID=%d, VTID[0:%u] = '%.*s', SID[0:%u] = '%.*s'", uid, cid, $ASCLEN(&vtid), $ASC(&vtid), sidlen, sidlen, sid);
 
 	if ( !(1 & __db_accntg (uid, cid, sidlen, sid, STMQR$ACCT_START)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Accounting=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 			chan, uid, cid, sidlen, sidlen, sid);
+	}
 
 	*pstm = _pstm;
 
-	return	status;
+	return	SS$_NORMAL;
 }
 
 
 int	linkuid	(
 		int		chan,
 		STMQR_PDU *	pdu,
-		unsigned	uid
+		unsigned	uid,
+	struct sockaddr_in *	saddr
 		)
 {
 unsigned status, cid = 0;
-short	cidlen = 0, vtidlen = 0;
-ASC	vtid;
+short	cidlen = 0, vtidlen = 0, toklen = 0;
+ASC	vtid = {0}, token = {0};
 ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
 			{STMQR$ATTR_VTID, sizeof(vtid.sts), vtid.sts, &vtidlen},
+			{STMQR$ATTR_TOKEN, sizeof(token.sts), token.sts, &toklen},
 			$ILENULL };
 STMQR_CID * pcid = NULL;
 STMQR_STM * pstm = NULL;
@@ -839,6 +878,8 @@ STMQR_PDU	ppdu ;
 	status = _stmqr$pdu2ile(pdu, in_items);
 	cid = ntohl(cid);
 	$ASCLEN(&vtid) = (unsigned char) vtidlen;
+	$ASCLEN(&token) = (unsigned char) toklen;
+
 
 	if ( !cidlen || !cid )
 		return	$LOG(STS$K_FATAL, "[#%d] No CID in request", chan);
@@ -873,13 +914,13 @@ STMQR_PDU	ppdu ;
 	if ( $ASCLEN(&pstm->auth) )
 		{
 		ASC	r = {$ASCINI("LinkUID")};
-		status = reqbyurl (&r, uid, pstm->owner, cid, &vtid, &pstm->auth);
+		status = reqbyurl (&r, uid, pstm->owner, cid, &vtid, &pstm->auth, &token, saddr);
 		}
 
 	ppdu.len = 0;
 	ppdu.code = SS$_NORMAL;
 
-	$TRACE("UID=%d, CID=%d, Auth='%.*s'", uid, cid, $ASC( &pstm->auth) );
+	$TRACE("UID=%d, CID=%d, Token='%.*s, Auth='%.*s'", uid, cid, $ASC(&token), $ASC( &pstm->auth) );
 
 	if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
@@ -892,21 +933,26 @@ STMQR_PDU	ppdu ;
 
 void	processor	(int chan)
 {
-int	status, uid = 0, idle = 0, bcast = 0, quit = 0;
+int	status, uid = 0, idle = 0, bcast = 0, quit = 0, _tmo = tmo;
 time_t	since = 0;
 struct pollfd pfd = {chan, POLLIN, 0};
 STMQR_PDU	pdu;
 STMQR_STM *	pstm = NULL;
 char	nonce[SHA_DIGEST_LENGTH];
+struct sockaddr_in saddr;
+socklen_t slen = sizeof(saddr);
+
+	if ( status = getpeername(chan, &saddr, &slen ) )
+		$LOG(STS$K_ERROR, "[#%d] getpeername(%d) -> %d, errno = %d", chan, chan, status, errno);
 
 	status = initauth(pfd.fd, nonce, sizeof(nonce));
 	$TRACE("[#%d] Starting session. Sent initial attributes for authentication ...", pfd.fd);
 
 	while ( (!exit_flag) && (!quit) )
 		{
-		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, _tmo * 1000)) )
 			{
-			status = $LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
+			quit = $LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
 			break;
 			}
 		else if ( !pfd.revents )
@@ -914,17 +960,21 @@ char	nonce[SHA_DIGEST_LENGTH];
 			/* Check Idle loops counter	*/
 			if ( idletmo && (idle > idletmo) )
 				{
-				$LOG(STS$K_ERROR, "[#%d] Idle timeout has been reached, stop session.", pfd.fd);
+				quit = $LOG(STS$K_ERROR, "[#%d] Idle timeout's (%d seconds) has been reached %d times, stop session.", pfd.fd, _tmo, idletmo);
 				break;
 				}
 
+			//$TRACE("#%d, pol() -> status = %d, .revents = %d, idle = %d, idletmo = %d", chan, status, pfd.revents, idle, idletmo);
+
+			idle++;
 			continue;
 			}
 		else if( !(pfd.revents & POLLIN) )
 			{
-			status = $LOG(STS$K_ERROR, "pool(%d) -> .revents = %08x", pfd.fd, pfd.revents);
+			quit = $LOG(STS$K_ERROR, "pool(%d) -> .revents = %08x", pfd.fd, pfd.revents);
 			break;
 			}
+//		else	$TRACE("#%d, pol() -> status = %d, .revents = %d, idle = %d, idletmo = %d", chan, status, pfd.revents, idle, idletmo);
 
 		/* Reset Idle loops counter	*/
 		idle = 0;
@@ -963,14 +1013,14 @@ char	nonce[SHA_DIGEST_LENGTH];
 					{
 					if ( 1 & (status = chkauth( pfd.fd, nonce, sizeof(nonce), &pdu, &uid)) )
 						$LOG(STS$K_SUCCESS, "[#%d] Open session for UID=%d.", pfd.fd, uid);
-					else	uid = 0;
+					else	quit = status;
 					}
 				else	{
 					pdu.len = 0;
-					pdu.code = $LOG(STS$K_INFO, "[#%d] Ignore ReAuthentication request for UID=%d.", pfd.fd, uid);
+					pdu.code = $LOG(STS$K_INFO, "[#%d] Auth: Ignore ReAuthentication request for UID=%d.", pfd.fd, uid);
 
 					if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-						$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+						quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 					}
 
 				break;
@@ -994,11 +1044,14 @@ char	nonce[SHA_DIGEST_LENGTH];
 					}
 				else	{
 					pdu.len = 0;
-					pdu.code = $LOG(STS$K_WARN, "[#%d] Ignore ReRegistration CID=%d request for UID=%d.", pfd.fd, pstm->cid, uid);
+					pdu.code = $LOG(STS$K_WARN, "[#%d] RegCID: Ignore ReRegistration CID=%d request for UID=%d.", pfd.fd, pstm->cid, uid);
 
 					if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-						$LOG(status, "[#%d] Error sending PDU, errno = %d", pfd.fd, errno);
+						quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", pfd.fd, errno);
 					}
+
+				/* Set a I/O timeout to 60 seconds espessialy for broadcaster */
+				_tmo = 60;
 
 				break;
 
@@ -1012,21 +1065,17 @@ char	nonce[SHA_DIGEST_LENGTH];
 					status = tiput(pfd.fd, &pdu, pstm);
 				else	{
 					pdu.len	= 0;
-					pdu.code = $LOG(STS$K_ERROR, "[#%d] No stream has bound to UID=%d", pfd.fd, uid);
+					pdu.code = $LOG(STS$K_ERROR, "[#%d] PutTI: No stream has bound to UID=%d", pfd.fd, uid);
 
 					if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-						$LOG(status, "[#%d] Error sending PDU, errno = %d", pfd.fd, errno);
+						quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", pfd.fd, errno);
 					}
 				break;
 
 
-
-
-
-
 			/* Client related requests	*/
 			case	STMQR$REQ_LINKUID:
-				if  ( !(1 & (status = linkuid(pfd.fd, &pdu, uid))) )
+				if  ( !(1 & (status = linkuid(pfd.fd, &pdu, uid, &saddr))) )
 					$LOG(status, "[#%d] Error processing LinkID for UID=%d, errno = %d", chan, uid, errno);
 				break;
 
@@ -1035,7 +1084,7 @@ char	nonce[SHA_DIGEST_LENGTH];
 
 				if ( !bcast )
 					{
-					if  ( !(1 & (status = startcid(pfd.fd, &pdu, uid, &pstm))) )
+					if  ( !(1 & (status = startcid(pfd.fd, &pdu, uid, &pstm, &saddr))) )
 						$LOG(status, "[#%d] Error processing StartCID for UID=%d, errno = %d", chan, uid, errno);
 					else	__stats.subscribers++;
 					}
@@ -1044,7 +1093,7 @@ char	nonce[SHA_DIGEST_LENGTH];
 					pdu.code = $LOG(STS$K_WARN, "[#%d] Ignore illegal StartCID request for UID=%d.", pfd.fd, uid);
 
 					if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-						$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+						quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 					}
 
 				since = 0;
@@ -1059,16 +1108,16 @@ char	nonce[SHA_DIGEST_LENGTH];
 					pdu.code = $LOG(STS$K_WARN, "[#%d] Ignore illegal GetTI request for UID=%d.", pfd.fd, uid);
 
 					if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-						$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+						quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 					}
 				else if ( pstm )
 					status = tiget(pfd.fd, pstm, &since);
 				else	{
 					pdu.len = 0;
-					pdu.code = $LOG(STS$K_ERROR, "[#%d] No stream has bound to UID=%d", chan, uid);
+					pdu.code = $LOG(STS$K_ERROR, "[#%d] GetTI: No stream has bound to UID=%d", chan, uid);
 
 					if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-						$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+						quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 					}
 				break;
 
@@ -1077,11 +1126,11 @@ char	nonce[SHA_DIGEST_LENGTH];
 				break;
 
 			default:{
-				pdu.code = $LOG(STS$K_ERROR, "[#%d] Got PDU with unrecognized .code = %d, .len = %d", chan, pdu.code, pdu.len);
+				pdu.code = quit = $LOG(STS$K_ERROR, "[#%d] Got PDU with unrecognized .code = %d, .len = %d", chan, pdu.code, pdu.len);
 				pdu.len = 0;
 
 				if  ( !(1 & (status = _stmqr$send_pdu (chan, &pdu))) )
-					$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+					quit = $LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
 				}
 
 				break;
@@ -1089,12 +1138,13 @@ char	nonce[SHA_DIGEST_LENGTH];
 		}
 
 	/*
-	 * From Acccounting=Stop
+	 * Form Acccounting=Stop
 	 */
 	if (pstm )
 		{
 		char sid [ 96 ];
-		status = sprintf(sid, "%d:%x", chan, pthread_self() );
+
+		status = sprintf(sid, "%d:%x,%s:%d", chan, pthread_self(), inet_ntoa(saddr.sin_addr), ntohs(saddr.sin_port) );
 
 		if ( !(1 & __db_accntg (uid, pstm->cid, status, sid, !bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP)) )
 			$LOG(STS$K_FATAL, "[#%d] Accounting=Stop error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
@@ -1109,7 +1159,7 @@ char	nonce[SHA_DIGEST_LENGTH];
 	/*
 	 * Shutdown context, return context into the free pool
 	 */
-	$LOG(STS$K_INFO, "[#%d] Stop session. status = %d, exit_flag = %d", pfd.fd, status, exit_flag);
+	$LOG(STS$K_INFO, "[#%d] Stop session. status = %d, exit_flag = %d, quit = %d", pfd.fd, status, exit_flag, quit);
 	_stmqr$shut(pfd.fd);
 }
 
@@ -1129,7 +1179,7 @@ struct sockaddr_in rsock;
 pthread_t	ptid;
 pthread_attr_t tattr;
 
-	$TRACE("Starting listener sd = %d ...", pfd.fd);
+	$LOG(STS$K_INFO, "Starting listener on sd = %d ...", pfd.fd);
 
 	status = pthread_attr_init (&tattr);
 	status = pthread_attr_setdetachstate (&tattr, PTHREAD_CREATE_DETACHED);
@@ -1141,7 +1191,7 @@ pthread_attr_t tattr;
 		 */
 		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
 			{
-			$LOG(STS$K_ERROR, "poll() -> %d", errno);
+			exit_flag = $LOG(STS$K_ERROR, "poll() -> %d", errno);
 			return;
 			}
 		else if ( !pfd.revents )
@@ -1158,14 +1208,14 @@ pthread_attr_t tattr;
 		 */
 		status = sizeof(rsock);
 		if ( ( sd = accept(pfd.fd, (struct sockaddr*)&rsock, &status) ) == -1 )
-			$LOG(STS$K_FATAL, "accept (%d) -> %d", pfd.fd, errno);
+			exit_flag = $LOG(STS$K_FATAL, "accept (%d) -> %d", pfd.fd, errno);
 
 		/*
 		 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 		 */
 		if ( 0 > fcntl(sd, F_SETFL, O_NONBLOCK) )
 			{
-			$LOG(STS$K_ERROR, "fcntl(%d, O_NONBLOCK) -> %d", sd, errno);
+			exit_flag = $LOG(STS$K_ERROR, "fcntl(%d, O_NONBLOCK) -> %d", sd, errno);
 			close(sd);
 
 			continue;
@@ -1198,6 +1248,8 @@ pthread_attr_t tattr;
 			close(sd);
 			}
 		}
+
+	$LOG(STS$K_INFO, "Stop listener on sd = %d, exit_flag = %d", pfd.fd, exit_flag);
 }
 
 
@@ -1522,6 +1574,10 @@ struct __stats curstats = {0}, oldstats = {0};
 	if ( $ASCLEN(&logfile) )
 		__starlet$setlogfile($ASCPTR(&logfile));
 
+
+	__starlet$showparams(optstbl);
+
+
 	/*
 	 *  Initialize DB-connections pool
 	 */
@@ -1585,6 +1641,7 @@ struct __stats curstats = {0}, oldstats = {0};
 		 */
 		for (status = 7; status = sleep(status); );
 
+#if 0
 		curstats = __stats;
 
 		$LOG(STS$K_INFO, " - Subs - | - Pubs - | - TIput -| - TIget -| StartCID | -RegCID- | - Auth - |");
@@ -1600,9 +1657,14 @@ struct __stats curstats = {0}, oldstats = {0};
 			curstats.reqs_regcid - oldstats.reqs_regcid, curstats.reqs_auth - oldstats.reqs_auth);
 
 		oldstats= curstats;
+#endif
+
+
+		/* Rewind logfile ... */
+		__starlet$rewindlogfile(logsize);
 		}
 
-	$LOG(STS$K_INFO, "Stopping ...");
+	$LOG(STS$K_INFO, "exit_flag = %d, stopping...", exit_flag);
 
 	_stmqr$shut(lsd);
 

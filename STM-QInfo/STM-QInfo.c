@@ -307,13 +307,14 @@ inline	int ___read_n_bytes
 			)
 {
 int	status, retrycount = 13, restbytes = bufsz;
+
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
 #else
 fd_set	fds;
 struct timeval	tmos;
-
 #endif
+
 	for ( retrycount = 13; bufsz && retrycount; )
 		{
 		/*
@@ -353,6 +354,7 @@ struct timeval	tmos;
 		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
 #endif
 			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, requested %d bytes, rest %d bytes", sd, errno, bufsz, restbytes);
+
 		retrycount--;
 		}
 
@@ -437,10 +439,9 @@ int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
 	pdu->code= htonl(pdu->code);
 
 	if ( (status = send(chan, pdu, len, 0 )) != len )
-		status = $LOG(STS$K_ERROR, "send(%d, %d from %d bytes) -> %d", chan, status, len, errno);
-	else	status = STS$K_SUCCESS;
+		return	$LOG(STS$K_ERROR, "send(%d, %d from %d bytes) -> %d", chan, status, len, errno);
 
-	return	status;
+	return	STS$K_SUCCESS;
 }
 
 

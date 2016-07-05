@@ -49,6 +49,8 @@
 **				__starlet$uncomment() - removes comments;
 **	19-APR-2016	RRL	Added __starlet$collapse() - Removes all spaces or tabs;
 **				added source string length checking into the __starlet$trim ();
+**	21-JUN-2016	RRL	Correct the "pack ()" to "pack (1)";
+**				added declaration of the __starlet$rewindlogfile (int) routine.
 **
 */
 
@@ -66,7 +68,6 @@
 extern "C" {
 #endif
 
-
 #ifndef	__MODULE__
 #define	__MODULE__	NULL
 #endif
@@ -75,7 +76,6 @@ extern "C" {
 #include	<assert.h>
 #include	<time.h>
 #include	<ctype.h>
-
 
 #include	"ssdef.h"
 #include	"libdef.h"
@@ -94,13 +94,8 @@ extern "C" {
 #define	$ARRSZ(a)	(sizeof(a)/sizeof(a[0]))
 
 
-
-
 #pragma	pack	(push)
-#pragma	pack	()
-
-
-
+#pragma	pack	(1)
 
 
 #if WIN32
@@ -878,6 +873,7 @@ int	__starlet$readconfig	(char *, OPTS *);
 int	__starlet$showparams	(OPTS *	opts);
 
 int	__starlet$setlogfile	(const char *);
+int	__starlet$rewindlogfile	(int);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
 
 

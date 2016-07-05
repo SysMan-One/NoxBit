@@ -22,6 +22,7 @@
 *  Modification history:
 *	15-MAR-2016	RRL	Added TMQR$REQ_PUTI,
 *	31-MAR-2016	RRL	Removed unused structures/objects definitions.
+*	23-JUN-2016	RRL	Added STMQR$ATTR_TOKEN to carry token attrubute from bcaster to QI and bcaster.
 *
 *--
 */
@@ -57,6 +58,8 @@ extern "C" {
 #define	STMQR$ATTR_TINFO	8
 #define	STMQR$ATTR_TILEN	4096
 #define	STMQR$ATTR_AUTH		9
+#define	STMQR$ATTR_TOKEN	10
+
 
 #define	STMQR$ACCT_START	1
 #define	STMQR$ACCT_STOP		2
