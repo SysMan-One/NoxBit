@@ -80,8 +80,10 @@
 *				addded a sending TI after reconnection to the QI-node;
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the open_http_stream ();
 *	 9-JUN-2016	RRL	Limit adjastment of the chunk size by lower and upper limits.
-*	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
-*	29-JUN-2016	RRL	Added logic into the regcom() to check and publish TI at interval basis.
+*	21-JUN-2016	RRL	Added CLI option 'logsize', rename 'log' to 'logfile'.
+*	29-JUN-2016	RRL	Added logic into the regcomm() to check and publish TI at interval basis.
+*	 6-JUL-2016	RRL	Added /TTLIST=<Torrent Tracker URL list> to designate optional BT Trackers;
+*				changed make_torrinfo () to reduce remaking statical part of TI.
 *
 *
 *--
@@ -238,6 +240,8 @@ int	make_torrinfo	(
 			)
 {
 int	status, retlen = 0, fout, hlen;
+static	char	tiprolog[1024];
+static	short tiprolen = 0;
 
 	/*
 	* Create torrent file ...
@@ -249,41 +253,72 @@ int	status, retlen = 0, fout, hlen;
 	chmod(tfspec, fileprot);
 
 	/*
-	* First announcer
-	*/
-	retlen = sprintf(tibuf, "d8:announce%u:%.*s", $ASCLEN(&ltt), $ASC(&ltt) );
-
-	/*
-	 * Optional list of announcers
+	 * At first run we make a statical part of the Torrent Info
 	 */
-	retlen += sprintf(tibuf + retlen, "13:announce-list");
-	retlen += sprintf(tibuf + retlen, "l");
+	if ( !tiprolen )
+		{
+		/*
+		* First announcer
+		*/
+		retlen = sprintf(tibuf, "d8:announce%u:%.*s", $ASCLEN(&ltt), $ASC(&ltt) );
 
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710"));
+		/*
+		 * Optional list of announcers
+		 */
+		retlen += sprintf(tibuf + retlen, "13:announce-list");
+		retlen += sprintf(tibuf + retlen, "l");
 
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710"));
+#if 0
+		retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("http://217.12.199.132:2710/announce"));
+		retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://217.12.199.132:2710"));
 
-	retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://185.74.220.78:2710"));
-	//retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://192.168.2.133:2710"));
+		retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("http://50.7.134.141:2710/announce"));
+		retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://50.7.134.141:2710"));
 
-/*
-	while (announce_list++)
-		retlen += sprintf(tibuf + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
-*/
+		retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://185.74.220.78:2710"));
+		//retlen += sprintf(tibuf + retlen, "l%u:%se", $ASCINI("udp://192.168.2.133:2710"));
+#endif
 
-	retlen += sprintf(tibuf + retlen, "e");
+		{
+		char *tt = NULL, *ctx = NULL;
+
+		while ( tt = strtok_r(ctx ? NULL : $ASCPTR(&ttlist), ",", &ctx) )
+			{
+			$TRACE("tt = '%s'", tt);
+			retlen += sprintf(tibuf + retlen, "l%u:%se", strlen(tt), tt);
+
+			}
+		}
+
 
 	/*
-	 * Comments ... - no comments
+		while (announce_list++)
+			retlen += sprintf(tibuf + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
 	*/
-	retlen += sprintf(tibuf + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
 
-	/*
-	 * Hmm ... place for us ...
-	 */
-	retlen += sprintf(tibuf + retlen, "10:created by%u:%s", $ASCINI("by StarLet Team P2P $treaming $ystem") );
+		retlen += sprintf(tibuf + retlen, "e");
+
+		/*
+		 * Comments ... - no comments
+		*/
+		retlen += sprintf(tibuf + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
+
+		/*
+		 * Hmm ... place for us ...
+		 */
+		retlen += sprintf(tibuf + retlen, "10:created by%u:%s", $ASCINI("StarLet Team P2P multimedia $treaming $ystem") );
+
+
+		/*
+		 * Fucking shit
+		 */
+		retlen += sprintf(tibuf + retlen, "8:encoding%u:%s", $ASCINI("UTF-8") );
+
+		memcpy(tiprolog, tibuf, tiprolen = retlen);
+		}
+	else	memcpy(tibuf, tiprolog, retlen = tiprolen);
+
+
 
 	/*
 	 * bitrate, chunkdt, filedt ...
@@ -296,11 +331,6 @@ int	status, retlen = 0, fout, hlen;
 	 *
 	 */
 	retlen += sprintf(tibuf + retlen, "13:creation datei%ue", time(0));
-
-	/*
-	 * Fucking shit
-	 */
-	retlen += sprintf(tibuf + retlen, "8:encoding%u:%s", $ASCINI("UTF-8") );
 
 	/*
 	 * Main section
@@ -406,16 +436,22 @@ char	buf[512];
 	/*
 	 *
 	 */
+	$ASCLEN(&ttlist) = __starlet$collapse($ASCPTR(&ttlist), $ASCLEN(&ttlist));
+	$ASCLEN(&ltt) = __starlet$collapse($ASCPTR(&ltt), $ASCLEN(&ltt));
+
+	if ( !$ASCLEN(&ltt) )
+		return	$LOG(STS$K_ERROR, "Local Torrent Tracker host address is missing, use -ltt=<URL>!");
+
 	$ASCLEN(&reghost) = __starlet$collapse($ASCPTR(&reghost), $ASCLEN(&reghost));
 
 	if ( !$ASCLEN(&reghost) )
 		return	$LOG(STS$K_ERROR, "Registry host address is missing, use -reghost=<registry_host>!");
 
 	if ( !cid )
-		return	$LOG(STS$K_ERROR, "Channel Id is missing, use -cid=<cid>!");
+		return	$LOG(STS$K_ERROR, "Content Id is missing, use -cid=<cid>!");
 
 	if ( !uid )
-		return	$LOG(STS$K_ERROR, "User Id is missing, use -cid=<cid>!");
+		return	$LOG(STS$K_ERROR, "User Id is missing, use -uid=<uid>!");
 
 	/*
 	 * Validate : keep > filedt > chunkdt
@@ -479,6 +515,7 @@ void	outparams	(void)
 
 	$LOG(STS$K_INFO, "URI[0:%u]\t='%.*s'", $ASCLEN(&uri), $ASC(&uri));
 	$LOG(STS$K_INFO, "LTT[0:%u]\t='%.*s'", $ASCLEN(&ltt), $ASC(&ltt));
+	$LOG(STS$K_INFO, "TTLIST[0:%u]\t='%.*s'", $ASCLEN(&ttlist), $ASC(&ttlist));
 	$LOG(STS$K_INFO, "RTT\t= %u secs", rtt);
 }
 

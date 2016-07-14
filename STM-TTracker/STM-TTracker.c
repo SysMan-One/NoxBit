@@ -153,7 +153,7 @@ struct _peer * __lookup	(
 struct	_peer *p = peers;
 int	i;
 
-	$TRACE("Looking for pid: '%20s' ...", req->areq$b_peer_id);
+	$IFTRACE(trace, __TFAC__"Looking for pid: '%20s' ...", req->areq$b_peer_id);
 
 	for (i = 0; i < peeridx; i++, p++)
 		{
@@ -171,7 +171,7 @@ int	i;
 	if ( i >= peeridx )
 		return	NULL;
 
-	$TRACE("Found at pos #%u, seq #%u", i, p->seq);
+	$IFTRACE(trace, __TFAC__"Found at pos #%u, seq #%u", i, p->seq);
 
 	return	p;
 }
@@ -189,7 +189,7 @@ struct _peer *p = NULL;
 		p = &peers[peeridx++];
 	else	{
 		/* Shift records up to one position; */
-		$TRACE("Remove oldest record seq #%u", peers[0].seq);
+		$IFTRACE(trace, __TFAC__"Remove oldest record seq #%u", peers[0].seq);
 
 		memmove(peers, &peers[peersfree], peersmvsz);
 		peeridx -= peersfree;
@@ -205,7 +205,7 @@ struct _peer *p = NULL;
 	memcpy(p->tth, req->areq$b_info_hash, sizeof(p->tth) );
 	memcpy(p->peerid, req->areq$b_peer_id, sizeof(p->peerid) );
 
-	$TRACE("New record has been inserted at pos #%u with seq #%u", peeridx, p->seq);
+	$IFTRACE(trace, __TFAC__"New record has been inserted at pos #%u with seq #%u", peeridx, p->seq);
 
 	return	p;
 }
@@ -224,7 +224,7 @@ struct tor$_areq *req = (struct tor$_creq *) buf;
 struct tor$_aans *ans = (struct tor$_aans *) out;
 struct _peer *p;
 
-	$TRACE(__TFAC__  "Processing request cid = %x:%08x, act = %08x, tid = %08x",
+	$IFTRACE(trace, __TFAC__"Processing request cid = %x:%08x, act = %08x, tid = %08x",
 		htonl(req->areq$q_cid[0]), htonl(req->areq$q_cid[1]), req->areq$l_act, req->areq$l_tid);
 
 //	$TRACE("Peer ID:'%20.20s', event:%08x, key:%08x, want:%d, port:%d",
@@ -251,16 +251,13 @@ struct _peer *p;
 
 	for ( i = j = 0, p = peers; (i < peeridx) && (j < 64); i++, p++ )
 		{
-//		if ( !memcmp(&p->peerid, req->areq$b_peer_id, sizeof(p->peerid)) )
-//			continue;
-
 		if ( memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
 			continue;
 
 		ans->aans$l_leechers += p->state != EVT$TOR$_COMPLETED;
 		ans->aans$l_seeders += p->state == EVT$TOR$_COMPLETED;
 
-		$TRACE	("#%d : %s:%u", j, inet_ntoa (p->ip), ntohs(p->port));
+		$IFTRACE (trace, __TFAC__ "#%d : %s:%u", j, inet_ntoa (p->ip), ntohs(p->port));
 
 		memcpy(&ans->aans$r__s[j].aans$r_addr, &p->ip, sizeof(p->ip) );
 		ans->aans$r__s[j].aans$w_port = p->port;
@@ -275,7 +272,7 @@ struct _peer *p;
 
 	status = sendto(sd, out, outlen, 0, remhost, sizeof(struct sockaddr_in));
 
-//	$TRACE(__TFAC__  "Sent %u octets to %s:%d", status, inet_ntoa(remhost->sin_addr), ntohs(remhost->sin_port));
+	$IFTRACE(trace, __TFAC__"Sent %u octets to %s:%d", status, inet_ntoa(remhost->sin_addr), ntohs(remhost->sin_port));
 
 	//$DUMPHEX(out, outlen);
 
@@ -329,11 +326,11 @@ struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 		else if ( !status )
 			continue;
 
-//		$TRACE(__TFAC__  "Received %u octets from %s:%d", status, inet_ntoa(remhost.sin_addr), ntohs(remhost.sin_port));
+		$IFTRACE(trace, __TFAC__"Received %u octets from %s:%d", status, inet_ntoa(remhost.sin_addr), ntohs(remhost.sin_port));
 
 		//$DUMPHEX(buf, status);
 
-		$TRACE(__TFAC__  "Request cid = %x:%08x, act = %08x, tid = %08x",
+		$IFTRACE(trace, __TFAC__"Request cid = %x:%08x, act = %08x, tid = %08x",
 			htonl(rqh->rqh$q_cid[0]), htonl(rqh->rqh$q_cid[1]), rqh->rqh$l_act, rqh->rqh$l_tid);
 
 
@@ -388,12 +385,12 @@ int on = 1;
 
 	if ( setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", sd, strerror(errno));
-	else $TRACE(__TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", sd);
+	else $IFTRACE(trace, __TFAC__"setsockopt(%d, SO_REUSEADDR) :  SUCCESS", sd);
 
 #ifdef SO_REUSEPORT
 	if ( setsockopt(sd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEPORT) : %s", sd, strerror(errno));
-	else $TRACE(__TFAC__  "setsockopt(%d, SO_REUSEPORT) :  SUCCESS", sd);
+	else $IFTRACE(trace, __TFAC__"setsockopt(%d, SO_REUSEPORT) :  SUCCESS", sd);
 #endif
 
 	/*
@@ -407,7 +404,7 @@ int on = 1;
 	if ( bind(sd, (struct sockaddr*)&local, sizeof(local)) == -1 )
 		return $LOG(STS$K_FATAL,"bind(%d, port = %d) : %s", sd, tport , strerror(errno));
 
-	$TRACE(__TFAC__ "Socket %d was bound to port %d, start listening ...", sd, tport);
+	$IFTRACE(trace, __TFAC__"Socket %d was bound to port %d, start listening ...", sd, tport);
 
 	/*
 	 * Allocate a memory for peers

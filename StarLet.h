@@ -51,6 +51,7 @@
 **				added source string length checking into the __starlet$trim ();
 **	21-JUN-2016	RRL	Correct the "pack ()" to "pack (1)";
 **				added declaration of the __starlet$rewindlogfile (int) routine.
+**	 6-JUL-2016	RRL	Added: additional checks for NULL, NUL char termination into the $trim(), $collapse(), $uncomment() routines.
 **
 */
 
@@ -799,8 +800,14 @@ void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned
 	#ifndef	$TRACE
 		#define $TRACE(fmt, ...)	starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
 	#endif
+
+	#ifndef	$IFTRACE
+		#define $IFTRACE(cond, fmt, ...)	if ( (cond) ) starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
+	#endif
 #else
 	#define $TRACE(fmt, ...)	;
+	#define $IFTRACE(fmt, ...)	;
+
 #endif
 
 
@@ -946,7 +953,7 @@ inline static int	__starlet$uncomment	(
 int	count;
 char *	cp, *cmnt = NULL;
 
-	if ( !srclen )
+	if ( !srclen || !src )
 		return 0;
 
 	/*
@@ -983,7 +990,7 @@ inline static int	__starlet$trim	(
 int	count;
 char *	cp;
 
-	if ( !srclen )
+	if ( !srclen || !src )
 		return 0;
 
 	/*
@@ -1020,7 +1027,7 @@ char *	cp;
  *
  *  Description: removes all spaces or tabs (HT and VT, CR, LF) from string
  *  Input:
- *	src:	a pointer to the buffer wit string to process
+ *	src:	a pointer to the buffer with string to process
  *	srclen:	a length of the source buffer
  *
  *  Return:
@@ -1035,7 +1042,7 @@ inline static int	__starlet$collapse	(
 int	count;
 char *	cp;
 
-	if ( !srclen )
+	if ( !srclen || !src )
 		return 0;
 
 	/*
@@ -1047,6 +1054,8 @@ char *	cp;
 			*(cp++) = *src;
 			count++;
 			}
+
+	*cp = '\0';
 
 	return	count;
 }
