@@ -923,16 +923,6 @@ int	retlen = len * 2;
 #define	$BIN2HEX(s,d,l)	__starlet$bin2hex((char*) s, (char*) d, (unsigned short) l)
 
 
-
-
-
-
-
-
-
-
-
-
 /*
  *
  *  Description: removes leading and trailing spaces or tabs (HT and VT, CR, LF) from string
@@ -1062,14 +1052,9 @@ char *	cp;
 
 
 
-
-
-
 #ifdef	__TRACE__
 	#define	$TRACEBACK(expr)	{if ( (expr) ) __starlet$traceback ( #expr, (expr) ); }
 #endif
-
-
 
 
 #ifndef	WIN32
