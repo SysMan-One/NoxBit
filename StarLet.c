@@ -636,9 +636,12 @@ void	starlet$trace	(
 			)
 {
 va_list arglist;
+
+
 char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%06.6u] "},
 	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%s\\%06.6u] "},
 	out[1024];
+
 unsigned olen;
 struct tm *tm_ptr;
 struct timespec now;

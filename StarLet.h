@@ -52,6 +52,7 @@
 **	21-JUN-2016	RRL	Correct the "pack ()" to "pack (1)";
 **				added declaration of the __starlet$rewindlogfile (int) routine.
 **	 6-JUL-2016	RRL	Added: additional checks for NULL, NUL char termination into the $trim(), $collapse(), $uncomment() routines.
+**	18-JUL-2016	RRL	Added: $STATUS_ERROR(code) , changed STS$K_UNDEF from 5 to 8.
 **
 */
 
@@ -236,7 +237,9 @@ typedef	struct	__queue	{
 #define STS$K_ERROR	2
 #define STS$K_INFO	3
 #define STS$K_FATAL	4
-#define STS$K_UNDEF	5
+#define STS$K_UNDEF	8
+
+#define $STATUS_ERROR(code) 	( ((code) & STS$K_ERROR ) || ((code) & STS$K_FATAL) )
 
 unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
 unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *mod, const char *func, unsigned line, ...);
@@ -277,6 +280,10 @@ int	status;
 #endif
 }
 
+
+#define	$LOCK_LONG(lock)	__starlet$lockspin(lock)
+
+
 /*
  * Description: Release has been set lock flag, set the lock value to 0.
  *
@@ -297,6 +304,12 @@ inline	static	int __starlet$unlockspin (void * lock)
 
 	return	SS$_NORMAL;
 }
+
+
+
+#define	$UNLOCK_LONG(lock)	__starlet$unlockspin(lock)
+
+
 
 /*
  * Description: Insert a new entry at tail of the queue
@@ -680,7 +693,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	else assert( entp->right );	/* Right link can be on the last entry ! */
 
 	/*
-	 * Put has beend found entry at tail of queue
+	 * Put has been found entry at tail of queue
 	 */
 	entp->left = _que->tail;
 	entp->right = NULL;
@@ -747,7 +760,6 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
  */
 #define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, (void *) ent)
 
-
 /* Macros to return minimal/maximum value from two given integers		*/
 inline static int __starlet$min (int x, int y)
 {
@@ -755,16 +767,11 @@ inline static int __starlet$min (int x, int y)
 }
 #define	$MIN(x, y)	__starlet$min((int) x, (int) y)
 
-
-
 inline static int __starlet$max (int x, int y)
 {
 	return	(x > y) ? x : y;
 }
 #define	$MAX(x, y)	__starlet$max((int) x, (int) y)
-
-
-
 
 /* Return a result of checking value in the given range, 0/false - out of range, 1/true - is in range */
 inline static int __starlet$isinrange (int x, int __min__, int __max__ )
@@ -776,7 +783,6 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
 /* Return result of checking value between two borders: min and max	*/
 #define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, __min__, __max__)
-
 
 /* Return value bound to left or right border eg. x = [min; max]	*/
 inline static int __starlet$range (int x, int	__min__, int __max__ )
@@ -791,7 +797,6 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
 /* Return value bound to left or right border eg. x = [min; max]	*/
 #define	$RANGE(x, __min__, __max__)	__starlet$range(x, __min__, __max__)
-
 
 /* Tracing facility	*/
 void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned line, ...);
@@ -809,7 +814,6 @@ void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned
 	#define $IFTRACE(fmt, ...)	;
 
 #endif
-
 
 /* Counted (length-byte-prefixed) ASCII string, see VMS's ASCIC */
 
@@ -919,9 +923,7 @@ int	retlen = len * 2;
 	return	retlen;
 }
 
-
 #define	$BIN2HEX(s,d,l)	__starlet$bin2hex((char*) s, (char*) d, (unsigned short) l)
-
 
 /*
  *
@@ -1011,8 +1013,6 @@ char *	cp;
 	return	srclen;
 }
 
-
-
 /*
  *
  *  Description: removes all spaces or tabs (HT and VT, CR, LF) from string
@@ -1049,8 +1049,6 @@ char *	cp;
 
 	return	count;
 }
-
-
 
 #ifdef	__TRACE__
 	#define	$TRACEBACK(expr)	{if ( (expr) ) __starlet$traceback ( #expr, (expr) ); }
