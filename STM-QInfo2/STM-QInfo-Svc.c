@@ -45,7 +45,8 @@
 *				OpenVMS, The conjuction of the multistreaming I/O with multithreaded processors.
 *	19-JUL-2016	RRL	Added configuration option /MAXWORKERS=<a maximum number of worker's threads>
 *	20-JUL-2016	RRL	Changed form of the session-id for accounting, replaced pthread_self() by sctx.
-*	21-JUL-2016	RRL	Fixed a bug in the purge_idle().
+*	21-JUL-2016	RRL	Fixed a bug in the stop_idle_session().
+*	22-JUL-2016	RRL	Added shutdown_session () to close all session correctly with sending accounting.
 *
 *
 *--
@@ -849,8 +850,10 @@ int	quit	(
 {
 int	status;
 
+#if 0
 	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
 		$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_DEL, %d, ... ), errno = %d", epollfd, sctx->sd, errno);
+#endif
 
 	/*
 	 * Form Acccounting=Stop
@@ -1627,11 +1630,17 @@ struct sockaddr_in lsock = {0};
 
 void	sig_handler (int signo)
 {
-	if ( (signo == SIGTERM) || (signo == SIGINT) )
+static	unsigned signalcounts = 0;
+
+	if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
 		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+	else	$LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+
+	if ( ++signalcounts > 13 )
+		exit(0);
 }
 
-void	purge_idle	(void)
+void	stop_idle_session	(void)
 {
 int	status, allcount, purgedcount, _tmo = 77;
 struct __sessctx *sctx = sctxlist, *prev = sctxlist, *sctx2kill;
@@ -1648,7 +1657,7 @@ time_t	curtime;
 
 		//$IFTRACE(trace, __TFAC__ "Start idle context scanner loop, sctxlist = %08x for last I/O time stamp < %d", sctxlist, curtime);
 
-		for ( allcount = purgedcount = 0, sctx = prev = sctxlist; sctx; allcount++ )
+		for ( allcount = purgedcount = 0, sctx = prev = sctxlist; !exit_flag && sctx; allcount++ )
 			{
 			//$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
 
@@ -1722,6 +1731,40 @@ time_t	curtime;
 	$LOG(STS$K_INFO, "idle session context monitor, exit_flag = %d", exit_flag);
 }
 
+
+void	shutdown_session	(void)
+{
+int	status, allcount, stopcount;
+struct __sessctx *sctx = sctxlist, *sctx2kill;
+
+	$LOG(STS$K_INFO, "Start shutting down sessions ...");
+
+	status = $LOCK_LONG(&sctxlist_sem);
+
+	for ( allcount = stopcount = 0, sctx = sctxlist; sctx; sctx = sctx->next, allcount++ )
+		{
+		/*
+		 * Try to lock context
+		 */
+		if ( pthread_mutex_trylock(&sctx->lock) )
+			continue;
+
+		/*
+		 * Try to close I/O channel, it will generate a EPOLL's event ...
+		 */
+		sctx2kill = sctx;
+		sctx = sctx->next;
+		quit(sctx2kill);
+
+		stopcount++;
+		}
+
+	$UNLOCK_LONG(&sctxlist_sem);
+
+
+	$LOG(STS$K_INFO, "Stop sessions shutting down, total = %d, stopped = %d", allcount, stopcount);
+}
+
 int	main (int argc, char **argv)
 {
 int	status, lsd = 0, i;
@@ -1793,6 +1836,8 @@ pthread_attr_t tattr;
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (status = signal(SIGINT, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (status = signal(SIGSEGV, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 
 	/*
 	 * Start incomming connection listener ...
@@ -1803,7 +1848,7 @@ pthread_attr_t tattr;
 	 /*
 	  * Start idle session context scanner ...
 	  */
-	  if ( status = pthread_create(&ltid, 0, purge_idle, NULL))
+	  if ( status = pthread_create(&ltid, 0, stop_idle_session, NULL))
 		 return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	 /*
@@ -1872,6 +1917,8 @@ pthread_attr_t tattr;
 	/* Wait for exiting threads ... */
 //	if ( ltid && (status = pthread_join (ltid, NULL)) )
 //		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+
+	shutdown_session ();
 
 	__db_shut();
 
