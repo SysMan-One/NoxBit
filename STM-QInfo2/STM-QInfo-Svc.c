@@ -47,6 +47,7 @@
 *	20-JUL-2016	RRL	Changed form of the session-id for accounting, replaced pthread_self() by sctx.
 *	21-JUL-2016	RRL	Fixed a bug in the stop_idle_session().
 *	22-JUL-2016	RRL	Added shutdown_session () to close all session correctly with sending accounting.
+*	25-JUL-2016	RRL	Fixed a logic bug in the stop_idle_session ().
 *
 *
 *--
@@ -147,6 +148,7 @@ OPTS	optstbl [] = {
 
 struct	__sessctx	{
 	ENTRY		ioque;	/* Left & Right links in the queue		*/
+
 	struct __sessctx *next;	/* A link to next session contect structure	*/
 
 
@@ -176,8 +178,9 @@ struct	__sessctx	{
 		unsigned char buf[1];
 		};
 
-} *sctxlist = NULL;		/* Global list of all session contexts		*/
-unsigned int	sctxlist_sem = 0;
+};
+volatile struct __sessctx *sctxlist = NULL;		/* Global list of all session contexts		*/
+pthread_mutex_t	sctxlist_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 QUEUE	iolist = QUEUE_INITIALIZER; /* A list of ready to I/O session contexts	*/
 
@@ -844,16 +847,12 @@ STMQR_STM * pstm = NULL;
 	return	status;
 }
 
-int	quit	(
-	struct __sessctx *sctx
-		)
-{
-int	status;
 
-#if 0
-	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
-		$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_DEL, %d, ... ), errno = %d", epollfd, sctx->sd, errno);
-#endif
+int	accntng_stop	(
+	struct __sessctx *sctx
+			)
+{
+int	status = SS$_NORMAL;
 
 	/*
 	 * Form Acccounting=Stop
@@ -865,13 +864,37 @@ int	status;
 		status = sprintf(sid, "%d:%x,%s:%d", sctx->sd, sctx, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
 
 		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP)) )
-			$LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Stop error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
+			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Stop error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 				sctx->sd, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP,
 				sctx->uid, sctx->pstm->cid, status, status, sid);
-		else	$LOG(STS$K_SUCCESS, "[#%d] Stop accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
+		else	status = $LOG(STS$K_SUCCESS, "[#%d] Stop accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 				sctx->sd, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP,
 				sctx->uid, sctx->pstm->cid, status, status, sid);
 		}
+
+	return	status;
+}
+
+/**
+ * @brief session_close - send accounting stop event,
+ *	close I/O channels has been associated with the session context, release session context area.
+ *
+ * @param sctx - a session context to be released
+ *
+ * @return - condition status:
+ *	SS$_NORMAL
+ */
+
+int	session_close	(
+	struct __sessctx *sctx
+		)
+{
+int	status;
+
+	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
+		$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_DEL, %d, ... ), errno = %d", epollfd, sctx->sd, errno);
+
+	status = accntng_stop (sctx);
 
 	$LOG(STS$K_INFO, "[#%d] Stop session, sctx = %08x.", sctx->sd, sctx);
 
@@ -888,6 +911,7 @@ int	status;
  *
  * @param sctx	- a session contect structure, by reference
  * @param events- an event mask (POOLIN, POLLOUT ...)
+ *
  * @return - condition status:
  *	STS$K_SUCCESS - all data has been received/sent
  *	STS$K_WARN - data is partialy sent/received, it need a next iteration
@@ -905,6 +929,13 @@ int	status;
 	 * Dispatch an I/O processing depending on the current I/O state
 	 * of the session context.
 	 */
+
+	if ( sctx->events & EPOLLERR )
+		return	STS$K_FATAL;
+
+	if ( sctx->events & EPOLLHUP )
+		return	STS$K_FATAL;
+
 
 	if ( sctx->events & EPOLLIN)
 		{
@@ -1305,24 +1336,35 @@ struct __sessctx *sctx;
 		sctx->iostate = IO_READ;
 		time(&sctx->lastio);
 
+		/*
+		 * Add new context in the total context list
+		 */
+		if ( status = pthread_mutex_lock(&sctxlist_mtx) )
+			{
+			$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+
+			free(sctx);
+			close(sd);
+
+			continue;
+			}
+
+		sctx->next = sctxlist;
+		sctxlist = sctx;
+
+		if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
+			exit_flag = $LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+
 		if ( 0 > epoll_ctl(epollfd, EPOLL_CTL_ADD, sd, &ev) )
 			{
 			$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_ADD, %d, ... ), errno = %d", epollfd, sd, errno);
 			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
-			free(sctx);
 			close(sd);
+
+			continue;
 			}
 
-		/*
-		 * Add new context in the total context list
-		 */
-		$LOCK_LONG(&sctxlist_sem);
-
-		sctx->next = sctxlist;
-		sctxlist = sctx;
-
-		$UNLOCK_LONG(&sctxlist_sem);
 
 		status = initauth(sctx);
 		$IFTRACE(trace, __TFAC__ "[#%d] Starting session sctx = %08x. Sent initial attributes for authentication ...", sctx->sd, sctx);
@@ -1643,7 +1685,7 @@ static	unsigned signalcounts = 0;
 void	stop_idle_session	(void)
 {
 int	status, allcount, purgedcount, _tmo = 77;
-struct __sessctx *sctx = sctxlist, *prev = sctxlist, *sctx2kill;
+struct __sessctx *sctx, *prev, *sctx2kill;
 time_t	curtime;
 
 	$LOG(STS$K_INFO, "Starting idle session context monitor, rescan in %d seconds ...", _tmo);
@@ -1655,17 +1697,19 @@ time_t	curtime;
 		time(&curtime);
 		curtime -= _tmo;
 
-		//$IFTRACE(trace, __TFAC__ "Start idle context scanner loop, sctxlist = %08x for last I/O time stamp < %d", sctxlist, curtime);
+		$IFTRACE(trace, __TFAC__ "Start idle context scanner loop, sctxlist = %08x for last I/O time stamp < %d", sctxlist, curtime);
 
-		for ( allcount = purgedcount = 0, sctx = prev = sctxlist; !exit_flag && sctx; allcount++ )
+		for ( allcount = purgedcount = 0, sctx = sctxlist, prev = NULL; !exit_flag && sctx; allcount++ )
 			{
-			//$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
+			$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
 
 			/*
 			 * Try to lock context
 			 */
 			if ( pthread_mutex_trylock(&sctx->lock) )
 				{
+				$LOG(STS$K_FATAL, "pthread_mutex_trylock() -> %d, errno = %d", status, errno);
+
 				prev = sctx;
 				sctx = sctx->next;
 
@@ -1689,8 +1733,10 @@ time_t	curtime;
 			/*
 			 * Exclude this context from the session contexts list
 			 */
-			if ( !(1 & (status = $LOCK_LONG(&sctxlist_sem))) )
+			if ( status = pthread_mutex_lock(&sctxlist_mtx) )
 				{
+				$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+
 				pthread_mutex_unlock(&sctx->lock);
 
 				prev = sctx;
@@ -1705,27 +1751,32 @@ time_t	curtime;
 				sctxlist = sctx = sctx->next;
 				}
 			else	{
+				$IFTRACE(trace, __TFAC__ "%d, prev = %08x, .next = %08x, sd=%d", allcount, prev, prev->next, prev->sd);
+				$IFTRACE(trace, __TFAC__ "%d, sctx = %08x, .next = %08x, sd=%d", allcount, sctx, sctx->next, sctx->sd);
+
+				if ( prev )
+					prev->next = sctx->next;
+
 				sctx = sctx->next;
-				prev->next = sctx;
+
+				$IFTRACE(trace, __TFAC__ "%d, prev = %08x, .next = %08x, sd=%d", allcount, prev, prev->next, prev->sd);
+				$IFTRACE(trace, __TFAC__ "%d, sctx = %08x, .next = %08x, sd=%d", allcount, sctx, sctx->next, sctx->sd);
 				}
 
-			prev	= sctx;
-
-			$UNLOCK_LONG(&sctxlist_sem);
-
+			if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
+				$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
 
 			/*
 			 * Try to close I/O channel, it will generate a EPOLL's event ...
 			 */
-			//$IFTRACE(trace, __TFAC__ "sctx=%08x, close sd=%d, idle since %d", sctx2kill, sctx2kill->sd, sctx2kill->lastio);
-			//$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
+			$IFTRACE(trace, __TFAC__ "sctx2kill=%08x, close sd=%d, idle since %d", sctx2kill, sctx2kill->sd, sctx2kill->lastio);
 
-			status = quit(sctx2kill);
+			status = session_close(sctx2kill);
 
 			purgedcount++;
 			}
 
-		//$IFTRACE(trace, __TFAC__ "Stop scanner loop, sctxlist = %08x, total = %d, purged = %d", sctxlist, allcount, purgedcount);
+		$IFTRACE(trace, __TFAC__ "Stop scanner loop, sctxlist = %08x, total = %d, purged = %d", sctxlist, allcount, purgedcount);
 		}
 
 	$LOG(STS$K_INFO, "idle session context monitor, exit_flag = %d", exit_flag);
@@ -1737,9 +1788,12 @@ void	shutdown_session	(void)
 int	status, allcount, stopcount;
 struct __sessctx *sctx = sctxlist, *sctx2kill;
 
+
 	$LOG(STS$K_INFO, "Start shutting down sessions ...");
 
-	status = $LOCK_LONG(&sctxlist_sem);
+	if ( status = pthread_mutex_lock(&sctxlist_mtx) )
+		$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+
 
 	for ( allcount = stopcount = 0, sctx = sctxlist; sctx; sctx = sctx->next, allcount++ )
 		{
@@ -1754,13 +1808,13 @@ struct __sessctx *sctx = sctxlist, *sctx2kill;
 		 */
 		sctx2kill = sctx;
 		sctx = sctx->next;
-		quit(sctx2kill);
+		session_close(sctx2kill);
 
 		stopcount++;
 		}
 
-	$UNLOCK_LONG(&sctxlist_sem);
-
+	if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
+		$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
 
 	$LOG(STS$K_INFO, "Stop sessions shutting down, total = %d, stopped = %d", allcount, stopcount);
 }

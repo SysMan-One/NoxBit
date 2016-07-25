@@ -53,6 +53,7 @@
 **				added declaration of the __starlet$rewindlogfile (int) routine.
 **	 6-JUL-2016	RRL	Added: additional checks for NULL, NUL char termination into the $trim(), $collapse(), $uncomment() routines.
 **	18-JUL-2016	RRL	Added: $STATUS_ERROR(code) , changed STS$K_UNDEF from 5 to 8.
+**	25-JUL-2016	RRL	Added $REMQENT(), __starlet$remqent().
 **
 */
 
@@ -407,6 +408,72 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	return	__starlet$unlockspin(&_que->lock);
 }
 
+
+/*
+ * Description: Remove an entry from the the current place in the queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *
+ * Output:
+ *	ent:	A removed entry
+ *	count:	A count of entries in the QUEUE before inserting
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$remqent (void * que, void *ent, unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_ent = (ENTRY *) ent, *_entleft;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent || !count )
+		return	SS$_ACCVIO;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	if ( !(*count = _que->count) )
+		{
+		__starlet$unlockspin(&_que->lock);
+		return LIB$_QUEWASEMP;
+		}
+
+	/*
+	** Main work ...
+	*/
+	_entleft = _ent->left;
+	_entleft->right = _ent->right;
+
+	/*
+	 * Reset head & tail if queue is empty
+	 */
+	if ( !(--_que->count) )
+		_que->head = _que->tail = NULL;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+
+	_ent->left = _ent->right = NULL;
+
+	return	SS$_NORMAL;
+}
+
+
+
+
+
+
+
 /*
  * Description: Remove an entry from the tail of the queue
  *
@@ -759,6 +826,11 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
  *	return condition status;
  */
 #define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, (void *) ent)
+
+/*	Remove a givent entry from the queueue.
+ */
+#define	$REMQENT(que, ent, count)	__starlet$remqent ((QUEUE *) que, (void **)ent, (unsigned *) count)
+
 
 /* Macros to return minimal/maximum value from two given integers		*/
 inline static int __starlet$min (int x, int y)
