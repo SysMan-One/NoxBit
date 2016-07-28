@@ -49,6 +49,7 @@
 *	31-MAY-2016	RRL	Added signal handler to correct shutdown the process;
 *				fixed a logic bug in the chkparams() with the path validation.
 *	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
+*	26-JUL-2016	RRL	Added purge() routine to performs old files deletion.
 *
 *--
 */
@@ -101,23 +102,25 @@ ASC		flog = {0},	/* Log file name				*/
 		spool = {$ASCINI("/tmp/")};
 
 unsigned	trace = 0,	/* Produce extensible diagnostic output		*/
-		logsize = 0,		/* A limit log file size in octets		*/
+		logsize = 0,	/* A limit log file size in octets		*/
 		seeder = 1;	/* Start in seeder mode				*/
-time_t		rescan = 13;	/* An interval to rescan .torrent files		*/
+time_t		rescan = 13,	/* An interval to rescan .torrent files		*/
+		keep = 120;	/* Remove files oldest than <keep> seconds	*/
 
 /*
  * Command line arguments table
  */
 OPTS	optstbl [] = {
-		{$ASCINI("config"),	NULL,	0,				OPTS$K_CONF},
+		{$ASCINI("config"),	NULL,	0,		OPTS$K_CONF},
 
-		{$ASCINI("logfile"),	&flog, sizeof(flog.sts),		OPTS$K_STR},
-		{$ASCINI("logsize"),	&logsize,	0,			OPTS$K_INT},
+		{$ASCINI("logfile"),	&flog, sizeof(flog.sts),OPTS$K_STR},
+		{$ASCINI("logsize"),	&logsize, 0,		OPTS$K_INT},
 
-		{$ASCINI("spool"),	&spool, sizeof(spool.sts),		OPTS$K_STR},
-		{$ASCINI("trace"),	&trace, sizeof(trace),			OPTS$K_OPT},
-		{$ASCINI("rescan"),	&rescan, sizeof(rescan),		OPTS$K_INT},
+		{$ASCINI("spool"),	&spool, 0,		OPTS$K_STR},
+		{$ASCINI("trace"),	&trace, 0,		OPTS$K_OPT},
+		{$ASCINI("rescan"),	&rescan, 0,		OPTS$K_INT},
 
+		{$ASCINI("keep"),	&keep, 0,		OPTS$K_INT},
 
 		OPTS_NULL	/* EOL	*/
 };
@@ -246,7 +249,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 			}
 
-//		$TRACE("pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
+//		$IFTRACE(trace, __TFAC__ "pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
 
 		if( !(pfd.revents & POLLIN) )
 			continue;
@@ -258,23 +261,23 @@ struct pollfd pfd = {0, POLLIN, 0};
 			{
 			event = (struct inotify_event *) &buf;
 
-//			$TRACE("read(pfd.fd) -> %d bytes, event.name[0:%u] = %.*s",
+//			$IFTRACE(trace, __TFAC__ "read(pfd.fd) -> %d bytes, event.name[0:%u] = %.*s",
 //					status, event->len, event->len, event->name);
 
 //			if ( status != (event->len + sizeof(struct inotify_event)) )
-//				$TRACE("read(pfd.fd) -> %d bytes, event.len = %d", status, event->len);
+//				$IFTRACE(trace, __TFAC__ "read(pfd.fd) -> %d bytes, event.len = %d", status, event->len);
 
 
 			for ( i = 0, event = (struct inotify_event *) &buf;
 				(char *) event < (buf + status);
 				event = (struct inotify_event *) (((char *) event) + event->len + sizeof(struct inotify_event)), i++ )
 				{
-//				$TRACE("[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
+//				$IFTRACE(trace, __TFAC__ "[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
 
 				if ( !__starlet$pattern_match (event->name, "*.torrent") )
 					continue;
 
-//				$TRACE("New/Updated file in '%s' is  '%.*s'", $ASCPTR(&spool), event->len, event->name);
+//				$IFTRACE(trace, __TFAC__ "New/Updated file in '%s' is  '%.*s'", $ASCPTR(&spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
@@ -310,7 +313,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				s.add_torrent(tp, ec);
 				if ( ec )
 					$LOG(STS$K_FATAL, "add_torrent('%s') -> %s", tp.name.c_str (), ec.message().c_str());
-				else	$TRACE(__TFAC__ "Loaded '%s'", tp.name.c_str ());
+				else	$IFTRACE(trace, __TFAC__ "Loaded '%s'", tp.name.c_str ());
 				}
 			}
 		}
@@ -334,13 +337,13 @@ int	i = 0;
 	for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
 		{
 		if ( !i)
-			$TRACE(__TFAC__  "Begin dump of peer table -------------------------------------------------------------");
+			$IFTRACE(trace, __TFAC__  "Begin dump of peer table -------------------------------------------------------------");
 
-		$TRACE(__TFAC__  "\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+		$IFTRACE(trace, __TFAC__  "\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
 			i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
 		}
 	if ( i )
-		$TRACE(__TFAC__  "------------------------------------------- End of dump of peer table");
+		$IFTRACE(trace, __TFAC__  "------------------------------------------- End of dump of peer table");
 
 
 	return	STS$K_SUCCESS;
@@ -367,7 +370,7 @@ std::vector<torrent_handle> ths = s.get_torrents();
 struct stat sb;
 char	fspec[NAME_MAX];
 
-//	$TRACE("Starting purging of old .DAT files ...");
+//	$IFTRACE(trace, __TFAC__ "Starting purging of old .DAT files ...");
 
 	/*
 	 * Check for expired and non-existent torrents
@@ -385,22 +388,22 @@ char	fspec[NAME_MAX];
 
 		(*th).get_peer_info(peers);
 
-		$TRACE(__TFAC__  "Start dump of peer table >>>>>>>>>>>>>>>>>>>>>>>>>>>");
+		$IFTRACE(trace, __TFAC__  "Start dump of peer table >>>>>>>>>>>>>>>>>>>>>>>>>>>");
 
 		for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
 			{
-			$TRACE(__TFAC__  "\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
+			$IFTRACE(trace, __TFAC__  "\t[#%03.3u]: %s:%u, flags = %08.8x, source = %08.8x, client = '%s'",
 				i, p->ip.address().to_string(ec).c_str (), p->ip.port(), p->flags, p->source, p->client.c_str());
 			}
 
 
-		$TRACE(__TFAC__  "<<<<<<<<<<<<<<<<<<<<<<<<<<< End of dump of peer table");
+		$IFTRACE(trace, __TFAC__  "<<<<<<<<<<<<<<<<<<<<<<<<<<< End of dump of peer table");
 #endif
 
 		torrent_status st = th->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
 #if	0
-		$TRACE("[#%03.3u]: name = '%s', total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
+		$IFTRACE(trace, __TFAC__ "[#%03.3u]: name = '%s', total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
 			"num_peers = %u, num_uploads = %u, num_connections = %u, upload_rate = %u, error = '%s'",
 			i,
 			st.name.c_str (),
@@ -421,9 +424,66 @@ char	fspec[NAME_MAX];
 			 * we request to delete torrent's files also
 			 */
 			s.remove_torrent(*th);
-			$TRACE(__TFAC__  "Removed '%s', stat('%s') -> %d", fspec, fspec, errno);
+			$IFTRACE(trace, __TFAC__  "Removed '%s', stat('%s') -> %d", fspec, fspec, errno);
 			}
 		}
+}
+
+
+
+/*
+ *++
+ *  Description:  Performs scan a spool' directory for old files to be deleted.
+ *--
+ */
+void	purger		(void)
+{
+DIR	*dir;
+struct dirent *dent;
+struct stat	sb;
+time_t	now, past;
+char	buf[1024];
+
+	/*
+	 * Try to open a spool's directory structure to reading
+	 */
+	if ( (dir = opendir ($ASCPTR(&spool))) )
+		{
+		time(&now);
+		past	= now - keep;
+
+		while ( dent = readdir (dir) )
+			{
+			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
+
+			if ( !__starlet$pattern_match (dent->d_name, "*--*.*") )
+				continue;
+
+			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
+
+
+			/*
+			 * Construct a full file specification
+			 */
+			sprintf(buf, "%.*s%s", $ASC(&spool), dent->d_name);
+
+			if ( stat(buf, &sb) )
+				$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
+			else	{
+//				$IFTRACE(trace, __TFAC__ "Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
+
+				if ( (sb.st_mtime < past) )
+					{
+					if ( unlink(buf) )
+						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
+					else	$TRACE ("Deleted '%s'", buf);
+					}
+				}
+			}
+
+		closedir (dir);
+		}
+	else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&spool), errno);
 }
 
 
@@ -457,10 +517,20 @@ int	chkparams	(void)
 
 void	sig_handler (int signo)
 {
-	if ( (signo == SIGTERM) || (signo == SIGINT) )
-		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
-}
+static	unsigned signalcounts = 0;
 
+	if ( signo == SIGUSR1 )
+		{
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		return;
+		}
+	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+
+	if ( ++signalcounts > 13 )
+		exit(0);
+}
 
 
 int main(int argc, char* argv[])
@@ -547,7 +617,7 @@ std::deque<alert*> alerts;
 	{
 	char spid[32];
 
-	sprintf(spid, "%08x STM-Pusher", getpid());
+	sprintf(spid, "StarLet TV %08x", getpid());
 	peer_id	pid (spid);
 	s.set_peer_id (pid);
 	}
@@ -593,11 +663,14 @@ std::deque<alert*> alerts;
 					case	1308:
 						break;
 					default:
-						$TRACE(__TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+						$IFTRACE(trace, __TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
 					}
 			}
 
 		/* Purge/unload has been expiried torrents, dump some statistics */
+		if (keep)
+			purger ();
+
 		unloader();
 		}
 

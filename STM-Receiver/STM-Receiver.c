@@ -248,7 +248,7 @@ static	short tiprolen = 0;
 	*/
 	if ( 0 > (fout = open(tfspec, O_CREAT | O_WRONLY | O_TRUNC, fileprot)) )
 		return	$LOG(STS$K_ERROR, "open('%s') -> %d", tfspec, errno);
-	else	$TRACE("Created '%s', handle=%d",  tfspec, fout);
+	else	$IFTRACE(trace, __TFAC__ "Created '%s', handle=%d",  tfspec, fout);
 
 	chmod(tfspec, fileprot);
 
@@ -284,7 +284,7 @@ static	short tiprolen = 0;
 
 		while ( tt = strtok_r(ctx ? NULL : $ASCPTR(&ttlist), ",", &ctx) )
 			{
-			$TRACE("tt = '%s'", tt);
+			$IFTRACE(trace, __TFAC__ "tt = '%s'", tt);
 			retlen += sprintf(tibuf + retlen, "l%u:%se", strlen(tt), tt);
 
 			}
@@ -350,12 +350,12 @@ static	short tiprolen = 0;
 	hlen = (hashidx + 1) * SHA_DIGEST_LENGTH;
 	retlen += sprintf(tibuf + retlen, "6:pieces%u:", hlen);
 
-	$TRACE("Torrent info[0:%u] = '%.*s ...", retlen, retlen, tibuf);
+	$IFTRACE(trace, __TFAC__ "Torrent info[0:%u] = '%.*s ...", retlen, retlen, tibuf);
 
 	memcpy(tibuf + retlen, hash, hlen);
 	retlen += hlen;
 
-	$TRACE("Added %u hashes, total length = %u octets", hashidx + 1, hlen);
+	$IFTRACE(trace, __TFAC__ "Added %u hashes, total length = %u octets", hashidx + 1, hlen);
 
 	tibuf[retlen++] = 'e';
 	tibuf[retlen++] = 'e';
@@ -366,7 +366,7 @@ static	short tiprolen = 0;
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
 
-	$TRACE("Closed '%s', handle=%d.", tfspec, fout);
+	$IFTRACE(trace, __TFAC__ "Closed '%s', handle=%d.", tfspec, fout);
 
 	/*
 	 * Make a copy of the TI, signaling the TIput thread that new TI is ready to send
@@ -377,7 +377,7 @@ static	short tiprolen = 0;
 		memcpy(ti, tibuf, tilen = $MIN(retlen, STMQR$ATTR_TILEN));
 		$ATOMIC_INC(tiseq);	/* Increment serial number of the TI	*/
 
-		$TRACE("Made a TI copy, %d bytes, tiseq = %u", tilen, tiseq);
+		$IFTRACE(trace, __TFAC__ "Made a TI copy, %d bytes, tiseq = %u", tilen, tiseq);
 
 		if ( status = pthread_cond_broadcast (&ticond) )
 			$LOG(STS$K_FATAL, "pthread_cond_broadcast() -> %d, errno = %d", status, errno);
@@ -705,7 +705,7 @@ struct ip_mreq	mreq;
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *sock, strerror(errno));
-	else $TRACE(__TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
+	else $IFTRACE(trace, __TFAC__ __TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
 
 	/*
 	 * Initialize socket structure
@@ -768,12 +768,12 @@ char	buf[256], scid[32];
 
 		while ( dent = readdir (dir) )
 			{
-			//$TRACE("file: '%s' vs '%s'", dent->d_name, scid);
+			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
 
 			if ( !__starlet$pattern_match (dent->d_name, scid) )
 				continue;
 
-			//$TRACE("file: '%s' vs '%s'", dent->d_name, scid);
+			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
 
 
 			/*
@@ -784,13 +784,13 @@ char	buf[256], scid[32];
 			if ( stat(buf, &sb) )
 				$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
 			else	{
-//				$TRACE("Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
+//				$IFTRACE(trace, __TFAC__ "Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
 
 				if ( (sb.st_mtime < past) )
 					{
 					if ( unlink(buf) )
 						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-					else	$TRACE ("Deleted '%s'", buf);
+					else	$IFTRACE(trace, __TFAC__ "Deleted '%s'", buf);
 					}
 				}
 			}
@@ -867,7 +867,7 @@ char	sfspec[256];
 
 		chmod(sfspec, fileprot);
 
-		$TRACE("Opened '%s', handle=%d", sfspec, fout);
+		$IFTRACE(trace, __TFAC__ "Opened '%s', handle=%d", sfspec, fout);
 
 		/*
 		 * Initialize/Reset SHA1 context
@@ -944,7 +944,7 @@ char	sfspec[256];
 		if ( (etime.tv_sec - stime.tv_sec) < filedt )
 			return	STS$K_SUCCESS;
 		}
-	else	$TRACE("hashidx = %d, maxchunks = %d", hashidx, STMS$K_MAXCHUNKS);
+	else	$IFTRACE(trace, __TFAC__ "hashidx = %d, maxchunks = %d", hashidx, STMS$K_MAXCHUNKS);
 
 	/*
 	 *
@@ -960,13 +960,13 @@ char	sfspec[256];
 
 	fout = 0;
 
-	$TRACE("Closed '%s', handle = %d, length = %u, pieces = %u", sfname, fout, filelen, hashidx);
+	$IFTRACE(trace, __TFAC__ "Closed '%s', handle = %d, length = %u, pieces = %u", sfname, fout, filelen, hashidx);
 
 	status = make_torrinfo	(filelen);
 
-	$TRACE("Current chunksz = %u, calculated chunksz = %u octets", chunksz, filelen / chunkdt);
+	$IFTRACE(trace, __TFAC__ "Current chunksz = %u, calculated chunksz = %u octets", chunksz, filelen / chunkdt);
 	chunksz = $RANGE(STMS$K_MINCHUNKSZ, STMS$K_MAXCHUNKSZ, (filelen / chunkdt));
-	$TRACE("New chunksz = %u", chunksz);
+	$IFTRACE(trace, __TFAC__ "New chunksz = %u", chunksz);
 
 
 	return	status;
@@ -994,7 +994,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * Initate an HTTP session with source of the multimedia stream
 		 */
-		$TRACE("Try to connect ...");
+		$IFTRACE(trace, __TFAC__ "Try to connect ...");
 
 		status = stype == STMS$K_SRCHTTP ?
 			open_http_stream(&pfd.fd) : open_mcast_stream(&pfd.fd);
@@ -1018,14 +1018,14 @@ struct pollfd pfd = {0, POLLIN, 0};
 		if ( getsockopt (pfd.fd, SOL_SOCKET, SO_RCVBUF, &val, &len) == -1 )
 			$LOG(STS$K_ERROR, "getsockopt (%d, SOL_SOCKET, SO_RCVBUF) -> %d", pfd.fd, errno);
 
-		$TRACE("Socket Receive buffer %d bytes", val);
+		$IFTRACE(trace, __TFAC__ "Socket Receive buffer %d bytes", val);
 
 		status = 1024 * 2048;
 		if ( val < status )
 			{
 			if ( setsockopt(pfd.fd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) == -1 )
 				$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_RCVBUF, %d) ->", pfd.fd, errno);
-			else	$TRACE("Socket Receive buffer %d ->%d bytes", val, status);
+			else	$IFTRACE(trace, __TFAC__ "Socket Receive buffer %d ->%d bytes", val, status);
 			}
 		}
 
@@ -1062,7 +1062,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				}
 			else if ( !status )
 				continue;
-//			else	$TRACE("Got %u bytes", status);
+//			else	$IFTRACE(trace, __TFAC__ "Got %u bytes", status);
 
 
 			if ( !(1 & stream2file(buf, status)))
@@ -1104,7 +1104,7 @@ int	status;
 STMQR_PDU pdu;
 ILE2	out [] = { {STMQR$ATTR_TINFO, tilen, ti}, $ILENULL};
 
-	$TRACE("  ->PutTI, CID=%d, tiseq = %u", cid, tiseq);
+	$IFTRACE(trace, __TFAC__ "[#%d]  ->PutTI, CID=%d, tiseq = %u",chan,  cid, tiseq);
 
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_PUTI;
@@ -1112,7 +1112,7 @@ ILE2	out [] = { {STMQR$ATTR_TINFO, tilen, ti}, $ILENULL};
 
 	if ( 1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu))) )
 		{
-		$TRACE("  <-Answer: code = %08x", pdu.code);
+		$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
 		status = pdu.code;
 		}
 
@@ -1146,8 +1146,8 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	if ( !(1 & (status = _stmqr$pdu2ile (&pdu, in_items))) )
 		return	status;
 
-	$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
-	$TRACE("NoOnce %u octets", nonlen);
+	$IFTRACE(trace, __TFAC__ "[#%d] Welcome[0:%u] = '%.*s'", chan, lenwel, lenwel, welcome);
+	$IFTRACE(trace, __TFAC__ "[#%d] NoOnce %u octets", chan, nonlen);
 	//$DUMPHEX(nonce, nonlen);
 
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
@@ -1178,12 +1178,12 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * From PDU and send to network ...
 	 */
-	$TRACE("  ->Auth, UID=%d", uid);
+	$IFTRACE(trace, __TFAC__ "  ->Auth, UID=%d", uid);
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
 	status = _stmqr$send_pdu (chan, &pdu);
 
-	$TRACE("status = %08x", status);
+	$IFTRACE(trace, __TFAC__ "status = %08x", status);
 
 	/*
 	 * Wait and read an answer , check Authentication condition status
@@ -1191,7 +1191,7 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
 		return	$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
 
-	$TRACE("  <-Answer: code = %08x", pdu.code);
+	$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
 
 	if ( !(1 & (status = pdu.code)) )
 		return	status;
@@ -1203,7 +1203,7 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	unsigned _cid = ntohl(cid);
 	ILE2	out [] = { {STMQR$ATTR_CID, sizeof(_cid), &_cid}, $ILENULL};
 
-	$TRACE("  ->RegCID, CID=%d", cid);
+	$IFTRACE(trace, __TFAC__ "[#%d]  ->RegCID, CID=%d", chan, cid);
 
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_REGCID;
@@ -1216,7 +1216,7 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
 		return	$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
 
-	$TRACE("  <-Answer: code = %08x", pdu.code);
+	$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
 	return	pdu.code;
 }
 
@@ -1302,7 +1302,6 @@ unsigned	__tiseq = 0;
 
 		__starlet$add_time (&stime, &delta, &etime);
 
-
 		if ( status = pthread_mutex_lock(&__mtx) )
 			$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 
@@ -1346,14 +1345,22 @@ unsigned	__tiseq = 0;
 
 }
 
-
-
 void	sig_handler (int signo)
 {
-	if ( (signo == SIGTERM) || (signo == SIGINT) )
-		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
-}
+static	unsigned signalcounts = 0;
 
+	if ( signo == SIGUSR1 )
+		{
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		return;
+		}
+	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+
+	if ( ++signalcounts > 13 )
+		exit(0);
+}
 
 int	main	(int argc, char *argv[])
 {
@@ -1406,7 +1413,7 @@ pthread_t rcvtid, regtid;
 
 	while ( qi = strtok_r(ctx ? NULL : $ASCPTR(&reghost), ",", &ctx) )
 		{
-		$TRACE("qi = '%s'", qi);
+		$IFTRACE(trace, __TFAC__ "qi = '%s'", qi);
 
 		if ( status = pthread_create(&regtid, 0, regcomm, qi ))
 			return	$LOG(STS$K_FATAL, "pthread_create(%s) -> %d", "regcomm", status);

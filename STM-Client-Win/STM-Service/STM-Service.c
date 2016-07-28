@@ -16,7 +16,9 @@
  *				removed stuff related to event notification of state of child process.
  *	 2-DEC-2015	RRL	Added child process termination during Stopping Service.
  *	19-APR-2016	RRL	Fixed logic bug with process termination due missing 'log_dir' key,
- *				replaced some macros with routines.
+ *				replaced some macros with routines.     
+ *      25-JUL-2016     RRL     Fixed a logic bug th in the ServiceStart();
+                                'log_dir' changed to 'log_fspec'
  *--
  */
 #include	<windows.h>
@@ -336,7 +338,7 @@ HKEY stms_key;
 	else	{
 		len = sizeof(log_fspec);
 
-		if ( status = getreg_string(stms_key, "log_dir", (LPBYTE) log_fspec, &len) )
+		if ( status = getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
 			log_fspec [ 0 ] = '\0';
 
 		status = getreg_dword (stms_key, "port", &port);
@@ -383,9 +385,10 @@ HKEY stms_key;
 	while (1)
 		{
 		if ( ( WAIT_OBJECT_0 == (status = WaitForSingleObject (pi.hProcess, TIMEOUT))) )
-			break;
-
-		if ( status != WAIT_TIMEOUT )
+                        {
+                        log2evt(M_INFO, "WaitForSingleObject() -> %d, %d", status, GetLastError());
+                        }
+		else if ( status != WAIT_TIMEOUT )
 			{
 			log2evt(M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
 			break;

@@ -67,6 +67,10 @@ extern "C" {
 #define	STMQR$ACCT_BSTART	3
 #define	STMQR$ACCT_BSTOP	4
 
+#define	STM$K_STATEOFF		0
+#define	STM$K_STATEON		1
+
+
 
 /*
  * A data area to keep all infor about Stream
@@ -85,6 +89,8 @@ typedef	struct	_stmqr_stm
 
 	unsigned		cid,	/* Content Id				*/
 				owner;	/* Owner's User Id			*/
+	void *			pubsess;/* A pointer of the publisher context	*/
+
 	ASC	auth;			/* An Authorization URL			*/
 }	STMQR_STM;
 

@@ -54,6 +54,7 @@
 **	 6-JUL-2016	RRL	Added: additional checks for NULL, NUL char termination into the $trim(), $collapse(), $uncomment() routines.
 **	18-JUL-2016	RRL	Added: $STATUS_ERROR(code) , changed STS$K_UNDEF from 5 to 8.
 **	25-JUL-2016	RRL	Added $REMQENT(), __starlet$remqent().
+**	28-JUL-2016	RRL	Added $CMP_STORE_LONG(src, old_val, new_val);
 **
 */
 
@@ -95,6 +96,36 @@ extern "C" {
  * A Macro to compute an arrays size in elements at compilation time
  */
 #define	$ARRSZ(a)	(sizeof(a)/sizeof(a[0]))
+
+
+/*
+	Performs a conditional atomic compare and update operation
+  involving one or two longwords in the same lock region.  The value
+  pointed to by source is compared with the longword old_value.  If
+  they are equal, the longword new_value is conditionally stored into
+  the value pointed to by dest.
+
+  The store will not complete if the compare yields unequal values or
+  if there is an intervening store to the lock region involved.  To
+  be in the same lock region, source and dest must point to aligned
+  longwords in the same naturally aligned 16-byte region.
+
+  The function returns 0 if the store does not complete, and 1 if the
+  store does complete.
+
+  Syntax:
+
+       int __CMP_STORE_LONG (volatile void *source, int old_value,
+       int new_value,
+       volatile void *dest);
+
+	These built-in functions perform an atomic compare and swap. That is,
+  if the current value of *ptr is oldval, then write newval into *ptr.
+
+	The “bool” version returns true if the comparison is successful and newval
+  is written. The “val” version returns the contents of *ptr before the operation.
+*/
+#define	$CMP_STORE_LONG(src, old_val, new_val)	__sync_bool_compare_and_swap((int *) src, (int) old_val, (int) new_val )
 
 
 #pragma	pack	(push)
@@ -251,6 +282,11 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
 #else
 	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
 #endif
+
+
+
+
+
 
 /*
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.

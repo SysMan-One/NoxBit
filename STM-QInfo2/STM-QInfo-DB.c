@@ -18,6 +18,8 @@
 *
 *  Modification history:
 *
+*	26-JUL-2016	RRL	Set exit_flag in case of SQL execution error.
+*
 *--
 */
 
@@ -345,7 +347,7 @@ char		snonce[128], sdigest[128];
 #else
 	if ( mysql_stmt_close(stmt) )
 #endif
-		$LOG(STS$K_ERROR, "stmt_reset/close(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+		exit_flag = $LOG(STS$K_FATAL, "stmt_reset/close(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 
 	/* Release DB context		*/
 	if ( !(1 & __db_retctx(dbctx)) )
@@ -442,7 +444,7 @@ char url [ 512 ];
 #else
 	if ( mysql_stmt_close(stmt) )
 #endif
-	$LOG(STS$K_ERROR, "stmt_reset/close(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+		exit_flag = $LOG(STS$K_FATAL, "stmt_reset/close(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 
 	/* Release DB context		*/
 	if ( !(1 & __db_retctx(dbctx)) )
@@ -541,7 +543,7 @@ MYSQL_STMT *	stmt;
 #else
 	if ( mysql_stmt_close(stmt) )
 #endif
-		$LOG(STS$K_ERROR, "stmt_reset(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+		exit_flag = $LOG(STS$K_FATAL, "stmt_reset(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 
 
 	/* Release DB context		*/
@@ -631,7 +633,7 @@ MYSQL_STMT *	stmt;
 #else
 	if ( mysql_stmt_close(stmt) )
 #endif
-		$LOG(STS$K_ERROR, "stmt_reset(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+		exit_flag = $LOG(STS$K_FATAL, "stmt_reset(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 
 	/* Release DB context		*/
 	if ( !(1 & __db_retctx(dbctx)) )

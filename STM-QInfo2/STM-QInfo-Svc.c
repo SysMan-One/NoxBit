@@ -48,6 +48,8 @@
 *	21-JUL-2016	RRL	Fixed a bug in the stop_idle_session().
 *	22-JUL-2016	RRL	Added shutdown_session () to close all session correctly with sending accounting.
 *	25-JUL-2016	RRL	Fixed a logic bug in the stop_idle_session ().
+*	28-JUL-2016	RRL	Implemented the failovering of the broadcaters feature: a two and more broadcater's sessions
+*				can exist concurrently on the QI-node.
 *
 *
 *--
@@ -412,7 +414,6 @@ char	sid [ 64 ];
 		sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] %08x CID=%d, ReConnect UID=%d", sctx->sd, _pstm, _pstm->cid, sctx->uid);
 		sctx->pstm = _pstm;
 
-
 		if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 			$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
@@ -445,6 +446,7 @@ char	sid [ 64 ];
 	_pstm->auth	= auth;
 	_pstm->owner	= sctx->uid;
 	_pstm->cid	= cid;
+	_pstm->pubsess	= sctx;
 
 	/*
 	* New stream with CID=<_cid> ?
@@ -453,7 +455,15 @@ char	sid [ 64 ];
 	* sort the table for index access.
 	*/
 	if ( status = pthread_rwlock_wrlock (&cidsmtx) )
-		status = $LOG(STS$K_FATAL, "[#%d] pthread_rwlock_wrlock(&cidsmtx) -> %d, errno = %d", sctx->sd, status, errno);
+		{
+		sctx->pdu.len = 0;
+		sctx->pdu.code = $LOG(STS$K_FATAL, "[#%d] pthread_rwlock_wrlock(&cidsmtx) -> %d, errno = %d", sctx->sd, status, errno);
+
+		if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
+			$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
+
+		return	STS$K_FATAL;
+		}
 	else	{
 		cids[firstfreecid].cid = cid;
 		sctx->pstm = cids[firstfreecid].stm = _pstm;
@@ -476,18 +486,7 @@ char	sid [ 64 ];
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
-	/*
-	 * Form Acccounting=Start
-	 */
-	sidlen = sprintf(sid, "%d:%x,%s:%d", sctx->sd, sctx, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
-
-	if ( !(1 & __db_accntg (sctx->uid, cid, sidlen, sid, STMQR$ACCT_BSTART)) )
-		return	$LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
-			sctx->sd, STMQR$ACCT_BSTART, sctx->uid, cid, sidlen, sidlen, sid);
-
-	return	$LOG(STS$K_SUCCESS, "[#%d] Start accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
-		sctx->sd, STMQR$ACCT_BSTART, sctx->uid, cid, sidlen, sidlen, sid);
-
+	return	accntng_stop (sctx);
 }
 /**
  * @brief tiput - Put/Update TI into the local storage for the UID/CID.
@@ -504,6 +503,25 @@ unsigned status;
 char	ti[STMQR$ATTR_TILEN];
 short	tilen = 0;
 ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
+
+	/*
+	 * Is current context own the CID/Stream context ?
+	 */
+	if ( (sctx->pstm->pubsess != sctx)
+		&& !$CMP_STORE_LONG(&sctx->pstm->pubsess, 0, sctx) )
+		{
+		/*
+		 * Do nothing, just answer = SUCCESS
+		 */
+		sctx->pdu.len = 0;
+		sctx->pdu.code = SS$_NORMAL;
+
+		if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
+			$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
+
+		return	status;
+		}
+
 
 	/* Extract attributes for processing request */
 	status = _stmqr$pdu2ile(&sctx->pdu, in_items);
@@ -847,6 +865,31 @@ STMQR_STM * pstm = NULL;
 	return	status;
 }
 
+int	accntng_start	(
+	struct __sessctx *sctx
+			)
+{
+int	status = SS$_NORMAL;
+
+	/*
+	 * Form Acccounting=Start
+	 */
+	if ( sctx && sctx->pstm )
+		{
+		char sid [ 96 ];
+
+		status = sprintf(sid, "%d:%x,%s:%d", sctx->sd, sctx, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
+
+		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, STMQR$ACCT_BSTART)) )
+			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
+				sctx->sd, STMQR$ACCT_BSTART, sctx->uid, sctx->pstm->cid, status, status, sid);
+		else	status = $LOG(STS$K_SUCCESS, "[#%d] Start accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
+				sctx->sd, STMQR$ACCT_BSTART, sctx->uid, sctx->pstm->cid, status, status, sid);
+		}
+
+	return	status;
+}
+
 
 int	accntng_stop	(
 	struct __sessctx *sctx
@@ -857,7 +900,7 @@ int	status = SS$_NORMAL;
 	/*
 	 * Form Acccounting=Stop
 	 */
-	if (sctx->pstm )
+	if ( sctx && sctx->pstm )
 		{
 		char sid [ 96 ];
 
@@ -891,8 +934,18 @@ int	session_close	(
 {
 int	status;
 
+	/*
+	 *  Mark the Stream context as "no publisher"
+	 */
+	if  ( sctx && sctx->pstm && sctx->bcast
+		&& !(status = $CMP_STORE_LONG(&sctx->pstm->pubsess, sctx, 0)) )
+		{
+		$LOG(STS$K_WARN, "[#%d] Error changing of the CID=%d, sctx = %08x, .pstm = %08x, .pubsess = %08x, status = %d ",
+			sctx->sd, sctx->pstm->cid, sctx, sctx->pstm, sctx->pstm->pubsess, status);
+		}
+
 	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
-		$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_DEL, %d, ... ), errno = %d", epollfd, sctx->sd, errno);
+		$LOG(STS$K_FATAL, "[#%d] epoll_ctl(%d, EPOLL_CTL_DEL, %d, ... ), errno = %d", sctx->sd, epollfd, sctx->sd, errno);
 
 	status = accntng_stop (sctx);
 
@@ -929,12 +982,8 @@ int	status;
 	 * Dispatch an I/O processing depending on the current I/O state
 	 * of the session context.
 	 */
-
-	if ( sctx->events & EPOLLERR )
-		return	STS$K_FATAL;
-
-	if ( sctx->events & EPOLLHUP )
-		return	STS$K_FATAL;
+	if ( (sctx->events & (EPOLLERR | EPOLLHUP)) )
+		return	$LOG(STS$K_FATAL, "[#%d] I/O error detected", sctx->sd);
 
 
 	if ( sctx->events & EPOLLIN)
@@ -1195,14 +1244,14 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 	return	status;
 }
 
-void *	worker(int *i)
+void *	worker(int i)
 {
 int	status;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 struct __sessctx * sctx = NULL;
 
-	$LOG(STS$K_INFO, "Starting worker #%d ...", *i);
+	$LOG(STS$K_INFO, "Starting worker #%d ...", i);
 
 	while ( !exit_flag )
 		{
@@ -1674,13 +1723,19 @@ void	sig_handler (int signo)
 {
 static	unsigned signalcounts = 0;
 
-	if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
-		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
-	else	$LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+	if ( signo == SIGUSR1 )
+		{
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		return;
+		}
+	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 
 	if ( ++signalcounts > 13 )
 		exit(0);
 }
+
 
 void	stop_idle_session	(void)
 {
@@ -1701,7 +1756,7 @@ time_t	curtime;
 
 		for ( allcount = purgedcount = 0, sctx = sctxlist, prev = NULL; !exit_flag && sctx; allcount++ )
 			{
-			$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
+			//$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
 
 			/*
 			 * Try to lock context
@@ -1727,7 +1782,6 @@ time_t	curtime;
 				continue;
 				}
 
-
 			sctx2kill = sctx;
 
 			/*
@@ -1745,22 +1799,15 @@ time_t	curtime;
 				continue;
 				}
 
-
 			if ( sctxlist == sctx )	/* Is the has been removed context is a first in the list ? */
 				{
 				sctxlist = sctx = sctx->next;
 				}
 			else	{
-				$IFTRACE(trace, __TFAC__ "%d, prev = %08x, .next = %08x, sd=%d", allcount, prev, prev->next, prev->sd);
-				$IFTRACE(trace, __TFAC__ "%d, sctx = %08x, .next = %08x, sd=%d", allcount, sctx, sctx->next, sctx->sd);
-
 				if ( prev )
 					prev->next = sctx->next;
 
 				sctx = sctx->next;
-
-				$IFTRACE(trace, __TFAC__ "%d, prev = %08x, .next = %08x, sd=%d", allcount, prev, prev->next, prev->sd);
-				$IFTRACE(trace, __TFAC__ "%d, sctx = %08x, .next = %08x, sd=%d", allcount, sctx, sctx->next, sctx->sd);
 				}
 
 			if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
@@ -1863,7 +1910,7 @@ pthread_attr_t tattr;
 	 * Start I/O workers/request processors ...
 	 */
 	for (i = 0; i < maxworkers; i++)
-		if ( status = pthread_create(&ltid, 0, worker, &i))
+		if ( status = pthread_create(&ltid, 0, worker, i))
 			return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	/*
