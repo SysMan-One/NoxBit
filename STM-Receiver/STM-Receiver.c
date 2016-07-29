@@ -84,6 +84,7 @@
 *	29-JUN-2016	RRL	Added logic into the regcomm() to check and publish TI at interval basis.
 *	 6-JUL-2016	RRL	Added /TTLIST=<Torrent Tracker URL list> to designate optional BT Trackers;
 *				changed make_torrinfo () to reduce remaking statical part of TI.
+*	28-JUL-2016	RRL	Changed regcomm() to prevent connection to the QI-node in case of empty TI.
 *
 *
 *--
@@ -1246,6 +1247,13 @@ unsigned	__tiseq = 0;
 
 	while ( !exit_flag )
 		{
+		/* Don't try to anything if there is no TI */
+		if ( !tilen )
+			{
+			for (status = STMS$K_MINDELTA; status = sleep(status); );
+			continue;
+			}
+
 		/*
 		 * Connect to remote server
 		 */
