@@ -94,14 +94,14 @@ struct	_runp				/* Configuration vector */
 
 runp =
 {
-		{$ASCINI("185.74.220.78")},
+		{$ASCINI("50.7.141.10,185.74.220.78")},
 		{$ASCINI(".\\vcache")},
 		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		120,
 		1,
 		6881,
 		6889,
-		3,
+		5,
 };
 
 OPTS optstbl [] =
@@ -149,11 +149,8 @@ int tor_states_sz = sizeof(tor_states)/sizeof(tor_states[0]);
  * Globals
  */
 using namespace libtorrent;			/* For except libTorrent::<some_class/method>		*/
-HANDLE	hPipe,					/* Descriptor of Named Pipe				*/
-	hKill;					/* Event for Kill Downloader				*/
+HANDLE	hPipe;					/* Descriptor of Named Pipe				*/
 
-#define STOP_DOWNLOAD	0
-#define START_DOWNLOAD	1
 typedef struct _cid_info
 {
 	int	cid,				/* Content_id						*/
@@ -259,6 +256,9 @@ CID_INFO cid_info = {0};
 				$LOG(STS$K_ERROR, "Receiving content_id via named pipe failure : %d", GetLastError());			
 			else 
 			{
+
+				$LOG(STS$K_INFO, "Receive %d bytes from Named Pipe", bytes);
+
 				EnterCriticalSection(&pipe_crsec);
 
 				/* 
@@ -269,11 +269,11 @@ CID_INFO cid_info = {0};
 				{
 					if ( it->cid == cid_info.cid )
 					{
-						if ( cid_info.chan == STOP_DOWNLOAD )
+						if ( !cid_info.chan )
 						{
 							closesocket(it->chan);
 							cids.erase(it);
-							$LOG(STS$K_INFO, "CID = %d stopped downloading", it->cid);
+							$LOG(STS$K_INFO, "CID  %d stopped downloading", it->cid);
 							if ( cids.empty() )
 							{	
 								s.pause();
@@ -288,13 +288,15 @@ CID_INFO cid_info = {0};
 				/*
 				 * Add new content_id 
 				 */
-				if ( !status )
+				if ( !status && cid_info.chan )
 				{
-					// Create shared socket
+					/* 
+					 * Create shared socket
+					 */
 					if ( (cid_info.chan = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, &cid_info.wsa_proto_info, 0, 0)) != INVALID_SOCKET )
 					{
 						cids.push_back(cid_info);
-						$LOG(STS$K_INFO, "CID = %d started downloading", cid_info.cid);
+						$LOG(STS$K_INFO, "CID  %d started downloading", cid_info.cid);
 
 						if ( s.is_paused() )
 							s.resume();
@@ -467,11 +469,20 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	cid_info->chan = 0;
 	for (tmp = strtok($ASCPTR(&cid_info->qi_ip), ","); tmp != NULL ;  tmp = strtok(NULL, ","))
 	{
-		if ( (status = _stmqr$connect(&chan, &lsock, tmp, STMQR$K_PORT, STMQR$K_PORT + 13)) == STS$K_SUCCESS )
+		if ( (status = _stmqr$connect(&chan, &lsock, tmp, STMQR$K_PORT, STMQR$K_PORT)) == STS$K_SUCCESS )
 			break;
 	}
 
-	if ( (status != STS$K_SUCCESS) && (status = _stmqr$connect(&chan, &lsock, $ASCPTR(&runp.host), STMQR$K_PORT, STMQR$K_PORT + 13)) != STS$K_SUCCESS )
+	if ( status != STS$K_SUCCESS ) 
+	{
+		for (tmp = strtok($ASCPTR(&runp.host), ","); tmp != NULL ;  tmp = strtok(NULL, ","))
+		{
+			if ( (status = _stmqr$connect(&chan, &lsock, tmp, STMQR$K_PORT, STMQR$K_PORT)) == STS$K_SUCCESS )
+				break;
+		}
+	}
+
+	if ( status != STS$K_SUCCESS ) 
 		return status;
 
 	/*
@@ -618,7 +629,9 @@ ILE2  out [] = {{STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid}, $ILENULL};
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return status;
 
-	$TRACE(" <-Answer: code = %08x", status = pdu.code);
+	status = pdu.code;
+
+	$TRACE(" <-Answer: code = %08x", status);
 	
 	return status;
 }
@@ -659,7 +672,6 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 	{
 		EnterCriticalSection(&pipe_crsec);
 
-	//	if ( !cids.empty() ) {
 		for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 		{
 			$TRACE(" -> GetTI: CID = %d", it->cid);
@@ -675,7 +687,8 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				closesocket(it->chan);
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
 				{
-					$LOG(STS$K_ERROR, "Authentication to QI failed");					
+					exit_flag = $LOG(STS$K_ERROR, "Authentication to QI failed");	
+					//cids.clear();
 					break;
 				}
 
@@ -683,9 +696,9 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				{
 					$LOG(STS$K_INFO, "Error start CID %d", it->cid);
 					closesocket(it->chan);
+					cids.erase(it);
 					break;
 				}
-				continue;
 			}		
 
 			if ( 1 & (status = _stmqr$read_pdu(it->chan, &pdu, sizeof(pdu))) )
@@ -705,7 +718,8 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				closesocket(it->chan);
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
 				{
-					$LOG(STS$K_ERROR, "Authentication to QI failed");					
+					exit_flag = $LOG(STS$K_ERROR, "Authentication to QI failed");	
+					//cids.clear();
 					break;
 				}
 
@@ -713,11 +727,21 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				{
 					$LOG(STS$K_INFO, "Error start CID %d", it->cid);
 					closesocket(it->chan);
+					cids.erase(it);
 					break;
 				}
-				continue;
 			}
 
+			/*
+			 * Check GET TI answer status
+			 */
+/*			if ( pdu.code != STS$K_SUCCESS )
+			{
+				closesocket(it->chan);
+				cids.erase(it);
+				continue;
+			}
+*/
 			/*
 			 * Do not trying to add empty torrent
 			 */
@@ -742,17 +766,20 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				$LOG(STS$K_ERROR, "Error while adding torrent to libTorrent session : %s", ec.message().c_str());
 				continue;
 			}
+			th.set_sequential_download(true);
 			
-			save_torrent(th, ti, tilen);
-		}//}
+			//save_torrent(th, ti, tilen);			
+		}
 
-		status = SleepConditionVariableCS(&new_cid_sign, &pipe_crsec, dUpdateTimeout);
+		if ( !exit_flag )
+			status = SleepConditionVariableCS(&new_cid_sign, &pipe_crsec, dUpdateTimeout);
+			
 		LeaveCriticalSection(&pipe_crsec);
 
-		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+		if ( !exit_flag && !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
 			status = $LOG(STS$K_ERROR, "SleepConditionVariableCS() -> %d", status);
 	}
-
+		
 	exit_flag = $LOG(STS$K_INFO, "Downloader thread was stopped, exit_flag = %d, status = %d", exit_flag, status);	
 	return 0;
 }
@@ -887,49 +914,35 @@ WSADATA WsaData;
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			switch( (*a)->type() )
 			{				
-				case	194:	//file_completed
-					{
-						//$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
-						$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
-						break;
-					}
-				case	131:	//torrent_added					
-					{
-						//$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
-						$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
-						break;
-					}
 				case	651:	//torrent_finished					
 				case	717:
 				case	733:
+				case	1308:
 				case	1392:	//lsd_peer_alert: 1392
 					break;
 				default:
-					$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
-					//$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());					
+					//$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
+					$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());					
 			}
-
-	/*	sleep(3000);
-		status += 3;
-		if ( status >= 3600 )
-			return STS$K_SUCCESS;*/
 	}		
 
 	/*
 	 *  Wait Downloader thread
-	 */			
+	 */
 	TerminateThread(pipe_tid, 0);
-	TerminateThread(dwnldr_tid, 0);
-	WaitForSingleObject(dwnldr_tid, 100);
-	WaitForSingleObject(pipe_tid, 100);
+	WaitForSingleObject(dwnldr_tid, 10000);
 
 	/*
 	 * Clean all resources
 	 */	
 	CloseHandle(hPipe);
-	DeleteCriticalSection(&pipe_crsec);
+	DeleteCriticalSection(&pipe_crsec);	
 	s.abort();
+	s.~session();
 
-	return STS$K_SUCCESS;
+	for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()); ++it)
+		closesocket(it->chan);
+	
+	ExitProcess(STS$K_SUCCESS);
 }
 
