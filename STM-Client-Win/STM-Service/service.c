@@ -17,9 +17,16 @@ FUNCTIONS:
   CmdInstallService();
   CmdRemoveService();
   CmdStartService();
+  CmdStopService();
   CmdDebugService(int argc, char **argv);
   ControlHandler ( DWORD dwCtrlType );
   GetLastErrorText( LPTSTR lpszBuf, DWORD dwSize );
+
+  Modification history:
+
+  12-MAY-2016	RRL	Added "-stop",   CmdStopervice();
+
+
 
 ---------------------------------------------------------------------------*/
 
@@ -52,6 +59,8 @@ VOID WINAPI service_main(DWORD dwArgc, LPTSTR *lpszArgv);
 int CmdInstallService();
 int CmdRemoveService();
 int CmdStartService();
+int CmdStopService();
+
 VOID CmdDebugService(int argc, char **argv);
 BOOL WINAPI ControlHandler ( DWORD dwCtrlType );
 LPTSTR GetLastErrorText( LPTSTR lpszBuf, DWORD dwSize );
@@ -91,6 +100,9 @@ SERVICE_TABLE_ENTRY dispatchTable[] = {
 		if ( !_stricmp( "start", argv[1] + 1 ) )
 			return CmdStartService();
 
+		if ( !_stricmp( "stop", argv[1] + 1 ) )
+			return CmdStopService();
+
 		if ( !_stricmp( "debug", argv[1] + 1 ) )
 			{
 			bDebug = TRUE;
@@ -107,9 +119,11 @@ SERVICE_TABLE_ENTRY dispatchTable[] = {
 dispatch:
 
 	// this is just to be friendly
-	printf( "%s -install          to install the service\n", SZAPPNAME );
-	printf( "%s -start			 to start the service\n", SZAPPNAME );
-	printf( "%s -remove           to remove the service\n", SZAPPNAME );
+	printf( "%s -install		to install the service\n", SZAPPNAME );
+	printf( "%s -start		to start the service\n", SZAPPNAME );
+	printf( "%s -remove		to remove the service\n", SZAPPNAME );
+	printf( "%s -stop		to stop the service\n", SZAPPNAME );
+
 	printf( "%s -debug <params>   to run as a console app for debugging\n", SZAPPNAME );
 	printf( "\nStartServiceCtrlDispatcher being called.\n" );
 	printf( "This may take several seconds.  Please wait.\n" );
@@ -476,65 +490,127 @@ SC_HANDLE   schSCManager;
 int ret = 0;
 
 	if ( schSCManager = OpenSCManager (NULL, NULL, SC_MANAGER_CONNECT) )
-   {
-      schService = OpenService(schSCManager, TEXT(SZSERVICENAME), DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS);
+		{
+		if ( schService = OpenService(schSCManager, TEXT(SZSERVICENAME), DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS) )
+			{ /* try to stop the service */
+			if ( ControlService( schService, SERVICE_CONTROL_STOP, &ssStatus ) )
+				{
+				_tprintf(TEXT("Stopping %s."), TEXT(SZSERVICEDISPLAYNAME));
+				Sleep( 1000 );
 
-      if (schService)
-      {
-         // try to stop the service
-         if ( ControlService( schService, SERVICE_CONTROL_STOP, &ssStatus ) )
-         {
-            _tprintf(TEXT("Stopping %s."), TEXT(SZSERVICEDISPLAYNAME));
-            Sleep( 1000 );
+				while ( QueryServiceStatus( schService, &ssStatus ) )
+					{
+					if ( ssStatus.dwCurrentState == SERVICE_STOP_PENDING )
+						{
+							_tprintf(TEXT("."));
+							Sleep( 1000 );
+						}
+					else	break;
+					}
 
-            while ( QueryServiceStatus( schService, &ssStatus ) )
-            {
-               if ( ssStatus.dwCurrentState == SERVICE_STOP_PENDING )
-               {
-                  _tprintf(TEXT("."));
-                  Sleep( 1000 );
-               }
-               else
-                  break;
-            }
+				if ( ssStatus.dwCurrentState == SERVICE_STOPPED )
+					_tprintf(TEXT("\n%s stopped.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+				else	{
+					_tprintf(TEXT("\n%s failed to stop.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+					ret = 1;
+					}
+				}
 
-            if ( ssStatus.dwCurrentState == SERVICE_STOPPED )
-               _tprintf(TEXT("\n%s stopped.\n"), TEXT(SZSERVICEDISPLAYNAME) );
-            else
-	      {
-               _tprintf(TEXT("\n%s failed to stop.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+			/* now remove the service */
+			if ( DeleteService(schService) )
+				_tprintf(TEXT("%s removed.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+			else	{
+				_tprintf(TEXT("DeleteService failed - %s\n"), GetLastErrorText(szErr,256));
+				ret = 1;
+				}
+
+
+			CloseServiceHandle(schService);
+			}
+		else	{
+			_tprintf(TEXT("OpenService failed - %s\n"), GetLastErrorText(szErr,256));
+			ret = 1;
+			}
+
+		CloseServiceHandle(schSCManager);
+		}
+	else	{
+		_tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
 		ret = 1;
-	      }
+		}
 
-         }
-
-         // now remove the service
-         if ( DeleteService(schService) )
-            _tprintf(TEXT("%s removed.\n"), TEXT(SZSERVICEDISPLAYNAME) );
-         else
-	   {
-            _tprintf(TEXT("DeleteService failed - %s\n"), GetLastErrorText(szErr,256));
-	     ret = 1;
-	   }
-
-
-         CloseServiceHandle(schService);
-      }
-      else
-	{
-         _tprintf(TEXT("OpenService failed - %s\n"), GetLastErrorText(szErr,256));
-	  ret = 1;
-	}
-
-      CloseServiceHandle(schSCManager);
-   }
-   else
-     {
-      _tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
-       ret = 1;
-     }
-   return ret;
+	return ret;
 }
+
+
+
+//
+//  FUNCTION: CmdStopService()
+//
+//  PURPOSE: Stops the service
+//
+//  PARAMETERS:
+//    none
+//
+//  RETURN VALUE:
+//    0 if success
+//
+//  COMMENTS:
+//
+int CmdStopService()
+{
+SC_HANDLE   schService;
+SC_HANDLE   schSCManager;
+int ret = 0;
+
+
+	ServiceStop();
+
+	if ( schSCManager = OpenSCManager (NULL, NULL, SC_MANAGER_CONNECT) )
+		{
+		if ( schService = OpenService(schSCManager, TEXT(SZSERVICENAME), DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS) )
+			{ /* try to stop the service */
+			if ( ControlService( schService, SERVICE_CONTROL_STOP, &ssStatus ) )
+				{
+				_tprintf(TEXT("Stopping %s."), TEXT(SZSERVICEDISPLAYNAME));
+				Sleep( 1000 );
+
+				while ( QueryServiceStatus( schService, &ssStatus ) )
+					{
+					if ( ssStatus.dwCurrentState == SERVICE_STOP_PENDING )
+						{
+						_tprintf(TEXT("."));
+						Sleep( 1000 );
+						}
+					else	break;
+					}
+
+				if ( ssStatus.dwCurrentState == SERVICE_STOPPED )
+					_tprintf(TEXT("\n%s stopped.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+				else	{
+					_tprintf(TEXT("\n%s failed to stop.\n"), TEXT(SZSERVICEDISPLAYNAME) );
+					ret = 1;
+					}
+				}
+			CloseServiceHandle(schService);
+			}
+		else	{
+			_tprintf(TEXT("OpenService failed - %s\n"), GetLastErrorText(szErr,256));
+			ret = 1;
+			}
+
+		CloseServiceHandle(schSCManager);
+		}
+	else	{
+		_tprintf(TEXT("OpenSCManager failed - %s\n"), GetLastErrorText(szErr,256));
+		ret = 1;
+		}
+
+	return ret;
+}
+
+
+
 
 
 

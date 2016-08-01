@@ -16,7 +16,9 @@
  *				removed stuff related to event notification of state of child process.
  *	 2-DEC-2015	RRL	Added child process termination during Stopping Service.
  *	19-APR-2016	RRL	Fixed logic bug with process termination due missing 'log_dir' key,
- *				replaced some macros with routines.
+ *				replaced some macros with routines.     
+ *      25-JUL-2016     RRL     Fixed a logic bug th in the ServiceStart();
+                                'log_dir' changed to 'log_fspec'
  *--
  */
 #include	<windows.h>
@@ -163,10 +165,10 @@ DWORD	type = 0,
 	status = RegQueryValueEx(key, name, NULL, &type, out, outlen);
 
 	if ( status != ERROR_SUCCESS || (type != REG_SZ) )
-	{
+		{
 		SetLastError (status);
 		log2evt(M_SYSERR, "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s", name);
-	}
+		}
 
 	return	status;
 }
@@ -180,10 +182,10 @@ DWORD	len = sizeof(DWORD), type = 0,
 	status = RegQueryValueEx(key, name, NULL, &type, (LPBYTE) out, &len);
 
 	if ( (status != ERROR_SUCCESS) || (type != REG_DWORD) || (len != sizeof (DWORD)) )
-	{
+		{
 		SetLastError (status);
 		log2evt(M_SYSERR, "Error querying registry key of type REG_DWORD: HKLM\\" REG_KEY "\\%s", name);
-	}
+		}
 
 	return	status;
 }
@@ -220,7 +222,7 @@ struct security_attributes sa;
 int	start_stms_instances	(void)
 {
 int	i = 0;
-HANDLE	log_handle;
+HANDLE	log_handle = NULL;
 DWORD	exit_code = 0;
 
 	/*
@@ -247,16 +249,19 @@ DWORD	exit_code = 0;
 	log2evt(M_INFO, "Starting StarLet-TV instance process , exe='%s', cmdline='%s'", exe_path, command_line);
 		
 	/* Open logfile as stdout/stderr for soon-to-be-spawned subprocess */
-	log_handle = CreateFile (log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &sa.sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-
-	if ( log_handle == INVALID_HANDLE_VALUE )
-		log2evt(M_SYSERR, "Cannot open logfile '%s'", log_fspec); 
-
-	/* Append to logfile - set file pointer to EOF */
-	if ( SetFilePointer (log_handle, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER )
+	if ( log_fspec[0] )
 		{
-		log2evt(M_SYSERR, "Cannot seek to end of logfile: %s", log_fspec);
-		CloseHandle (log_handle);
+		log_handle = CreateFile (log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &sa.sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
+		if ( log_handle == INVALID_HANDLE_VALUE )
+			log2evt(M_SYSERR, "Cannot open logfile '%s'", log_fspec); 
+
+		/* Append to logfile - set file pointer to EOF */
+		if ( SetFilePointer (log_handle, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER )
+			{
+			log2evt(M_SYSERR, "Cannot seek to end of logfile: %s", log_fspec);
+			CloseHandle (log_handle);
+			}
 		}
 
 	/* Update SYS$OUPUT/SYS$ERROR ... */
@@ -275,11 +280,12 @@ DWORD	exit_code = 0;
 	** try to prevent race if we close logfile   handle before child process DUPs
 	*/
 	Sleep (1000);
-	if ( !CloseHandle (log_handle) )
+	if ( log_handle && !CloseHandle (log_handle) )
 		log2evt(M_SYSERR, "CloseHandle failed");
 
 	return	1;	/* SS$_NORMAL	*/
 }
+
 
 VOID ServiceStart (DWORD dwArgc, LPTSTR *lpszArgv)
 {
@@ -331,7 +337,10 @@ HKEY stms_key;
 		}
 	else	{
 		len = sizeof(log_fspec);
-		status = getreg_string(stms_key, "log_dir", (LPBYTE) log_fspec, &len);
+
+		if ( status = getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
+			log_fspec [ 0 ] = '\0';
+
 		status = getreg_dword (stms_key, "port", &port);
 
 		RegCloseKey (stms_key);
@@ -376,9 +385,10 @@ HKEY stms_key;
 	while (1)
 		{
 		if ( ( WAIT_OBJECT_0 == (status = WaitForSingleObject (pi.hProcess, TIMEOUT))) )
-			break;
-
-		if ( status != WAIT_TIMEOUT )
+                        {
+                        log2evt(M_INFO, "WaitForSingleObject() -> %d, %d", status, GetLastError());
+                        }
+		else if ( status != WAIT_TIMEOUT )
 			{
 			log2evt(M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
 			break;
@@ -387,11 +397,19 @@ HKEY stms_key;
 		start_stms_instances();
 		}
 
-finish:	/*
+finish:	
+	ServiceStop ();
+}
+
+VOID ServiceStop()
+{
+DWORD	status;
+
+
+	/*
 	**  Send termination signal to the process, wait for exit ...
 	*/
-	{
-	HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pi.dwProcessId);
+HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, pi.dwProcessId);
 
 	if (hp == NULL)
 		log2evt(M_SYSERR, "OpenProcess() -> %d", GetLastError());
@@ -400,19 +418,10 @@ finish:	/*
 		log2evt(M_SYSERR, "TerminateProcess() -> %d", GetLastError());
 	else if ( WAIT_OBJECT_0 == (status = WaitForSingleObject (hp, TIMEOUT)) )
 		log2evt(M_ERR, "WaitForSingleObject() -> %d, %d", status, GetLastError());
-	}
 
-	// Close process and thread handles. 
-	CloseHandle( pi.hProcess );
-	CloseHandle( pi.hThread );
-
-
-	ServiceStop ();
-}
-
-VOID ServiceStop()
-{
-	// Close process and thread handles. 
+	/*
+	** Close process and thread handles. 
+	*/
 	CloseHandle( pi.hProcess );
 	CloseHandle( pi.hThread );
 } 

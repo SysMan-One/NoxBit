@@ -49,6 +49,12 @@
 **				__starlet$uncomment() - removes comments;
 **	19-APR-2016	RRL	Added __starlet$collapse() - Removes all spaces or tabs;
 **				added source string length checking into the __starlet$trim ();
+**	21-JUN-2016	RRL	Correct the "pack ()" to "pack (1)";
+**				added declaration of the __starlet$rewindlogfile (int) routine.
+**	 6-JUL-2016	RRL	Added: additional checks for NULL, NUL char termination into the $trim(), $collapse(), $uncomment() routines.
+**	18-JUL-2016	RRL	Added: $STATUS_ERROR(code) , changed STS$K_UNDEF from 5 to 8.
+**	25-JUL-2016	RRL	Added $REMQENT(), __starlet$remqent().
+**	28-JUL-2016	RRL	Added $CMP_STORE_LONG(src, old_val, new_val);
 **
 */
 
@@ -66,7 +72,6 @@
 extern "C" {
 #endif
 
-
 #ifndef	__MODULE__
 #define	__MODULE__	NULL
 #endif
@@ -75,7 +80,6 @@ extern "C" {
 #include	<assert.h>
 #include	<time.h>
 #include	<ctype.h>
-
 
 #include	"ssdef.h"
 #include	"libdef.h"
@@ -94,13 +98,38 @@ extern "C" {
 #define	$ARRSZ(a)	(sizeof(a)/sizeof(a[0]))
 
 
+/*
+	Performs a conditional atomic compare and update operation
+  involving one or two longwords in the same lock region.  The value
+  pointed to by source is compared with the longword old_value.  If
+  they are equal, the longword new_value is conditionally stored into
+  the value pointed to by dest.
+
+  The store will not complete if the compare yields unequal values or
+  if there is an intervening store to the lock region involved.  To
+  be in the same lock region, source and dest must point to aligned
+  longwords in the same naturally aligned 16-byte region.
+
+  The function returns 0 if the store does not complete, and 1 if the
+  store does complete.
+
+  Syntax:
+
+       int __CMP_STORE_LONG (volatile void *source, int old_value,
+       int new_value,
+       volatile void *dest);
+
+	These built-in functions perform an atomic compare and swap. That is,
+  if the current value of *ptr is oldval, then write newval into *ptr.
+
+	The “bool” version returns true if the comparison is successful and newval
+  is written. The “val” version returns the contents of *ptr before the operation.
+*/
+#define	$CMP_STORE_LONG(src, old_val, new_val)	__sync_bool_compare_and_swap((int *) src, (int) old_val, (int) new_val )
 
 
 #pragma	pack	(push)
-#pragma	pack	()
-
-
-
+#pragma	pack	(1)
 
 
 #if WIN32
@@ -240,7 +269,9 @@ typedef	struct	__queue	{
 #define STS$K_ERROR	2
 #define STS$K_INFO	3
 #define STS$K_FATAL	4
-#define STS$K_UNDEF	5
+#define STS$K_UNDEF	8
+
+#define $STATUS_ERROR(code) 	( ((code) & STS$K_ERROR ) || ((code) & STS$K_FATAL) )
 
 unsigned	starlet$log	(const char *fac, unsigned severity, const char *fmt, ...);
 unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, const char *mod, const char *func, unsigned line, ...);
@@ -251,6 +282,11 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
 #else
 	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
 #endif
+
+
+
+
+
 
 /*
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
@@ -281,6 +317,10 @@ int	status;
 #endif
 }
 
+
+#define	$LOCK_LONG(lock)	__starlet$lockspin(lock)
+
+
 /*
  * Description: Release has been set lock flag, set the lock value to 0.
  *
@@ -301,6 +341,12 @@ inline	static	int __starlet$unlockspin (void * lock)
 
 	return	SS$_NORMAL;
 }
+
+
+
+#define	$UNLOCK_LONG(lock)	__starlet$unlockspin(lock)
+
+
 
 /*
  * Description: Insert a new entry at tail of the queue
@@ -397,6 +443,72 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	 */
 	return	__starlet$unlockspin(&_que->lock);
 }
+
+
+/*
+ * Description: Remove an entry from the the current place in the queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *
+ * Output:
+ *	ent:	A removed entry
+ *	count:	A count of entries in the QUEUE before inserting
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$remqent (void * que, void *ent, unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_ent = (ENTRY *) ent, *_entleft;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !ent || !count )
+		return	SS$_ACCVIO;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	if ( !(*count = _que->count) )
+		{
+		__starlet$unlockspin(&_que->lock);
+		return LIB$_QUEWASEMP;
+		}
+
+	/*
+	** Main work ...
+	*/
+	_entleft = _ent->left;
+	_entleft->right = _ent->right;
+
+	/*
+	 * Reset head & tail if queue is empty
+	 */
+	if ( !(--_que->count) )
+		_que->head = _que->tail = NULL;
+
+	/*
+	 * Release the spinlock
+	 */
+	__starlet$unlockspin(&_que->lock);
+
+
+	_ent->left = _ent->right = NULL;
+
+	return	SS$_NORMAL;
+}
+
+
+
+
+
+
 
 /*
  * Description: Remove an entry from the tail of the queue
@@ -684,7 +796,7 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	else assert( entp->right );	/* Right link can be on the last entry ! */
 
 	/*
-	 * Put has beend found entry at tail of queue
+	 * Put has been found entry at tail of queue
 	 */
 	entp->left = _que->tail;
 	entp->right = NULL;
@@ -751,6 +863,10 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
  */
 #define	$MOVQTAIL(que, ent)		__starlet$movqtail ((QUEUE *) que, (void *) ent)
 
+/*	Remove a givent entry from the queueue.
+ */
+#define	$REMQENT(que, ent, count)	__starlet$remqent ((QUEUE *) que, (void **)ent, (unsigned *) count)
+
 
 /* Macros to return minimal/maximum value from two given integers		*/
 inline static int __starlet$min (int x, int y)
@@ -759,16 +875,11 @@ inline static int __starlet$min (int x, int y)
 }
 #define	$MIN(x, y)	__starlet$min((int) x, (int) y)
 
-
-
 inline static int __starlet$max (int x, int y)
 {
 	return	(x > y) ? x : y;
 }
 #define	$MAX(x, y)	__starlet$max((int) x, (int) y)
-
-
-
 
 /* Return a result of checking value in the given range, 0/false - out of range, 1/true - is in range */
 inline static int __starlet$isinrange (int x, int __min__, int __max__ )
@@ -780,7 +891,6 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 
 /* Return result of checking value between two borders: min and max	*/
 #define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, __min__, __max__)
-
 
 /* Return value bound to left or right border eg. x = [min; max]	*/
 inline static int __starlet$range (int x, int	__min__, int __max__ )
@@ -796,7 +906,6 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 /* Return value bound to left or right border eg. x = [min; max]	*/
 #define	$RANGE(x, __min__, __max__)	__starlet$range(x, __min__, __max__)
 
-
 /* Tracing facility	*/
 void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned line, ...);
 
@@ -804,10 +913,15 @@ void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned
 	#ifndef	$TRACE
 		#define $TRACE(fmt, ...)	starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
 	#endif
+
+	#ifndef	$IFTRACE
+		#define $IFTRACE(cond, fmt, ...)	if ( (cond) ) starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
+	#endif
 #else
 	#define $TRACE(fmt, ...)	;
-#endif
+	#define $IFTRACE(fmt, ...)	;
 
+#endif
 
 /* Counted (length-byte-prefixed) ASCII string, see VMS's ASCIC */
 
@@ -875,8 +989,10 @@ typedef struct _opts	{
 int	__starlet$getparams	(int, char *[], OPTS *);
 int	__starlet$readparams	(int, char *[], OPTS *);
 int	__starlet$readconfig	(char *, OPTS *);
+int	__starlet$showparams	(OPTS *	opts);
 
 int	__starlet$setlogfile	(const char *);
+int	__starlet$rewindlogfile	(int);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
 
 
@@ -915,19 +1031,7 @@ int	retlen = len * 2;
 	return	retlen;
 }
 
-
 #define	$BIN2HEX(s,d,l)	__starlet$bin2hex((char*) s, (char*) d, (unsigned short) l)
-
-
-
-
-
-
-
-
-
-
-
 
 /*
  *
@@ -949,7 +1053,7 @@ inline static int	__starlet$uncomment	(
 int	count;
 char *	cp, *cmnt = NULL;
 
-	if ( !srclen )
+	if ( !srclen || !src )
 		return 0;
 
 	/*
@@ -986,7 +1090,7 @@ inline static int	__starlet$trim	(
 int	count;
 char *	cp;
 
-	if ( !srclen )
+	if ( !srclen || !src )
 		return 0;
 
 	/*
@@ -1017,13 +1121,11 @@ char *	cp;
 	return	srclen;
 }
 
-
-
 /*
  *
  *  Description: removes all spaces or tabs (HT and VT, CR, LF) from string
  *  Input:
- *	src:	a pointer to the buffer wit string to process
+ *	src:	a pointer to the buffer with string to process
  *	srclen:	a length of the source buffer
  *
  *  Return:
@@ -1038,7 +1140,7 @@ inline static int	__starlet$collapse	(
 int	count;
 char *	cp;
 
-	if ( !srclen )
+	if ( !srclen || !src )
 		return 0;
 
 	/*
@@ -1051,19 +1153,14 @@ char *	cp;
 			count++;
 			}
 
+	*cp = '\0';
+
 	return	count;
 }
-
-
-
-
-
 
 #ifdef	__TRACE__
 	#define	$TRACEBACK(expr)	{if ( (expr) ) __starlet$traceback ( #expr, (expr) ); }
 #endif
-
-
 
 
 #ifndef	WIN32
