@@ -88,6 +88,8 @@ static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 				"Version: HTTP/1.1\r\n"
 				"Content-Type: application/octet-stream\r\n"
 				"Accept-Ranges: bytes\r\n"
+				"Cache-Control: no-cache, max-age=0\r\n"				
+				"Expires: Mon, 17 Nov 1958 00:00:01\r\n"
 				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
 				"\r\n"
 			  };
@@ -200,22 +202,7 @@ CRITICAL_SECTION read_crsec;
 }
 
 
-/*
- *++
- *
- * DESCRIPTION: Read a has been opened data file by portion IOBUFSZ, fill busy buffers pool by ready to send data.
- *
- *  INPUT:
- *      hFile[in] - handle of file, which will be read
- *
- *  OUTPUT:
- *	fill busy buffers pool by ready data to send
- *
- *  RETURN VALUE:
- *      status code (See StarLet.h ->STS$K Codes)
- *
- *--
- */
+// BackUp
 int read_stream_file_stable_v2(HANDLE hFile)
 {
 char buf[2*IOBUFSZ], *buf1, *buf2;
@@ -335,6 +322,7 @@ CRITICAL_SECTION read_crsec;
 	return status;
 }
 
+
 /*
  *++
  *
@@ -353,15 +341,12 @@ CRITICAL_SECTION read_crsec;
  */
 int read_stream_file(HANDLE hFile)
 {
-int status = STS$K_SUCCESS, count = 0, i, bytes = 0, bytes_status = 1;
-DWORD	dTimeout = IOTMO, file_sz;
+int status = STS$K_SUCCESS, count = 0, i;
+DWORD	dTimeout = IOTMO, rTimeout = 0;
 CRITICAL_SECTION read_crsec;
 struct _stm_buf	*sbuf1, *sbuf2;
 
 	InitializeCriticalSection(&read_crsec);
-
-	file_sz = GetFileSize(hFile, NULL);
-	$LOG(STS$K_INFO, "File Size %d", file_sz);
 
 	/*
 	 * Get free buffer for reading first portion
@@ -399,8 +384,6 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		return STS$K_SUCCESS;
 	}	
 
-	bytes += sbuf1->len;
-
 	while ( !exit_flag )
 	{
 		/*
@@ -434,14 +417,12 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		{
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &count)) != SS$_NORMAL )			
 				exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to busy buffers pool error : %d", pid, runp.cid, status);
-			else if ( (status = $INSQTAIL(&free_bufs, sbuf2, &count)) != SS$_NORMAL )			
+			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &count)) != SS$_NORMAL )			
 				exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
 
 			DeleteCriticalSection(&read_crsec);
 			return STS$K_SUCCESS;
 		}	
-
-		bytes += sbuf2->len;
 
 		/*
 		 * After reading we have 4 possible cases:
@@ -468,19 +449,32 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		/* 
 		 * Wait some time and re-read current fragment from file
 		 */
-		if ( ((sbuf1->len + sbuf2->len) == 2*IOBUFSZ) && (i == sbuf2->len) || ( (file_sz/6 - bytes < 4096) && bytes_status) )
-		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
+		if ( ((sbuf1->len + sbuf2->len) == 2*IOBUFSZ) && (i == sbuf2->len) )
 		{
-			bytes -= (sbuf1->len + sbuf2->len);
-			if ( bytes_status < 3 )
-				bytes_status++;
-			else bytes_status = 0;
-			//bytes_status = 0;
-
 			status = SetFilePointer(hFile, -(sbuf1->len + sbuf2->len), 0, FILE_CURRENT);
 			$LOG(STS$K_INFO, "[%d/%d] : Waiting new pieces in file", pid, runp.cid);
-			Sleep(11500);
-			
+			Sleep(500);	
+
+			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &count)) != SS$_NORMAL )			
+			{
+				exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
+				continue;
+			}
+
+			/*
+			 * Stop reading file if no new pieces after 20 sec
+			 */
+			if ( rTimeout++ >= 40 )
+			{
+				$LOG(STS$K_ERROR, "[%d/%d] : Waiting new pieces in file timeout", pid, runp.cid);
+
+				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &count)) != SS$_NORMAL )			
+					exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
+
+				DeleteCriticalSection(&read_crsec);
+				return STS$K_ERROR;
+			}		
+
 			/*
 			 * Read first buffer from file
 			 */	
@@ -497,9 +491,6 @@ struct _stm_buf	*sbuf1, *sbuf2;
 				DeleteCriticalSection(&read_crsec);
 				return STS$K_SUCCESS;
 			}
-
-			bytes += sbuf1->len;
-
 			continue;
 		}
 			
@@ -565,7 +556,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * Now we will wait new files via WINAPI notify mechanism
 	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
 	 * and wait notifications by using ReadDirectoryChanges(...)
-	 *
+	 */
 	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL)) == INVALID_HANDLE_VALUE )  
 		return exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : CreateFile('%s') : %d", pid, runp.cid, dirname, GetLastError());
 
@@ -577,12 +568,12 @@ DWORD	BytesReturned, dwOffset = 0;
 
 	/*
 	 * Make a directory specification (construct files filter)
-	 *
-	sprintf(PathMask, "%s\\%d*.dat", dirname, runp.cid);
+	 */
+	sprintf(PathMask, "%s\\%d---*.dat", dirname, runp.cid);
 
 	/*
 	 * Scan given directory for *.dat files ...
-	 *
+	 */
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
 		return exit_flag = $LOG(STS$K_ERROR,	"[%d/%d] : FindFirstFile('%s') failure : %d\n"
 							"[%d/%d] : Scanning thread for '%s' was stopped", 
@@ -590,25 +581,25 @@ DWORD	BytesReturned, dwOffset = 0;
 
 	/* 
 	 * Looking for a latest stream file for the <CID> 
-	 *
+	 */
 	for (status = 1; hFile != INVALID_HANDLE_VALUE && status; status = FindNextFile(hFile, &fspec))
 	{
 		/* 
 		 * Is the current file oldest then previous ? 
-		 *
+		 */
 		if ( CompareFileTime(&fspec.ftLastWriteTime, &fspec2.ftLastWriteTime) == -1 )
 			continue;
 
 		/*
 		 * Store status block of the current file
-		 *
+		 */
 		fspec2 = fspec;
 		sprintf(fname, "%s\\%s", dirname, fspec2.cFileName);
 	}
 
 	/*
 	 * Open latest file in directory
-	 *
+	 */
 	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) )
 	{
 		if ( cp = strstr(fname, "---") )
@@ -633,20 +624,18 @@ DWORD	BytesReturned, dwOffset = 0;
 		$LOG(STS$K_INFO, "[%d/%d] : Delay %d sec", pid, runp.cid, runp.delay);
 		Sleep(runp.delay * 1000);	
 	}
-*/
-	$LOG(STS$K_INFO, "[%d/%d] : Start waiting new files...", pid, runp.cid);
 
+	$LOG(STS$K_INFO, "[%d/%d] : Start waiting new files...", pid, runp.cid);
+	
 	/*
 	 * Wait new files via notify mechanism
 	 */
 	while ( !exit_flag )
 	{
-/*		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, 5000)) == WAIT_TIMEOUT )
+		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, 5000)) == WAIT_TIMEOUT )
 			continue;
 		else if ( status == WAIT_FAILED )
 			return exit_flag = $LOG(STS$K_ERROR, "[%d/%d] : WaitForSingleObject() failed -> %d", pid, runp.cid, GetLastError());
-
-		$LOG(STS$K_INFO, "[%d/%d] : Received notify", pid, runp.cid);
 
 		for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
 		{		 
@@ -658,43 +647,30 @@ DWORD	BytesReturned, dwOffset = 0;
 
 			/*
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
-			 *
+			 */
 			status = WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
 			FileName[status/2 + status % 2] = 0;	
 
 			/*
 			 * Skip files with another content_id`s and any types exclude *.dat
 			 */			
-	//		if ( !strstr(FileName, ".dat") || strnicmp(FileName, &cid[0], cid_len) )
-	//			continue;			
+			if ( !strstr(FileName, ".dat") || strnicmp(FileName, &cid[0], cid_len) )
+				continue;			
 
 			/*
-			 * Open next file in directory
+			 * Check file sequence
 			 */
-			//sprintf(fname, "%s\\%s", dirname, FileName);		
-			sprintf(fname, "%s\\test.mov", dirname);		
-			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
-			{
-				if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
-					$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
-				continue;
-			}		
-
-/*			if ( cp = strstr(FileName, "---") )
+			if ( cp = strstr(FileName, "---") )
 			{
 				if ( sscanf(cp, "---%10[^\n.]", buf) )
 				{					
 					if ( fseq > atoi(buf) )
 					{
 						$LOG (STS$K_ERROR, "[%d/%d] : '%s' out of sequence (expected > %u)", pid, runp.cid, buf, fseq);
-						CloseHandle(hFile);
 						continue;
 					}
 					else if ( fseq == atoi(buf) )
-					{
-						CloseHandle(hFile);
 						continue;
-					}
 					else
 					{
 						$LOG(STS$K_INFO, "[%d/%d] : Current Seq. No = %d, new Seq. No = %s", pid, runp.cid, fseq, buf);
@@ -702,6 +678,17 @@ DWORD	BytesReturned, dwOffset = 0;
 					}
 				}
 			}	
+
+			/*
+			 * Open next file in directory
+			 */
+			sprintf(fname, "%s\\%s", dirname, FileName);		
+			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
+			{
+				if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
+					$LOG(STS$K_ERROR, "[%d/%d] : Opening file '%s' failure : %d", pid, runp.cid, fname, status);
+				continue;
+			}					
 
 			/*
 			 * Sent Signal for prevent destroy this thread
@@ -718,10 +705,10 @@ DWORD	BytesReturned, dwOffset = 0;
 			CloseHandle(hFile);
 			$LOG(STS$K_INFO, "[%d/%d] : Transferring '%s' finished", pid, runp.cid, fname);				
 			$LOG(STS$K_INFO, "[%d/%d] : Waiting new file...", pid, runp.cid);						
-//		} 
+		} 
 
-//		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
-//			return exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : ReadDirectoryChangesW('%s') failure -> %d", pid,  runp.cid, dirname, GetLastError());	
+		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
+			return exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : ReadDirectoryChangesW('%s') failure -> %d", pid,  runp.cid, dirname, GetLastError());	
 	}
 
 	WakeConditionVariable(&start_sending_sign);
