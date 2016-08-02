@@ -37,6 +37,7 @@
 **	30-MAY-2016	RRL	Added alias of the pthread_self under WIN32.
 **	 7-JUN-2016	RRL	Added __starlet$rewindlogfile() routine to rewind a file pointer of the log file to being;
 **				changed fopen's mode from "a" to "w+".
+**	 2-AUG-2016	RRL	Fixed an incorrect timestamp's miliseconds part displaying.
 **
 **
 */
@@ -64,8 +65,11 @@
 #include	<execinfo.h>
 #include	<arpa/inet.h>
 #include	<pthread.h>
+
+	#define	TIMSPECDEVIDER	1000000	/* Used to convert timespec's nanosec tro miliseconds */
 #elif	WIN32
 	#define	pthread_self()	GetCurrentThreadId()
+	#define	TIMSPECDEVIDER	1000	/* Used to convert timeval's microseconds to miliseconds */
 #else
 	#define	pthread_self()	(0xDEADBEEF)
 #endif
@@ -549,7 +553,7 @@ struct timespec now;
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900 + tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
 		__fi, __li, srclen);
 
 	/* Add <LF> at end of record*/
@@ -654,10 +658,10 @@ struct timespec now;
 
 	olen = __mod
 		? sprintf (out, mfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
 		pthread_self(), __mod, __fi, __li)
 		: sprintf (out, lfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
 		pthread_self(), __fi, __li);
 
 
@@ -710,7 +714,7 @@ struct timespec now;
 
 	olen = sprintf (out, lfmt,
 		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
 		pthread_self(), fac, severity[sev]);
 
 	va_start (arglist, fmt);
@@ -764,10 +768,10 @@ struct timespec now;
 
 	olen = __mod
 		? sprintf (out, mfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
 			pthread_self(), __mod, __fi, __li, fac, severity[sev])
 		: sprintf (out, lfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/1000000,
+			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
 			pthread_self(), __fi, __li, fac, severity[sev]);
 
 	va_start (arglist, __li);

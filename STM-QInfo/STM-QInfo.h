@@ -52,14 +52,14 @@ extern "C" {
 #define	STMQR$ATTR_UID		2
 #define	STMQR$ATTR_DIGEST	3
 #define	STMQR$ATTR_NONCE	4
-#define	STMQR$ATTR_SINCE	5
+#define	STMQR$ATTR_SINCE        5
 #define	STMQR$ATTR_VTID		6	/* VideoTerminal (eq. TV, VLC, FlashPlayer)	*/
 
 #define	STMQR$ATTR_CID		7
-#define	STMQR$ATTR_TINFO	8
+#define	STMQR$ATTR_TINFO        8
 #define	STMQR$ATTR_TILEN	4096
 #define	STMQR$ATTR_AUTH		9
-#define	STMQR$ATTR_UDATA	10
+#define	STMQR$ATTR_UDATA        10
 
 
 #define	STMQR$ACCT_START	1

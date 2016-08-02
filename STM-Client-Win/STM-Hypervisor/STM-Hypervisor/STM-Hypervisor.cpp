@@ -1,7 +1,7 @@
 /*
  * ++
  *
- * ENVIRONMENT: Linux
+ * ENVIRONMENT: Linsux, M$ Windowze
  *
  * ABSTRACT: Main Hypervisor module, which accept TCP-connections on specific port and
  *		launch components:
@@ -23,6 +23,7 @@
  *	15-MAR-2016	ARL	Realized starting STM-Movie if user request archive/movie
  *	16-MAR-2016	ARL	Added parsing field 'User-Agent' from every HTTP request
  *	16-MAR-2016	ARL	Added parsing parameters in GET request
+ *	 2-AUG-2016	RRL	Some code reorganizing; fixed incorrect length of data senind in the http_ans().
  *
  * --
  */
@@ -37,10 +38,10 @@
  */
 #define		__TRACE__			/* Enable $TRACE facility macro		*/
 #define		__FAC__	"VISOR"			/* Faclitity prefix for the $LOG stuff	*/
-#define		__TFAC__ "VISOR:"		/* Special prefix for $TRACE		*/
+#define		__TFAC__ "VISOR: "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
 #include	"STM-QInfo.h"			/* Query TI module			*/
-#define		STMS_K_MAXCIDLEN 64
+#define		STMS_K_MAXCIDLEN        64
 
 /*
  * Which registry key in HKLM should we get config info from?
@@ -63,7 +64,7 @@
 #define QI_HOST		"qi"			/* Address of RPC host					*/
 #define UDATA		"udata"			/* Some internal data					*/
 
-#define RSTCOUNT	13			/* Count of trying of restarting Downloader		*/
+#define RSTCOUNT        13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		1024			/* Size of buffer in Named Pipe				*/
 #define CHLD_COUNT	256			/* Maximum of child processes				*/
 
@@ -71,52 +72,41 @@
 #define STM_Movie	1	
 
 /*
- * Declarations for use command line arguments
+ * Global configuration parameters
  */
-struct	_runp					/* Configuration vector					*/
-{
-	int		port;			/* Port for accept local connections			*/
-	ASC		host,			/* A host address for RPC communication			*/
-			dir,			/* A directory root to keep accumulated files		*/			
-			pipe_name;		/* Name of the Named pipe				*/
-	time_t		keep;			/* A time to keep torrent/*.dat files in seconds	*/
-	unsigned int	trace,			/* Produce extensible diagnostic output			*/
-			port_min,		/* Bottom border of rang listen ports for libTorrent	*/
-			port_max,		/* Top border of rang listen ports for libTorrent	*/
-			time_update,		/* Interval for update torrent files on RPC		*/
-			delay;			/* Delay in seconds before start streaming		*/
-}
-runp =
-{
-		6689,
-		{$ASCINI("50.7.141.10,185.74.220.78")},
-		//{$ASCINI("185.74.221.217")},
-		{$ASCINI("")},		
-		{$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
-		120,
-		1,
-		6881,
-		6889,
-		5,
-		5
-};
+int		port = 6689;		/* Port for accept local connections			*/
+
+					/* A host address for RPC communication			*/
+ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
+
+		dir = {0},		/* A directory root to keep accumulated files		*/			
+
+					/* A host address for RPC communication			*/
+		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
+
+time_t		keep = 120;		/* A time to keep torrent/*.dat files in seconds	*/
+
+unsigned int	trace = 1,		/* Produce extensible diagnostic output			*/
+		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
+		port_max = 16881,	/* Top border of rang listen ports for libTorrent	*/
+		time_update = 5,	/* Interval for update torrent files on RPC		*/
+		delay = 5;		/* Delay in seconds before start streaming		*/
 
 OPTS optstbl [] =
 {
-		{$ASCINI("port"),	&runp.port,		sizeof(runp.port),		OPTS$K_INT},
-		{$ASCINI("host"),	&runp.host,		sizeof(runp.host.sts),		OPTS$K_STR},
-		{$ASCINI("dir"),	&runp.dir,		sizeof(runp.dir.sts),		OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&runp.pipe_name,	sizeof(runp.pipe_name.sts),	OPTS$K_STR},
-		{$ASCINI("keep"),	&runp.keep,		sizeof(runp.keep),		OPTS$K_INT},
-		{$ASCINI("trace"),	&runp.trace,		sizeof(runp.trace),		OPTS$K_OPT},
-		{$ASCINI("port_min"),	&runp.port_min,		sizeof(runp.port_min),		OPTS$K_INT},
-		{$ASCINI("port_max"),	&runp.port_max,		sizeof(runp.port_max),		OPTS$K_INT},
-		{$ASCINI("time_update"),&runp.time_update,	sizeof(runp.time_update),	OPTS$K_INT},
-		{$ASCINI("delay"),	&runp.delay,		sizeof(runp.delay),		OPTS$K_INT},
-		OPTS_NULL
-};
+		{$ASCINI("port"),	&port, 0,		OPTS$K_INT},
+		{$ASCINI("host"),	&host, sizeof(host.sts),OPTS$K_STR},
+		{$ASCINI("dir"),	&dir, sizeof(dir.sts),	OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&pipe_name, sizeof(pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("keep"),	&keep, 0,		OPTS$K_INT},
+		{$ASCINI("trace"),	&trace, 0,		OPTS$K_OPT},
+		{$ASCINI("port_min"),	&port_min, 0,		OPTS$K_INT},
+		{$ASCINI("port_max"),	&port_max, 0,		OPTS$K_INT},
+		{$ASCINI("time_update"),&time_update, 0,	OPTS$K_INT},
+		{$ASCINI("delay"),	&delay, 0,		OPTS$K_INT},
 
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
+		OPTS_NULL		/* Options list terminator				*/
+};
 
 /*
  * Array for send params to child processes
@@ -126,7 +116,7 @@ char	args[MAX_PATH],
 
 const char _usage [] =
 {
-	"STM-Client	<options list>\n"
+	"STM-Hypervisro	<options list>\n"
 	"  options:	-port		- local port for accept connections\n"
 //	"		-host		- address of host for update stream-files\n"
 	"		-dir		- where were store temp files\n"
@@ -144,7 +134,7 @@ const char _usage [] =
 /*
  * HTTP responses 
  */
-#define HTTP_200	0
+#define HTTP_200        0
 #define HTTP_400	1
 #define HTTP_401	2
 #define HTTP_401_AUTH	3
@@ -152,9 +142,11 @@ const char _usage [] =
 #define HTTP_408	5
 #define HTTP_500	6
 #define CROSSDOMAIN	7
+
 #define VERIFY		"verify"
 
 char crossdomain_xml [] = { "crossdomain.xml" };
+
 char http_ans [8][512] = {	
 {"HTTP/1.1 200 OK\r\n"
 "Version: HTTP/1.1\r\n"
@@ -199,6 +191,9 @@ char http_ans [8][512] = {
 "<allow-access-from domain=\"*\"/>\r\n"
 "</cross-domain-policy>"}};
 
+const size_t http_ans_sz = $ARRSZ(http_ans);
+
+
 char m3u8_ans[1024]; 
 int m3u8_len;
 
@@ -207,7 +202,7 @@ typedef struct _cid_info
 	int	cid,				/* Content_id							*/
 		chan;				/* Socket channel descriptor					*/
 	ASC	qi_ip;				/* List of QI ip addresses					*/
-	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket		*/	
+	WSAPROTOCOL_INFO wsa_proto_info;	        /* Protocol info structure for create shared socket		*/	
 } CID_INFO;
 
 
@@ -241,7 +236,7 @@ typedef struct proc_info
    };    
 } PROC_INFO;
 
-CRITICAL_SECTION	crsec_dloader,		/* Synchronize monitor and main thread				*/
+CRITICAL_SECTION        crsec_dloader,		/* Synchronize monitor and main thread				*/
 			crsec_agents;		
 
 HANDLE			hchld_proc[CHLD_COUNT];	/* Array for save handles of all child processes		*/
@@ -296,7 +291,7 @@ int usage ()
 int create_and_listen(int *sock, unsigned int port)
 {
 struct sockaddr_in local;       /* server socket address structure  */
-char on = '1';
+char on = 1;
 WSADATA WsaData;
 
 	/*
@@ -366,12 +361,19 @@ WSADATA WsaData;
  */
 int send_ans(int client_sock, int code)
 {
-int status = STS$K_SUCCESS;
+int status = STS$K_SUCCESS, len;
 
-	if ( (send(client_sock, http_ans[code], sizeof(http_ans[code]), 0)) != (sizeof(http_ans[code])) )
-		status = $LOG(STS$K_ERROR, "Send answer failure -> %d", WSAGetLastError());
-	else {$TRACE(__TFAC__ "Answer\n%.*s", sizeof(http_ans[code]), http_ans[code]);}
+	if ( code > $ARRSZ(http_ans) )
+		return	 $LOG(STS$K_ERROR, "code = %d is out of range (%d)", code, $ARRSZ(http_ans));
+
+	len = strnlen(http_ans[code], sizeof(http_ans[0]) - 1);
+
+	if ( send(client_sock, http_ans[code], len, 0) != len )
+		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", client_sock, len, code, WSAGetLastError());
+	else {$TRACE(__TFAC__ "Answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
+
 	$TRACE(__TFAC__ "chan = %d closed", client_sock);
+
 	closesocket(client_sock);
 	return status;
 }
@@ -416,7 +418,7 @@ char dwnld_path[MAX_PATH];
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */		
 	if ( (downloader.hPipe = CreateNamedPipe(
-		(LPCSTR)&runp.pipe_name.sts[0], 	// pipe name 
+		(LPCSTR)&pipe_name.sts[0], 	// pipe name 
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
 		PIPE_READMODE_MESSAGE |			// message-read mode 
@@ -427,16 +429,16 @@ char dwnld_path[MAX_PATH];
 		10000,					// client time-out 
 		NULL))					// default security attribute 
 		== INVALID_HANDLE_VALUE )
-		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&runp.pipe_name), GetLastError());
+		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&pipe_name), GetLastError());
 
-	$TRACE(__TFAC__ "Named pipe '%.*s' is created", $ASC(&runp.pipe_name));
+	$TRACE(__TFAC__ "Named pipe '%.*s' is created", $ASC(&pipe_name));
 
 	/*
 	 * Prepare command line arguments
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", path);
 	sprintf(args, "STM-Downloader.exe -host=%.*s -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d",
-			  $ASC(&runp.host), $ASC(&runp.dir), $ASC(&runp.pipe_name), runp.keep, runp.time_update);
+			  $ASC(&host), $ASC(&dir), $ASC(&pipe_name), keep, time_update);
 	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);	
 
 	/*
@@ -477,7 +479,7 @@ char dwnld_path[MAX_PATH];
 	if ( !ConnectNamedPipe(downloader.hPipe, NULL) && ( (status = GetLastError()) != ERROR_PIPE_CONNECTED ) && (status != ERROR_PIPE_LISTENING) )
 	{
 		CloseHandle(downloader.hPipe);
-		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&runp.pipe_name), GetLastError());
+		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&pipe_name), GetLastError());
 	}
 
 	return $LOG(STS$K_SUCCESS, "Downloader connected to Hypervisor");
@@ -528,7 +530,7 @@ CID_INFO cid_info;
 			 */
 			if ( DloaderKillTime >= 14400 )
 			{
-				$LOG(STS$K_INFO, "Kill Downloader on timeout");
+				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 14400)", DloaderKillTime);
 				TerminateProcess(hchld_proc[0], STS$K_SUCCESS);
 				DloaderKillTime = 0;
 			}
@@ -555,6 +557,7 @@ CID_INFO cid_info;
 			EnterCriticalSection(&crsec_dloader);
 			downloader.pid = 0;
 			CloseHandle(downloader.hPipe);
+
 			for (i = 1; i <= 13; i++)
 			{
 				if ( start_downloader_process() == STS$K_SUCCESS )
@@ -598,7 +601,7 @@ CID_INFO cid_info;
 				if ( status != sizeof(CID_INFO) )
 				{
 					CloseHandle(downloader.hPipe);				
-					exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
+					exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&pipe_name), GetLastError());
 					break;
 				}
 				$LOG(STS$K_INFO, "Sent 'start downloading' CID %d", it->cid);
@@ -665,7 +668,7 @@ CID_INFO cid_info;
 					if ( status != sizeof(CID_INFO) )
 					{
 						CloseHandle(downloader.hPipe);				
-						exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&runp.pipe_name), GetLastError());
+						exit_flag = $LOG(STS$K_FATAL, "Error while writing to Named pipe  '%.*s' : %d", $ASC(&pipe_name), GetLastError());
 						break;
 					}
 
@@ -729,13 +732,13 @@ char agent_path[MAX_PATH];
 	{
 		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
 		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
-		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, agent.cid, $ASC(&runp.dir), runp.delay);
+		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, agent.cid, $ASC(&dir), delay);
 	}
 	else /* agent_type == STM_Movie */
 	{
 		sprintf(agent_path, "%s\\STM-Movie.exe", "..\\..\\STM-Movie\\x64\\Debug");
 		//sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Movie.exe", path);
-		sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", client_sock, agent.cid, start_pos, $ASC(&runp.dir));
+		sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", client_sock, agent.cid, start_pos, $ASC(&dir));
 	}
 	
 	$TRACE(__TFAC__ "Command Line for %s: %s", ((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), args);
@@ -810,7 +813,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	if ( status != STS$K_SUCCESS ) 
 	{
-		for (tmp = strtok($ASCPTR(&runp.host), ","); tmp != NULL ;  tmp = strtok(NULL, ","))
+		for (tmp = strtok($ASCPTR(&host), ","); tmp != NULL ;  tmp = strtok(NULL, ","))
 		{
 			if ( (status = _stmqr$connect(&chan, &lsock, tmp, STMQR$K_PORT, STMQR$K_PORT)) == STS$K_SUCCESS )
 				break;
@@ -835,9 +838,9 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	status = _stmqr$pdu2ile(&pdu, in_items);
 
 	$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
-	$TRACE("NoOnce %u octets", nonlen);
+	//$TRACE("NoOnce %u octets", nonlen);
 #ifdef __TRACE__
-	$DUMPHEX(nonce, nonlen);
+	//$DUMPHEX(nonce, nonlen);
 #endif
 	
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
@@ -993,7 +996,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 int main(int argc, char* argv[])
 {
 struct sockaddr_in remote;					/* Client socket address structure      */
-int	len, sock, client_sock = 0, i, status = 0, chan, uid;
+int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
 char	buf[1024], params[255] = {0}, *tmp, type[24], 
 	user_agent[255], pwd[SHA_DIGEST_LENGTH+2];
 CID_INFO cid_info = {0};
@@ -1006,6 +1009,7 @@ HKEY runp_key;
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+	__starlet$showparams(optstbl);
 
 	/*
 	 * Get params from registry
@@ -1017,10 +1021,12 @@ HKEY runp_key;
 		/*
 		 * Get update period for Downloader GET TI request
 		 */
-		len = sizeof(runp.time_update); 
+		len = sizeof(time_update); 
+
 		if ( RegQueryValueEx(runp_key, REG_TU, NULL, (LPDWORD)&status, (LPBYTE)&type[0], (LPDWORD)&len) != ERROR_SUCCESS || status != REG_DWORD ) 
 			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_TU "' -> %d", GetLastError());
-		else runp.time_update = (unsigned int)type[0];
+		else time_update = (unsigned int)type[0];
+
 		RegCloseKey(runp_key);	
 	}
 
@@ -1044,12 +1050,6 @@ HKEY runp_key;
 	memset(&downloader, 0, sizeof(downloader));	
 	InitializeCriticalSection(&crsec_dloader);	
 	InitializeCriticalSection(&crsec_agents);	
-	
-	/*
-	 * Create a passive TCP-socket
-	 */
-	if ( create_and_listen(&sock, runp.port) != STS$K_SUCCESS )
-		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", runp.port);
 
 	/*
 	 * Get Path for current module
@@ -1059,33 +1059,33 @@ HKEY runp_key;
 
 	$LOG(STS$K_INFO, "Path to module : %s", path);
 
-	if ( tmp = strrchr(path, '\\') )
+	if ( tmp = strrchr(path, __PATH_SEPARATOR ) )
 		*tmp = '\0';
 	else path[0] = '\0';
 
 	/*
 	 * Construct a path for directory
 	 */
-	if ( !$ASCLEN(&runp.dir) )
+	if ( !$ASCLEN(&dir) )
 	{
 		/*
 		 * Get %TEMP%/%TMP% variable environment path if exist or create local folder
 		 */
 		if ( (tmp = getenv("TEMP")) || (tmp = getenv("TMP")) )
-			$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "%s" __PATH_SEPARATOR_S "vcache", tmp);
-		else	$ASCLEN(&runp.dir) = sprintf($ASCPTR(&runp.dir), "%s" __PATH_SEPARATOR_S "vcache", path);
+			$ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%s" __PATH_SEPARATOR_S "vcache", tmp);
+		else	$ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%s" __PATH_SEPARATOR_S "vcache", path);
 	}	
 
-	$LOG(STS$K_INFO, "Cache dir path : %.*s", $ASC(&runp.dir));
+	$LOG(STS$K_INFO, "Cache dir path : %.*s", $ASC(&dir));
 
 	/*
 	 * Create directory for store *.dat files
 	 */
-	if ( !CreateDirectory($ASCPTR(&runp.dir), NULL) )
+	if ( !CreateDirectory($ASCPTR(&dir), NULL) )
 		if ( (status = GetLastError()) != ERROR_ALREADY_EXISTS ) 
-			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&runp.dir), GetLastError());
+			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&dir), GetLastError());
 
-	$TRACE(__TFAC__ "Directory %.*s was created", $ASC(&runp.dir));
+	$TRACE(__TFAC__ "Directory %.*s was created", $ASC(&dir));
 	
 	/*
 	 * Start downloader process
@@ -1098,6 +1098,12 @@ HKEY runp_key;
 	 */
 	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
 		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
+
+	/*
+	 * Create a passive TCP-socket
+	 */
+	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
+		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", port);
 
 	/*
 	 * Main cycle of waiting incoming connection and send answer
@@ -1115,19 +1121,14 @@ HKEY runp_key;
 		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) ==  INVALID_SOCKET )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %d", WSAGetLastError());
 
-		$LOG(STS$K_INFO, "Accepted new connection on port %d from %s:%d, chan = %d", runp.port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), client_sock);
+		$LOG(STS$K_INFO, "Accepted new connection on port %d from %s:%d, chan = %d", port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), client_sock);
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 		 */
 		for (i = 0; i < sizeof(buf); )
 		{
-			if ( !(status = recv(client_sock, &buf[i], 1, 0)) )
-			{
-				$TRACE(__TFAC__ "Received %d bytes, status = %d, errcode = %d, chan = %d", i, status, WSAGetLastError(), client_sock);
-				continue;	/* Skip sporadic receiving 0 bytes, it can be a result of the keep-alive  */
-			}
-			else if ( status != 1 )
+			if ( 0 > (status = recv(client_sock, &buf[i], 1, 0)) )
 			{				
 				status = $LOG(STS$K_ERROR, "Receiving header from client %s:%d failure : %d, status = %d, chan = %d",
 					    inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), WSAGetLastError(), status, client_sock);
@@ -1357,6 +1358,7 @@ HKEY runp_key;
 		agent.cid = req.cid;
 		cid_info.cid = req.cid;	
 		cid_info.chan = chan;
+
 		if ( $ASCLEN(&req.qi_ip) )		
 		{
 			memcpy(&agent.qi_ip, &req.qi_ip, sizeof(req.qi_ip));
@@ -1378,11 +1380,15 @@ HKEY runp_key;
 	}
 
 	WaitForSingleObject(monitor_tid, 1000);
+
 	CloseHandle(downloader.hPipe);
 	CloseHandle(hJob);		
+
 	closesocket(sock);
+
 	DeleteCriticalSection(&crsec_dloader);
 	DeleteCriticalSection(&crsec_agents);
+
 	return exit_flag;
 }
 
