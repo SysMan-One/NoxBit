@@ -569,7 +569,7 @@ ILE2 *	ilep;
 
 
 #ifdef	WIN32
-#define	_STM_QINFO_DEBUG_	1
+#define	_STM_QINFO_DEBUG_	0
 #endif
 
 #if	_STM_QINFO_DEBUG_
