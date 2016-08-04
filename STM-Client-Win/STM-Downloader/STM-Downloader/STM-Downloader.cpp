@@ -455,10 +455,10 @@ std::vector<libtorrent::peer_info> peers;
  */
 int qi_auth (CID_INFO *cid_info)
 {
-int  status, i, chan = 0;
+int  status, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *tmp;
+char  nonce[128], welcome[1024], *tmp, addr[16];
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
@@ -467,19 +467,18 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	 * Connect to remote server
     	 */
 	cid_info->chan = 0;
-	for (tmp = strtok($ASCPTR(&cid_info->qi_ip), ","); tmp != NULL ;  tmp = strtok(NULL, ","))
+	//for ( tmp = $ASCPTR(&cid_info->qi_ip); tmp && ((sscanf(tmp, "%15[^:]:%d[^,\0]", addr, &port) == 2) || sscanf(tmp, "%15[^,\0]", addr)); )
+	for ( tmp = $ASCPTR(&cid_info->qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
 	{
-		if ( (status = _stmqr$connect(&chan, &lsock, tmp, STMQR$K_PORT, STMQR$K_PORT)) == STS$K_SUCCESS )
-			break;
-	}
+		if ( !port )
+			port = STMQR$K_PORT;
 
-	if ( status != STS$K_SUCCESS ) 
-	{
-		for (tmp = strtok($ASCPTR(&runp.host), ","); tmp != NULL ;  tmp = strtok(NULL, ","))
-		{
-			if ( (status = _stmqr$connect(&chan, &lsock, tmp, STMQR$K_PORT, STMQR$K_PORT)) == STS$K_SUCCESS )
-				break;
-		}
+		$TRACE("%s:%d", addr, port);
+		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
+			break;
+
+		if ( tmp = strchr(tmp, ',') )
+			tmp++;
 	}
 
 	if ( status != STS$K_SUCCESS ) 
@@ -687,8 +686,8 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				closesocket(it->chan);
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
 				{
-					exit_flag = $LOG(STS$K_ERROR, "Authentication to QI failed");	
-					//cids.clear();
+					$LOG(STS$K_ERROR, "Authentication to QI failed");	
+					cids.clear();
 					break;
 				}
 
@@ -718,8 +717,8 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				closesocket(it->chan);
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
 				{
-					exit_flag = $LOG(STS$K_ERROR, "Authentication to QI failed");	
-					//cids.clear();
+					$LOG(STS$K_ERROR, "Authentication to QI failed");	
+					cids.clear();
 					break;
 				}
 
