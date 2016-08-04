@@ -31,12 +31,16 @@
 *	26-APR-2016	RRL	Some changes to compiling under Windoze.
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the _stmqr$connect ().
 *	 5-MAY-2016	RRL	Fixed compilation problem in the _stmqr$connect () under Windoze.
+*	 2-AUG-2016	RRL	Some cosmetic changes to prevent warning compilation under Win32;
+*					fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
 *
 *--
 */
 
 #include	<stdlib.h>
 #include	<string.h>
+#include        <stdio.h>
+#include	<errno.h>
 
 #if WIN32
 	#include	<WinSock2.h>
@@ -51,7 +55,6 @@
 	#include	<netinet/in.h>
 	#include	<netdb.h>
 	#include	<sys/socket.h>
-	#include	<errno.h>
 	#include	<fcntl.h>
 	#include	<unistd.h>
 	#include	<time.h>
@@ -197,7 +200,7 @@ WSADATA WsaData;
 		return	$LOG(STS$K_ERROR, "fcntl/ioctlsocket(%d, O_NONBLOCK/FIONBIO) -> %d", sd, errno);
 		}
 
-	if ( setsockopt(sd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) == -1 )
+	if ( setsockopt(sd, SOL_SOCKET, SO_KEEPALIVE, (char *) &on, sizeof(on)) == -1 )
 		$LOG(STS$K_ERROR, "setsockopt(%d, SO_KEEPALIVE) -> %d", sd, errno);
 
 	status = sizeof(struct sockaddr);
@@ -238,7 +241,7 @@ WSADATA WsaData;
 	if ( ( *chan = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
 		return $LOG(STS$K_FATAL, "socket() :  %s", strerror(errno));
 
-	if ( setsockopt(*chan, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
+	if ( setsockopt(*chan, SOL_SOCKET, SO_REUSEADDR, (char *) &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *chan, strerror(errno));
 
 	/*
@@ -247,7 +250,11 @@ WSADATA WsaData;
 	 */
 	if ( bind(*chan, (struct sockaddr *) lsock, sizeof(struct sockaddr)) == -1 )
 		{
+#if	WIN32
+		closesocket(*chan);
+#else
 		close(*chan);
+#endif
 		return $LOG(STS$K_FATAL,"bind(%d, port = %d) : %s", *chan, ntohs(lsock->sin_port) , strerror(errno));
 		}
 
@@ -256,7 +263,11 @@ WSADATA WsaData;
 	 */
 	if( listen(*chan, 13) == -1 )
 		{
+#if	WIN32
+		closesocket(*chan);
+#else
 		close(*chan);
+#endif
 		return $LOG(STS$K_FATAL, "listen(%d) : %s", *chan, strerror(errno));
 		}
 
@@ -280,10 +291,63 @@ int	_stmqr$shut	(
 #else
 	shutdown(chan, SD_BOTH);
 #endif
-	close(chan);
+
+#if	WIN32
+		closesocket(chan);
+#else
+		close(chan);
+#endif
 
 	return	STS$K_SUCCESS;
 }
+
+
+#if 0
+
+int ___read_http_req
+			(
+			int	sd,
+			int	tmo,
+			char *	buf,
+			int	bufsz,
+			int *	retlen
+			)
+{
+int	status, i;
+
+	/*
+	* Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+	*/
+	for (i = 0; i < bufsz; )
+		{
+		if ( 0 > (status = recv(sd, &buf[i], 1, 0)) )
+		else if ( status != 1 )
+			{
+			status = $LOG(STS$K_ERROR, "Receiving header from client %s:%d failure : %d, status = %d, chan = %d",
+					inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), WSAGetLastError(), status, client_sock);
+			$TRACE(__TFAC__ "chan = %d closed", client_sock);
+			closesocket(client_sock);
+			break;
+			}
+
+		if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
+				&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
+			{
+			buf[i] = '\0';
+			break;
+			}
+
+		/* Adjust a current position to the first free byte in the buffer */
+		i++;
+		}
+
+	*retlen = i;
+
+	return	STS$
+}
+#endif
+
+
 
 /**
  * @brief ___read_n_bytes - read n bytes from the network buffer, wait if not all data has been get
@@ -298,7 +362,7 @@ int	_stmqr$shut	(
  *	Condition code, see STS$K_* constants.
  */
 //inline static
-inline	int ___read_n_bytes
+int ___read_n_bytes
 			(
 			int	sd,
 			int	tmo,
@@ -306,7 +370,7 @@ inline	int ___read_n_bytes
 			int	bufsz
 			)
 {
-int	status, retrycount = 13, restbytes = bufsz;
+int	status, retrycount = 13, restbytes = bufsz, stv = 0;
 
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
@@ -315,19 +379,23 @@ fd_set	fds;
 struct timeval	tmos;
 #endif
 
-	for ( retrycount = 13; bufsz && retrycount; )
+	for ( retrycount = 13; restbytes && retrycount; )
 		{
 		/*
 		 * We assume that sd has been  set to non-BLOCK mode, so try to get data from buffer
 		 */
 		if ( (status = recv(sd, buf, restbytes, 0)) == restbytes )
 			return	STS$K_SUCCESS;
+
+		stv = errno;
+
+
 #ifndef	WIN32
-		else if ( (status < 0) && (errno != EAGAIN) )
+		if ( (status < 0) && (stv != EAGAIN) )
 #else
-		else if ( (status < 0) && (errno != WSAEWOULDBLOCK) )
+		if ( (status < 0) && (stv != WSAEWOULDBLOCK) )
 #endif
-			return	$LOG(STS$K_ERROR, "[#%d] recv() -> %d, requested %d bytes, rest %d bytes", sd, errno, bufsz, restbytes);
+			return	$LOG(STS$K_ERROR, "[#%d] recv() -> %d, errno = %d, requested %d bytes, rest %d bytes", sd, status, stv, bufsz, restbytes);
 		else if ( status > 0 )
 			{
 			/*
@@ -348,7 +416,7 @@ struct timeval	tmos;
 		FD_ZERO(&fds);
 		FD_SET(sd, &fds);
 
-		tmos.tv_sec = 1;
+		tmos.tv_sec = 7;
 		tmos.tv_usec = tmo * 1000;
 
 		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
@@ -388,7 +456,7 @@ unsigned short len;
 	/*
 	 * Try to read word-length-prefix
 	 */
-	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &len, sizeof(len)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, 1333, (char *) &len, sizeof(len)))) )
 		return	status;
 
 	len	= ntohs(len);
@@ -402,7 +470,7 @@ unsigned short len;
 	/*
 	 * Read from socket rest part of the PDU: request code, TLVs ...
 	 */
-	if ( !(1 & (status = ___read_n_bytes (chan, 1333, &pdu->code, len + sizeof(pdu->code)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, 1333, (char *) &pdu->code, len + sizeof(pdu->code)))) )
 		return	status;
 
 	pdu->code	= ntohl(pdu->code);
@@ -438,7 +506,7 @@ int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
 	pdu->len = htons(pdu->len);
 	pdu->code= htonl(pdu->code);
 
-	if ( (status = send(chan, pdu, len, 0 )) != len )
+	if ( (status = send(chan, (char *) pdu, len, 0 )) != len )
 		return	$LOG(STS$K_ERROR, "send(%d, %d from %d bytes) -> %d", chan, status, len, errno);
 
 	return	STS$K_SUCCESS;
@@ -482,7 +550,7 @@ STMQR_TLV	*tlv;
 		if ( items->retlen )
 			*items->retlen = 0;
 
-		for ( tlv = &pdu->tlv, runlen = 0; runlen < pdu->len; )
+		for ( tlv = (STMQR_TLV *) &pdu->tlv, runlen = 0; runlen < pdu->len; )
 			{
 			/*
 			 * Validate length of the TLV
@@ -515,7 +583,7 @@ STMQR_TLV	*tlv;
 				}
 
 			runlen	+= len + STMQR_TLV_SZ;
-			tlv	= ((char *) tlv) + len + STMQR_TLV_SZ;
+			tlv	= (STMQR_TLV *) (((char *) tlv) + len + STMQR_TLV_SZ);
 			}
 		}
 
@@ -561,7 +629,7 @@ ILE2 *	ilep;
 
 			memcpy(&tlv->val, items->ptr, items->len);
 
-			tlv	= ((char *) tlv) + items->len + STMQR_TLV_SZ;
+			tlv	= (STMQR_TLV *) (((char *) tlv) + items->len + STMQR_TLV_SZ);
 			}
 
 	return	STS$K_SUCCESS;
@@ -569,7 +637,7 @@ ILE2 *	ilep;
 
 
 #ifdef	WIN32
-#define	_STM_QINFO_DEBUG_	1
+//#define	_STM_QINFO_DEBUG_	1
 #endif
 
 #if	_STM_QINFO_DEBUG_

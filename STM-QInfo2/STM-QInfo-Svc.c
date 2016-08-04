@@ -50,6 +50,8 @@
 *	25-JUL-2016	RRL	Fixed a logic bug in the stop_idle_session ().
 *	28-JUL-2016	RRL	Implemented the failovering of the broadcaters feature: a two and more broadcater's sessions
 *				can exist concurrently on the QI-node.
+*	 4-AUG-2016	RRL	Correct a logic of failover publisher for stream/CID; some clearing of the diagnostic messages;
+*				made 'events' area configurable & dinamicaly allocated at process startup time.
 *
 *
 *--
@@ -112,6 +114,7 @@ unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
 	logsize = 0,			/* A limit log file size in octets		*/
 	maxstreams = 512,		/* A maximum served streams count		*/
 	maxworkers = 3,			/* A maximum number of worker's threads		*/
+	maxevents = 256,		/* A maximum I/O events to be returned by epoll_wait() */
 	dbport = 0,
 	dbthreads = 5,			/* A size of connections pool to DB Server	*/
 	idletmo = 3;			/* A max Idle loops for the client context	*/
@@ -129,6 +132,7 @@ OPTS	optstbl [] = {
 
 	{$ASCINI("maxstreams"),	&maxstreams, 0,			OPTS$K_INT},
 	{$ASCINI("maxworkers"),	&maxworkers, 0,			OPTS$K_INT},
+	{$ASCINI("maxevents"),	&maxevents, 0,			OPTS$K_INT},
 
 	{$ASCINI("idletmo"),	&idletmo, 0,			OPTS$K_INT},
 
@@ -189,9 +193,8 @@ QUEUE	iolist = QUEUE_INITIALIZER; /* A list of ready to I/O session contexts	*/
 /*
  * EPOLL stuff
  */
-#define	MAX_EVENTS	256
 int	epollfd = 0, cntevents = 0;
-struct epoll_event events[MAX_EVENTS];
+struct epoll_event *events;
 pthread_cond_t signevents = PTHREAD_COND_INITIALIZER;
 
 static	int	icmp	(
@@ -365,7 +368,7 @@ ASC	emptyudata = {0};
  * @brief regcid - Register a stream, is supposed to be called by broadcaster to declare itself
  *	as stream originator with the given CID.
  *
- * @param chan	- NEtwork I/O channel
+ * @param chan	- Network I/O channel
  * @param pdu	- PDU
  * @param uid   - User ID
  * @param pstm	- A pointer to stream context to be created
@@ -380,11 +383,11 @@ int	regcid	(
 {
 unsigned	status, cid = 0;
 ASC		auth = {0};
-short	cidlen = 0, sidlen = 0;
+short	cidlen = 0;
 ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen}, $ILENULL };
 STMQR_STM *	_pstm = NULL;
 STMQR_CID *	pcid = NULL;
-char	sid [ 64 ];
+
 
 	/*
 	 * Read items from PDU and check mandatories attributes
@@ -480,13 +483,13 @@ char	sid [ 64 ];
 	 * Send SUCCESS
 	 */
 	sctx->pdu.len = 0;
-	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] %08x CID=%d, Registered for UID=%d, auth='%.*s'",
-		sctx->sd, _pstm, cid, sctx->uid, $ASC(&auth));
+	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] Registered publisher for CID=%d, UID=%d, auth='%.*s', sctx = %08x, .pstm = %08x",
+		sctx->sd, cid, sctx->uid, $ASC(&auth), sctx, sctx->pstm);
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
-	return	accntng_stop (sctx);
+	return	accntng_start (sctx);
 }
 /**
  * @brief tiput - Put/Update TI into the local storage for the UID/CID.
@@ -507,19 +510,28 @@ ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
 	/*
 	 * Is current context own the CID/Stream context ?
 	 */
-	if ( (sctx->pstm->pubsess != sctx)
-		&& !$CMP_STORE_LONG(&sctx->pstm->pubsess, 0, sctx) )
+	if ( (sctx->pstm->pubsess != sctx) )
 		{
 		/*
-		 * Do nothing, just answer = SUCCESS
+		 * Is there an active publisher for the stream ?
+		 * If - no, set set session with the sctx - as active publisher
 		 */
-		sctx->pdu.len = 0;
-		sctx->pdu.code = SS$_NORMAL;
+		if ( $CMP_STORE_LONG(&sctx->pstm->pubsess, 0, sctx) )
+			$LOG(STS$K_SUCCESS, "[#%d] Set active publisher for CID=%d, UID=%d, sctx = %08x, .pstm = %08x",
+					sctx->sd, sctx->pstm->cid, sctx->uid, sctx, sctx->pstm);
+		else	{
+			/*
+			 * There is active publisher for the stream, we need do nothing
+			 * just skip rest of processing
+			 */
+			sctx->pdu.len = 0;
+			sctx->pdu.code = SS$_NORMAL;
 
-		if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
-			$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
+			if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
+				$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
-		return	status;
+			return	status;
+			}
 		}
 
 
@@ -937,11 +949,13 @@ int	status;
 	/*
 	 *  Mark the Stream context as "no publisher"
 	 */
-	if  ( sctx && sctx->pstm && sctx->bcast
-		&& !(status = $CMP_STORE_LONG(&sctx->pstm->pubsess, sctx, 0)) )
+	if  ( sctx && sctx->pstm && sctx->bcast && (sctx->pstm->pubsess == sctx) )
 		{
-		$LOG(STS$K_WARN, "[#%d] Error changing of the CID=%d, sctx = %08x, .pstm = %08x, .pubsess = %08x, status = %d ",
-			sctx->sd, sctx->pstm->cid, sctx, sctx->pstm, sctx->pstm->pubsess, status);
+		if ( !(status = $CMP_STORE_LONG(&sctx->pstm->pubsess, sctx, 0)) )
+			$LOG(STS$K_WARN, "[#%d] Error releasing of the CID=%d, sctx = %08x, .pstm = %08x, .pubsess = %08x, status = %d ",
+				sctx->sd, sctx->pstm->cid, sctx, sctx->pstm, sctx->pstm->pubsess, status);
+		else	$LOG(STS$K_SUCCESS, "[#%d] Unregistered active publisher for CID=%d, UID=%d, sctx=%08x",
+				sctx->sd, sctx->pstm->cid, sctx->uid, sctx);
 		}
 
 	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
@@ -983,7 +997,7 @@ int	status;
 	 * of the session context.
 	 */
 	if ( (sctx->events & (EPOLLERR | EPOLLHUP)) )
-		return	$LOG(STS$K_FATAL, "[#%d] I/O error detected", sctx->sd);
+		return	$LOG(STS$K_FATAL, "[#%d] I/O error detected, sctx = %08x, events = %08x", sctx->sd, sctx, sctx->events);
 
 
 	if ( sctx->events & EPOLLIN)
@@ -1035,27 +1049,7 @@ int	status;
 		return	STS$K_WARN;
 		}
 
-#if 0
-	if ( (events & POLLOUT) && (sctx->iostate & IO_WRITE) )
-		{
-		status = SS$_NORMAL;
-
-		/*
-		 * We got a 'socket is ready for a next protion to send' event
-		 */
-		if ( !sctx->bcnt )
-			{
-			sctx->iostate = IO_IDLE;
-			sctx->boff = 0;
-			}
-		else if ( 0 > (status = send(sctx->sd, sctx->buf + sctx->boff, sctx->bcnt, 0)) )
-			status = $LOG(STS$K_FATAL, "[#%d] send(%d octets) -> %d, errno = %d", sctx->sd, sctx->bcnt, status, errno);
-
-		return	status;
-		}
-#endif
-
-	return $LOG(STS$K_FATAL, "[#%d] I/O incosistent state .events = %08x, .iostate = %08x", sctx->sd, sctx->events, sctx->iostate);
+	return $LOG(STS$K_FATAL, "[#%d] I/O incosistent state, sctx = %08x, .events = %08x, .iostate = %08x", sctx->sd, sctx, sctx->events, sctx->iostate);
 }
 
 
@@ -1106,13 +1100,14 @@ int	status;
 			if ( !sctx->pstm )
 				{
 				if ( 1 & (status = regcid(sctx)) )
-					sctx->bcast = $LOG(STS$K_SUCCESS, "[#%d] Registered CID=%d by UID=%d.", sctx->sd, sctx->pstm->cid, sctx->uid);
+					sctx->bcast = $LOG(STS$K_SUCCESS, "[#%d] RegCID: CID=%d by UID=%d, pstm = %08x, sctx = %08x.",
+						sctx->sd, sctx->pstm->cid, sctx->uid, sctx->pstm, sctx);
 				else	sctx->pstm = NULL;
 				}
 			else	{
 				sctx->pdu.len = 0;
-				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] RegCID: Ignore ReRegistration CID=%d request for UID=%d.",
-					sctx->sd, sctx->pstm->cid, sctx->uid);
+				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] RegCID: Ignored request, CID=%d by  UID=%d, sctx = %08x.",
+					sctx->sd, sctx->pstm->cid, sctx->uid, sctx);
 
 				if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 					$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -1128,7 +1123,7 @@ int	status;
 				status = tiput(sctx);
 			else	{
 				sctx->pdu.len	= 0;
-				sctx->pdu.code = $LOG(STS$K_ERROR, "[#%d] PutTI: No stream has bound to UID=%d", sctx->sd, sctx->uid);
+				sctx->pdu.code = $LOG(STS$K_ERROR, "[#%d] PutTI: No stream has bound to UID=%d, sctx = %08x", sctx->sd, sctx->uid, sctx);
 
 				if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 					return	$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -1152,7 +1147,7 @@ int	status;
 				}
 			else	{
 				sctx->pdu.len = 0;
-				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] Ignore illegal StartCID request for UID=%d.", sctx->sd, sctx->uid);
+				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] Ignored illegal StartCID request for UID=%d.", sctx->sd, sctx->uid);
 
 				if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 					$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -1166,7 +1161,7 @@ int	status;
 			if ( sctx->bcast )
 				{
 				sctx->pdu.len = 0;
-				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] Ignore illegal GetTI request for UID=%d.", sctx->sd, sctx->uid);
+				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] Ignored illegal GetTI request for UID=%d.", sctx->sd, sctx->uid);
 
 				if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 					$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -1874,6 +1869,7 @@ pthread_t ltid = {0}, ctid, stid;
 struct __sessctx * sctx = NULL;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 pthread_attr_t tattr;
+struct epoll_event *eventp;
 
 	status = pthread_attr_init (&tattr);
 	status = pthread_attr_setdetachstate (&tattr, PTHREAD_CREATE_DETACHED);
@@ -1903,8 +1899,16 @@ pthread_attr_t tattr;
 	/*
 	** Initialize EPOLL stuff ...
 	*/
-	if ( 0 > (epollfd = epoll_create(MAX_EVENTS)) )
-		return $LOG(STS$K_FATAL, "epoll_create(%d), errno = %d", MAX_EVENTS, errno);
+	/*
+	 * Allocate a memory for CID-stream pair area
+	 */
+	if ( !(events = calloc(sizeof(struct epoll_event), maxevents)) )
+		return	$LOG(STS$K_FATAL, "Cannot allocate %u bytes for area for %d I/O events, errno = %d",
+			sizeof(struct epoll_event) * maxevents, maxevents, errno);
+	else	$IFTRACE(trace, __TFAC__ "Allocated %u bytes for %d I/O events", sizeof(struct epoll_event) * maxevents, maxevents);
+
+	if ( 0 > (epollfd = epoll_create(maxevents)) )
+		return $LOG(STS$K_FATAL, "epoll_create(%d), errno = %d", maxevents, errno);
 
 	/*
 	 * Start I/O workers/request processors ...
@@ -1976,17 +1980,21 @@ pthread_attr_t tattr;
 		 /*
 		  * Try to get an exclusive access to the session context
 		  */
-		if ( 0 > (status = cntevents = epoll_wait(epollfd, events, MAX_EVENTS, tmo * 1000)) )
+		if ( 0 > (status = cntevents = epoll_wait(epollfd, events, maxevents, tmo * 1000)) )
 			$LOG(STS$K_FATAL, "epoll_wait(%d, ...), errno = %d", epollfd, errno);
 		else	{
-			for (i = 0; i < cntevents; i++)
+			if ( cntevents >= (maxevents - 1) )
+				$LOG(STS$K_WARN, "A count of I/O events (%d) is near to maximum (%d)", cntevents, maxevents);
+
+
+			for ( eventp = events; cntevents; eventp++, cntevents--)
 				{
-				sctx = events[i].data.ptr;
-				sctx->events = events[i].events;
+				sctx = eventp->data.ptr;
+				sctx->events = eventp->events;
 
 				//$IFTRACE(trace, "#%d, sctx = %08x, events = %08x", i, sctx, sctx->events);
 
-				if ( !(1 & $INSQTAIL(&iolist, events[i].data.ptr, &status)) )
+				if ( !(1 & $INSQTAIL(&iolist, sctx, &status)) )
 					$LOG(STS$K_FATAL, "Cannot insert new entry into session queue.");
 				}
 
