@@ -472,7 +472,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 					exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
 
 				DeleteCriticalSection(&read_crsec);
-				return STS$K_ERROR;
+				return STS$K_SUCCESS;
 			}		
 
 			/*
@@ -607,9 +607,9 @@ DWORD	BytesReturned, dwOffset = 0;
 			if ( sscanf(cp, "---%10[^\n.]", buf) )
 				fseq = atoi(buf);
 
-			$LOG(STS$K_INFO, "[%d/%d] : '%s', Seq. No = %d", pid, runp.cid, fname, fseq);
+		//	$LOG(STS$K_INFO, "[%d/%d] : '%s', Seq. No = %d", pid, runp.cid, fname, fseq);
 		}
-
+	
 		$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid, fname);
 		SetEvent(hRDCEvent);
 
@@ -664,16 +664,16 @@ DWORD	BytesReturned, dwOffset = 0;
 			{
 				if ( sscanf(cp, "---%10[^\n.]", buf) )
 				{					
-					if ( fseq > atoi(buf) )
+				/*	if ( fseq > atoi(buf) )
 					{
 						$LOG (STS$K_ERROR, "[%d/%d] : '%s' out of sequence (expected > %u)", pid, runp.cid, buf, fseq);
 						continue;
 					}
-					else if ( fseq == atoi(buf) )
+					else*/ if ( fseq == atoi(buf) )
 						continue;
 					else
 					{
-						$LOG(STS$K_INFO, "[%d/%d] : Current Seq. No = %d, new Seq. No = %s", pid, runp.cid, fseq, buf);
+					//	$LOG(STS$K_INFO, "[%d/%d] : Current Seq. No = %d, new Seq. No = %s", pid, runp.cid, fseq, buf);
 						fseq = atoi(buf);						
 					}
 				}
@@ -748,7 +748,7 @@ struct _stm_buf	*sbuf;
 	/*
 	 * Send HTTP's header of answer to client
 	 */
-	if ( (status = send(client_sock, ans, sizeof(ans), 0)) != sizeof(ans) )
+	if ( (status = send(client_sock, ans, sizeof(ans)-1, 0)) != (sizeof(ans)-1) )
 		exit_flag = $LOG(STS$K_ERROR, "[%d/%d] : Error while sending answer header to client : %d", pid, runp.cid, GetLastError());
 
 	/*
