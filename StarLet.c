@@ -38,6 +38,7 @@
 **	 7-JUN-2016	RRL	Added __starlet$rewindlogfile() routine to rewind a file pointer of the log file to being;
 **				changed fopen's mode from "a" to "w+".
 **	 2-AUG-2016	RRL	Fixed an incorrect timestamp's miliseconds part displaying.
+**	 9-AUG-2016	RRL	Changed format for tid/pid and line.
 **
 **
 */
@@ -539,7 +540,7 @@ void	__starlet$dumphex	(
 		unsigned short	srclen
 			)
 {
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%06.6u] Dump of %u octets follows:"}, out[80];
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%u] Dump of %u octets follows:"}, out[80];
 unsigned char *srcp = (unsigned char *) src, low, high;
 int olen = 0, i, j;
 struct tm *tm_ptr;
@@ -642,8 +643,8 @@ void	starlet$trace	(
 va_list arglist;
 
 
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%06.6u] "},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%s\\%06.6u] "},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%u] "},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%s\\%u] "},
 	out[1024];
 
 unsigned olen;
@@ -695,7 +696,7 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %08x %%%s%3s", out[1024];
+char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %d %%%s%3s", out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 struct timespec now;
@@ -747,8 +748,8 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%06.6u] %%%s%3s"},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%08X %s\\%s\\%06.6u] %%%s%3s"},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%u] %%%s%3s"},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%s\\%u] %%%s%3s"},
 	out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
@@ -1053,12 +1054,12 @@ DWORD WINAPI worker_f2b (void *arg)
 int	status, count, i;
 struct _stm_buf	* sbuf;
 
-	$LOG(STS$K_INFO, "tid : %08x running ...", GetCurrentThreadId());
+	$LOG(STS$K_INFO, "tid : %d running ...", GetCurrentThreadId());
 
 	for (i = 0; i < 10000 * 500; i++)
 		{
 		if ( !(i %  10000) )
-			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
+			$LOG(STS$K_INFO, "tid:%d, iteration %d", GetCurrentThreadId(), i);
 
 		if ( !(1 & (status = $REMQHEAD(&free_bufs, &sbuf, &count))) )
 			{
@@ -1080,12 +1081,12 @@ DWORD WINAPI worker_b2f (void *arg)
 	int	status, count, i;
 	struct _stm_buf	* sbuf;
 
-	$LOG(STS$K_INFO, "tid : %08x running ...", GetCurrentThreadId());
+	$LOG(STS$K_INFO, "tid : %d running ...", GetCurrentThreadId());
 
 	for (i = 0; i < 10000 * 500; i++)
 		{
 		if ( !(i %  10000) )
-			$LOG(STS$K_INFO, "tid:%08x, iteration %d", GetCurrentThreadId(), i);
+			$LOG(STS$K_INFO, "tid:%d, iteration %d", GetCurrentThreadId(), i);
 
 		if ( !(1 & (status = $REMQHEAD(&busy_bufs, &sbuf, &count))) )
 			{
