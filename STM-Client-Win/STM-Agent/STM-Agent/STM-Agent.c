@@ -339,9 +339,9 @@ CRITICAL_SECTION read_crsec;
  *
  *--
  */
-int read_stream_file(HANDLE hFile)
+int read_stream_file(HANDLE hFile, char* fname)
 {
-int status = STS$K_SUCCESS, count = 0, i;
+int status = STS$K_SUCCESS, count = 0, i, flag = 1;
 DWORD	dTimeout = IOTMO, rTimeout = 0;
 CRITICAL_SECTION read_crsec;
 struct _stm_buf	*sbuf1, *sbuf2;
@@ -451,8 +451,10 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		 */
 		if ( ((sbuf1->len + sbuf2->len) == 2*IOBUFSZ) && (i == sbuf2->len) )
 		{
-			status = SetFilePointer(hFile, -(sbuf1->len + sbuf2->len), 0, FILE_CURRENT);
-			$LOG(STS$K_INFO, "[%d/%d] : Waiting new pieces in file", pid, runp.cid);
+			if ( flag )
+				flag = $LOG(STS$K_WARN, "[%d/%d] : Waiting pieces in file '%s'", pid, runp.cid, fname);
+
+			status = SetFilePointer(hFile, -(sbuf1->len + sbuf2->len), 0, FILE_CURRENT);			
 			Sleep(500);	
 
 			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &count)) != SS$_NORMAL )			
@@ -466,7 +468,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 			 */
 			if ( rTimeout++ >= 40 )
 			{
-				$LOG(STS$K_ERROR, "[%d/%d] : Waiting new pieces in file timeout", pid, runp.cid);
+				$LOG(STS$K_ERROR, "[%d/%d] : Waiting pieces in file '%s' timeout", pid, runp.cid, fname);
 
 				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &count)) != SS$_NORMAL )			
 					exit_flag = $LOG(STS$K_FATAL, "[%d/%d] : Insert to free buffers pool error : %d", pid, runp.cid, status);
@@ -493,6 +495,9 @@ struct _stm_buf	*sbuf1, *sbuf2;
 			}
 			continue;
 		}
+
+		if ( !flag )
+			flag = $LOG(STS$K_INFO, "[%d/%d] : Continue transferring '%s'", pid, runp.cid, fname);
 			
 		/*
 		 * Move buf1 to queue
@@ -613,7 +618,7 @@ DWORD	BytesReturned, dwOffset = 0;
 		$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid, fname);
 		SetEvent(hRDCEvent);
 
-		if ( read_stream_file(hFile) != STS$K_SUCCESS )
+		if ( read_stream_file(hFile, fname) != STS$K_SUCCESS )
 			$LOG(STS$K_ERROR, "[%d/%d] : Error while reading from file '%s' : %d", pid, runp.cid, fname, GetLastError());
 
 		CloseHandle(hFile);
@@ -699,7 +704,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 *  Reading file to stream buffer
 			 */
 			$LOG(STS$K_INFO, "[%d/%d] : Start transferring '%s'", pid, runp.cid,  fname);
-			if ( read_stream_file(hFile) != STS$K_SUCCESS )
+			if ( read_stream_file(hFile, fname) != STS$K_SUCCESS )
 				$LOG(STS$K_ERROR, "[%d/%d] : Reading from file '%s' failure : %d", pid, runp.cid, fname, GetLastError());
 
 			CloseHandle(hFile);
