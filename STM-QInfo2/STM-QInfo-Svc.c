@@ -52,6 +52,7 @@
 *				can exist concurrently on the QI-node.
 *	 4-AUG-2016	RRL	Correct a logic of failover publisher for stream/CID; some clearing of the diagnostic messages;
 *				made 'events' area configurable & dinamicaly allocated at process startup time.
+	 9-AUG-2016	RRL	Correct diagnostic messages.
 *
 *
 *--
@@ -642,11 +643,7 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 	if ( !_uid || !diglen || !ulen || (diglen != SHA_DIGEST_LENGTH) )
 		return	$LOG(STS$K_FATAL, "[#%d] Zero length-credentials is detected", sctx->sd);
 
-
-
 	//$DUMPHEX(sctx->nonce, sizeof(sctx->nonce));
-
-
 
 	if ( !(1 & __db_chkauth (_uid, sctx->nonce, sizeof(sctx->nonce), digest, diglen)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Invalid login information for UID=%d", sctx->sd, _uid);
@@ -695,8 +692,8 @@ time_t	s = sctx->since;
 	else	{
 		ILE2	out []={{STMQR$ATTR_TINFO, sctx->pstm->tilen, sctx->pstm->ti}, $ILENULL };
 
-		$IFTRACE(trace, __TFAC__ "[#%d] %08x CID=%d -> GetTI[0:%u]='%.*s', since = %d",
-			sctx->sd, sctx->pstm, sctx->pstm->cid, sctx->pstm->tilen, $MIN(32, sctx->pstm->tilen), sctx->pstm->ti, sctx->pstm->since);
+		$IFTRACE(trace, __TFAC__ "[#%d] %08x UID=%d, CID=%d, since = %d, TI %d octets",
+			sctx->sd, sctx->pstm, sctx->uid, sctx->pstm->cid, sctx->pstm->since, sctx->pstm->tilen);
 
 		status = _stmqr$ile2pdu(&sctx->pdu, &out, sizeof(STMQR_PDU));
 
@@ -776,7 +773,7 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 		if ( !(1 & (status = reqbyurl (&r, sctx->uid, _pstm->owner, cid, &vtid, &_pstm->auth, &udata, &sctx->rsock))) )
 			{
 			sctx->pdu.len = 0;
-			sctx->pdu.code = $LOG(STS$K_FATAL, "[#%d] Authorization check error UID=%d CID=%d", sctx->sd, sctx->uid, cid);
+			sctx->pdu.code = $LOG(STS$K_FATAL, "[#%d] Authorization check error, UID=%d, CID=%d", sctx->sd, sctx->uid, cid);
 #if 0
 			if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
 				$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
