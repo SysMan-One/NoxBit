@@ -131,7 +131,7 @@ const char _usage [] =
 	"example:	-keep=60 -port=6689 -host=192.168.1.1\n"
 };
 
-const char tor_states[][24] =
+const char tor_states[8][24] =
 {
 	"queued_for_checking",
 	"checking_files",
@@ -148,24 +148,24 @@ int tor_states_sz = sizeof(tor_states)/sizeof(tor_states[0]);
 /*
  * Globals
  */
-using namespace libtorrent;			/* For except libTorrent::<some_class/method>		*/
-HANDLE	hPipe;					/* Descriptor of Named Pipe				*/
+using namespace libtorrent;			/* For except libTorrent::<some_class/method>			*/
+HANDLE	hPipe;					/* Descriptor of Named Pipe					*/
 
-typedef struct _cid_info
+typedef struct _CID_
 {
-	int	cid,				/* Content_id						*/
-		chan;				/* status of CID (download or stop)			*/
-	ASC	qi_ip;				/* List of QI ip addresses				*/
-	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket	*/	
-} CID_INFO;
+	int	cid,				/* Content_id							*/
+		chan;				/* QI socket descriptor						*/
+	ASC	qi_ip;				/* List of QI ip addresses					*/
+	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket		*/
+} CID;
 
-std::list<CID_INFO> cids;			/* List of content_ids					*/
-session s;					/* Torrent Engine Session				*/
-session_settings settings;			/* Session for libTorrent session			*/
-error_code ec;					/* Store errors of working Engine			*/
-int exit_flag = 0;				/* Downloader working flag				*/
-CONDITION_VARIABLE	new_cid_sign;		/* Used to performs signal for purger thread		*/
-CRITICAL_SECTION	pipe_crsec;		/* Synchronization of pipe thread and downloader	*/
+std::list<CID> cids;				/* Contains list of content_ids and associated Agents processes	*/
+session s;					/* Torrent Engine Session					*/
+session_settings settings;			/* Session for libTorrent session				*/
+error_code ec;					/* Store errors of working Engine				*/
+int exit_flag = 0;				/* Downloader working flag					*/
+CONDITION_VARIABLE	new_cid_sign;		/* Used to performs signal for purger thread			*/
+CRITICAL_SECTION	pipe_crsec;		/* Synchronization of pipe thread and downloader		*/
 
 
 /*
@@ -244,7 +244,7 @@ DWORD WINAPI read_from_pipe(void *arg)
 {
 DWORD status, bytes;
 char *tmp;
-CID_INFO cid_info = {0};
+CID cid_info;
 
 	$LOG(STS$K_INFO, "Waiting first CID");
 
@@ -253,34 +253,28 @@ CID_INFO cid_info = {0};
 		if ( status = ReadFile(hPipe, &cid_info, sizeof(cid_info), &bytes, NULL) )		
 		{
 			if ( bytes != sizeof(cid_info) )			
-				$LOG(STS$K_ERROR, "Receiving content_id via named pipe failure : %d", GetLastError());			
+				$LOG(STS$K_ERROR, "Receiving data via Named Pipe failure (%d bytes) : %d", bytes, GetLastError());			
 			else 
 			{
-
-				$LOG(STS$K_INFO, "Receive %d bytes from Named Pipe", bytes);
-
+				$LOG(STS$K_INFO, "Received %d bytes (CID %d) from Named Pipe", bytes, cid_info.cid);
 				EnterCriticalSection(&pipe_crsec);
 
 				/* 
 				 * If received content_id already exist - remove it
 				 */
 				status = 0;
-				for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
+				for (std::list<CID>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 				{
-					if ( it->cid == cid_info.cid )
+					if ( status = (it->cid == cid_info.cid) )
 					{
-						if ( !cid_info.chan )
-						{
-							closesocket(it->chan);
-							cids.erase(it);
-							$LOG(STS$K_INFO, "CID  %d stopped downloading", it->cid);
-							if ( cids.empty() )
-							{	
-								s.pause();
-								$LOG(STS$K_INFO, "Waiting first CID");
-							}						
-						}
-						status = 1;
+						closesocket(it->chan);
+						cids.erase(it);
+						$LOG(STS$K_INFO, "CID %d stopped downloading", it->cid);
+						if ( cids.empty() )
+						{	
+							s.pause();
+							$LOG(STS$K_INFO, "Waiting first CID");
+						}												
 						break;						
 					}
 				}
@@ -288,26 +282,26 @@ CID_INFO cid_info = {0};
 				/*
 				 * Add new content_id 
 				 */
-				if ( !status && cid_info.chan )
+				if ( !status )
 				{
 					/* 
 					 * Create shared socket
 					 */
 					if ( (cid_info.chan = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, &cid_info.wsa_proto_info, 0, 0)) != INVALID_SOCKET )
-					{
+					{						
 						cids.push_back(cid_info);
-						$LOG(STS$K_INFO, "CID  %d started downloading", cid_info.cid);
+						$LOG(STS$K_INFO, "CID %d started downloading", cid_info.cid);
 
 						if ( s.is_paused() )
 							s.resume();
 					}
-					else exit_flag = $LOG(STS$K_FATAL, "Create shared QI socket failure : %d", WSAGetLastError());					
+					else $LOG(STS$K_FATAL, "Create shared QI socket failure : %d", WSAGetLastError());					
 				}
 				LeaveCriticalSection(&pipe_crsec);
 				WakeConditionVariable(&new_cid_sign);
 			}
 		}
-		else exit_flag = $LOG(STS$K_FATAL, "Reading from named pipe failure : %d", GetLastError());
+		else exit_flag = $LOG(STS$K_FATAL, "Reading from Named Pipe failure : %d", GetLastError());
 	}
 
 	WakeConditionVariable(&new_cid_sign);
@@ -453,7 +447,7 @@ std::vector<libtorrent::peer_info> peers;
  *
  *--
  */
-int qi_auth (CID_INFO *cid_info)
+int qi_auth (CID *cid_info)
 {
 int  status, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -671,7 +665,7 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 	{
 		EnterCriticalSection(&pipe_crsec);
 
-		for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
+		for (std::list<CID>::iterator it = cids.begin(); (it != cids.end()) && !exit_flag; ++it)
 		{
 			$TRACE(" -> GetTI: CID = %d", it->cid);
 
@@ -817,7 +811,7 @@ WSADATA WsaData;
 	InitializeCriticalSection(&pipe_crsec);
 	InitializeConditionVariable(&new_cid_sign);
 
-	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&runp.pipe_name));	
+	$TRACE(__TFAC__ "Named pipe '%.*s' is opened", $ASC(&runp.pipe_name));	
 
 	/*
 	 * Create libTorent session and start listen
@@ -938,9 +932,6 @@ WSADATA WsaData;
 	DeleteCriticalSection(&pipe_crsec);	
 	s.abort();
 	s.~session();
-
-	for (std::list<CID_INFO>::iterator it = cids.begin(); (it != cids.end()); ++it)
-		closesocket(it->chan);
 	
 	ExitProcess(STS$K_SUCCESS);
 }
