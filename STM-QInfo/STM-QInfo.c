@@ -12,7 +12,6 @@
 *	This API hide network level and data encoding/decoding and data encapsulation/decapsulation procedures
 *	to simplify build interoperation of client-server.
 *
-*	{TBS}
 *
 *
 *  Author: Ruslan R. Laishev
@@ -32,7 +31,7 @@
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the _stmqr$connect ().
 *	 5-MAY-2016	RRL	Fixed compilation problem in the _stmqr$connect () under Windoze.
 *	 2-AUG-2016	RRL	Some cosmetic changes to prevent warning compilation under Win32;
-*					fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
+*				fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
 *
 *--
 */
@@ -68,7 +67,7 @@
 #include	<openssl/sha.h>
 
 #define		__FAC__	"STMQR"		/* Enable empty FAC prefix	*/
-#define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
+#define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Trace and logging utils	*/
 #include	"STM-QInfo.h"
 

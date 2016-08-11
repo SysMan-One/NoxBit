@@ -304,7 +304,7 @@ inline	static int __starlet$lockspin (void volatile * lock)
 unsigned i = 0xffffffffU;
 
 #if WIN32
-int	status;
+int	status = 0;
 
 	for ( ; i && !(status = TryAcquireSRWLockExclusive((SRWLOCK *) lock)); i--);
 
@@ -890,7 +890,7 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 }
 
 /* Return result of checking value between two borders: min and max	*/
-#define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, __min__, __max__)
+#define	$ISINRANGE(x, __min__, __max__)	__starlet$isinrange(x, (__min__), (__max__))
 
 /* Return value bound to left or right border eg. x = [min; max]	*/
 inline static int __starlet$range (int x, int	__min__, int __max__ )
