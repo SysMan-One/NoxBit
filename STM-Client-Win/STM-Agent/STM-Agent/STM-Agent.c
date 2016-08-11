@@ -23,7 +23,7 @@
  *	18-DEC-2015	ARL	'Do/While' loop of processing ReadDirectoryChangesW notifies changed to 'For' loop
  *	14-MAR-2016	ARL	Realized start reading file after first written portion to disk
  *	05-APR-2016	ARL	Type of connent_id (cid) changed from char[] to int
- *	 9-AUG-2016	RRL	Some non-principal code reorganizing, clean from  unused stuff.
+ *	 9-AUG-2016	RRL	Some non-principal code reorganizing, clean from unused stuff.
  *
  * --
  */

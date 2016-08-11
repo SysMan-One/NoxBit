@@ -282,7 +282,7 @@ CID cid_info;
 				/*
 				 * Add new content_id 
 				 */
-				if ( !status )
+				if ( !status && cid_info.chan )
 				{
 					/* 
 					 * Create shared socket
@@ -297,6 +297,7 @@ CID cid_info;
 					}
 					else $LOG(STS$K_FATAL, "Create shared QI socket failure : %d", WSAGetLastError());					
 				}
+				else $LOG(STS$K_INFO, "CID %d already stopped downloading", cid_info.cid);
 				LeaveCriticalSection(&pipe_crsec);
 				WakeConditionVariable(&new_cid_sign);
 			}

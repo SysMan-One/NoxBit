@@ -53,101 +53,53 @@
 #define REG_GUID	"GUID"
 #define REG_TU		"TimeUpdate"
 
+typedef struct _REQ_
+{
+	int	req_type,
+		cid,
+		start_pos;
+	ASC	qi_ip, 
+		udata,
+		vtid;
+	// Add here future params;
+} REQ;
+
 /*
- * Name of HTTP request params
+ * Names of HTTP request params
  */
-#define START		0			/* Request cid with m3u8 answer		 		*/
-#define PLAY		1			/* Start play cid immediately				*/
-#define LINK		2			/* Link user NoxBit UID with user Broadcaster UID	*/
-const char reqs[3][8] =
+#define VERIFY		0			/* Check available of PeerAgent				*/
+#define CROSSDOMAIN	1			/* Flash Player request crossdomain before start	*/
+#define LOGIN		2			/* Update user account data				*/
+#define LINK		3			/* Link user NoxBit UID with user Broadcaster UID	*/
+#define STREAM		4			/* Request content as TV stream		 		*/
+#define MOVIE		5			/* Request content as movie or TV archive		*/
+#define PLAYLIST	6			/* Request playlist					*/
+#define REQS_COUNT	7
+const ASC reqs[7] =
 {	
-	"start",			
-	"play",			
-	"link"
-};
-
-#define STREAM		0			/* Type of requested content is TV stream 		*/
-#define MOVIE		1			/* Type of requested content is movie or TV archive	*/
-const char stm_types[2][8] = 
-{
-	"stream",		
-	"movie"
-};
-
-#define QI_HOST		0			/* Address of QI host					*/
-#define UDATA		1			/* Some internal data					*/
-const char param[2][8] = 
-{
-	"qi",			
-	"udata"
-};
-
-#define RSTCOUNT        13			/* Count of trying of restarting Downloader		*/
-#define BUFSIZE		1024			/* Size of buffer in Named Pipe				*/
-#define CHLD_COUNT	256			/* Maximum of child processes				*/
-
-#define STM_Agent	0
-#define STM_Movie	1	
-
-/*
- * Global configuration parameters
- */
-int		port = 6689;		/* Port for accept local connections			*/
-
-					/* A host address for RPC communication			*/
-ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
-
-		dir = {0},		/* A directory root to keep accumulated files		*/			
-
-					/* A host address for RPC communication			*/
-		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
-
-time_t		keep = 120;		/* A time to keep torrent/*.dat files in seconds	*/
-
-unsigned int	trace = 1,		/* Produce extensible diagnostic output			*/
-		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
-		port_max = 16881,	/* Top border of rang listen ports for libTorrent	*/
-		time_update = 5,	/* Interval for update torrent files on RPC		*/
-		delay = 5;		/* Delay in seconds before start streaming		*/
-
-OPTS optstbl [] =
-{
-		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
-		{$ASCINI("host"),	&host, sizeof(host.sts),		OPTS$K_STR},
-		{$ASCINI("dir"),	&dir, sizeof(dir.sts),			OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&pipe_name, sizeof(pipe_name.sts),	OPTS$K_STR},
-		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
-		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
-		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
-		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
-		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
-		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
-
-		OPTS_NULL		/* Options list terminator				*/
+	$ASCINI("verify"),
+	$ASCINI("crossdomain.xml"),
+	$ASCINI("login"),
+	$ASCINI("link"),
+	$ASCINI("stream"),
+	$ASCINI("movie"),
+	$ASCINI("playlist")
 };
 
 /*
- * Array for send params to child processes
+ * Names of URL request params
  */
-char	args[MAX_PATH],
-	path[MAX_PATH];
-
-const char _usage [] =
+#define UID		0			
+#define PWD		1			
+#define QI_HOST		2			
+#define UDATA		3			
+const ASC params[4] = 
 {
-	"STM-Hypervisor	<options list>\n"
-	"  options:	-port		- local port for accept connections\n"
-//	"		-host		- address of host for update stream-files\n"
-	"		-dir		- where were store temp files\n"
-//	"		-pipe_name	- for internal use\n"
-	"		-keep		- time to keep files before delete\n"
-	"		-trace		- additional tracing\n"
-//	"		-port_min	- bottom border of range ports for download-engine\n"
-//	"		-port_max	- top border of range ports for download-engine\n"
-//	"		-time_update	- interval in seconds for update stream-files\n\n"
-	"example:	-port=6689\n"
-	"		-keep=60 -port=6689 -trace=1\n"
+	$ASCINI("uid"),
+	$ASCINI("pwd"),
+	$ASCINI("qi"),
+	$ASCINI("udata")	
 };
-
 
 /*
  * HTTP responses 
@@ -159,10 +111,7 @@ const char _usage [] =
 #define HTTP_403	4
 #define HTTP_408	5
 #define HTTP_500	6
-#define CROSSDOMAIN	7
-
-const char verify [] = { "verify" };
-const char crossdomain_xml [] = { "crossdomain.xml" };
+#define HTTP_CRSDMN	7
 const char http_ans [8][512] = {	
 {"HTTP/1.1 200 OK\r\n"
 "Version: HTTP/1.1\r\n"
@@ -190,7 +139,7 @@ const char http_ans [8][512] = {
 "Version: HTTP/1.1\r\n"
 "\r\n"},
 
-{"HTTP/1.1 500 Internal Server Error\r\n"
+{"HTTP/1.1 500 Internal PeerAgent Error\r\n"
 "Version: HTTP/1.1\r\n"
 "\r\n"},
 
@@ -208,9 +157,65 @@ const char http_ans [8][512] = {
 "</cross-domain-policy>"}};
 
 const size_t http_ans_sz = $ARRSZ(http_ans);
-
 char m3u8_ans[1024]; 
 int m3u8_len;
+
+#define RSTCOUNT        13			/* Count of trying of restarting Downloader		*/
+#define BUFSIZE		1024			/* Size of buffer in Named Pipe				*/
+#define CHLD_COUNT	256			/* Maximum of child processes				*/
+
+/*
+ * Global configuration parameters
+ */
+int		port = 6689;		/* Port for accept local connections			*/
+					/* A host address for RPC communication			*/
+ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
+		dir = {0},		/* A directory root to keep accumulated files		*/			
+					/* A host address for RPC communication			*/
+		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
+time_t		keep = 120;		/* A time to keep torrent/*.dat files in seconds	*/
+unsigned int	trace = 1,		/* Produce extensible diagnostic output			*/
+		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
+		port_max = 16881,	/* Top border of rang listen ports for libTorrent	*/
+		time_update = 5,	/* Interval for update torrent files on RPC		*/
+		delay = 5;		/* Delay in seconds before start streaming		*/
+
+OPTS optstbl [] =
+{
+		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
+		{$ASCINI("host"),	&host, sizeof(host.sts),		OPTS$K_STR},
+		{$ASCINI("dir"),	&dir, sizeof(dir.sts),			OPTS$K_STR},
+		{$ASCINI("pipe_name"),	&pipe_name, sizeof(pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
+		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
+		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
+		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
+		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
+		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
+		OPTS_NULL		/* Options list terminator				*/
+};
+
+/*
+ * Array for send params to child processes
+ */
+char	args[MAX_PATH],
+	path[MAX_PATH];
+
+const char _usage [] =
+{
+	"STM-Hypervisor	<options list>\n"
+	"  options:	-port		- local port for accept connections\n"
+	"		-host		- address of host for update stream-files\n"
+	"		-dir		- where were store temp files\n"
+//	"		-pipe_name	- for internal use\n"
+	"		-keep		- time to keep files before delete\n"
+	"		-trace		- additional tracing\n"
+//	"		-port_min	- bottom border of range ports for download-engine\n"
+//	"		-port_max	- top border of range ports for download-engine\n"
+//	"		-time_update	- interval in seconds for update stream-files\n\n"
+	"example:	-port=6689\n"
+	"		-keep=60 -port=6689 -trace=1\n"
+};
 
 typedef struct _CID_
 {
@@ -243,19 +248,6 @@ DWORD			hchl_count = 1;
 HANDLE			hJob;
 
 int exit_flag = 0;				/* Global working flag						*/
-
-typedef struct _REQ_
-{
-	int	cid,
-		start_pos;
-	ASC	req_type,
-		cid_type,
-		qi_ip, 
-		udata,
-		vtid;
-	// Add here future params;
-} REQ;
-
 
 /*
  * Output usage syntactics
@@ -435,8 +427,8 @@ char dwnld_path[MAX_PATH];
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		(LPTSTR)dwnld_path,
-		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\x64\\Release\\STM-Downloader.exe"),	// application name
+		//(LPTSTR)dwnld_path,
+		(LPTSTR)TEXT("..\\..\\STM-Downloader\\x64\\Release\\STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -455,12 +447,12 @@ char dwnld_path[MAX_PATH];
 	downloader.hProc = pi.hProcess;
 	hchld_proc[0] = pi.hProcess;
 
-	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
+/*	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 	{
 		CloseHandle(downloader.hPipe);
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
 	}
-
+*/
 	$LOG(STS$K_SUCCESS, "Downloader was started with PID = %d", downloader.pid);
 			
 	/*
@@ -621,6 +613,7 @@ int i, dwld_rest_count = 0;
 				{
 					$TRACE(__TFAC__ "chan = %d closed", itc->chan);
 					closesocket(itc->chan);
+					itc->chan = 0;
 
 					$LOG(STS$K_INFO, "Sent 'stop downloading' CID %d (%d bytes)", itc->cid, cid_sz);
 					EnterCriticalSection(&crsec_dloader);
@@ -685,37 +678,83 @@ char agent_path[MAX_PATH];
 	/*
 	 * Prepare params for STM-Agent/STM-Movie
 	 */
-	if ( agent_type == STM_Agent ) 
+	if ( agent_type == STREAM ) 
 	{
-		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
-		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
+		sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
+		//sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
 		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, cid, $ASC(&dir), delay);
 	}
-	else /* agent_type == STM_Movie */
+	else /* agent_type == MOVIE */
 	{
 		//sprintf(agent_path, "%s\\STM-Movie.exe", "..\\..\\STM-Movie\\x64\\Debug");
 		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Movie.exe", path);
 		sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", client_sock, cid, start_pos, $ASC(&dir));
 	}
 	
-	$TRACE(__TFAC__ "Command Line for %s: %s", ((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), args);
+	$TRACE(__TFAC__ "Command Line for %s: %s", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), args);
 
 	/*
 	 * Start child process
 	 */
 	if ( !CreateProcess((LPTSTR)agent_path, (LPTSTR)&args[0], NULL, NULL, TRUE, NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi) )
-		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), GetLastError());		
+		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
 
 	$TRACE(__TFAC__ "chan = %d closed", client_sock);
 	closesocket(client_sock);
 
-	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
+/*	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
-
+*/
 	*hProc = pi.hProcess;
 
-	return $LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", ((agent_type == STM_Agent) ? "STM-Agent" : "STM-Movie"), 
+	return $LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), 
 									pi.dwProcessId, client_sock, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
+}
+
+
+int update_acc_info(int uid, char* pwd)
+{
+HKEY stms_key;
+int	status = 0;
+char	tmp[255];
+DWORD key_len;
+
+
+	$TRACE(__TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
+
+	/*
+	 * Open Registry key for set UID and password 
+	 */
+	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
+	{
+		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
+		return status;
+	}
+	
+	/*
+	 * Set UID
+	 */
+	key_len = sizeof(uid); 
+	if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
+	{ 	
+		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+		RegCloseKey(stms_key);	
+		return STS$K_ERROR;
+	}
+
+	/*
+	 * Set PWD
+	 */
+	key_len = SHA_DIGEST_LENGTH+1; 
+	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)&pwd, key_len)) != ERROR_SUCCESS )			
+	{ 	
+		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+		RegCloseKey(stms_key);	
+		return STS$K_ERROR;
+	}
+	
+	RegCloseKey(stms_key);
+	return STS$K_WARN;	
 }
 
 
@@ -744,141 +783,74 @@ char agent_path[MAX_PATH];
 int parse_request(int client_sock, char* buf, int len, REQ *req)
 {
 HKEY stms_key;
-int	status = 0, uid = 0;
-char	params[255] = {0}, *tmp, type[24], pwd[SHA_DIGEST_LENGTH+2];
+int	status = 0, uid = 0, i;
+char	tmp[255], pwd[SHA_DIGEST_LENGTH+2], *ptr;
 DWORD key_len;
 
 	/*
 	 * PARSING HTTP HEADER OF 'GET' REQUEST
 	 * Possible variants
-	 *	1. Verify request  - check availability of system:
-	 *		GET /verify HTTP/1.1 ...
-	 *
-	 *	2. Crossdomain.xml request - FlashPlayer request:
-	 *		GET /crossdomain.xml HTTP/1.1 ...
-	 *
-	 *	3. LOGIN request - add uid and password to registry:
-	 *		GET /login?<uid>&<pwd>
+	 *	GET /verify HTTP/1.1 ...
+	 *	GET /crossdomain.xml HTTP/1.1 ...
+	 *	GET /login?<uid>&<pwd>
+	 *	GET /<req>?<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
+	 *	GET /playlist?<cid_type>&<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
 	 *	
-	 *		- uid - UID
-	 *		- pwd - password 
-	 *
-	 *	4. GET CID requests - GET /<cid>?<req_type>&<cid_type>&qi=<ip1,ip2,ip3,...,ipn>&<future_params>
-	 *
+	 *		- req - /link, /stream, /movie...
 	 *		- cid - target content_id number
-	 *		- req_type:
-	 *			- start - get playlist with ads
-	 *			- play - play target content_id
-	 *			- link - link user NoxBit UID with user Broadcaster UID
-	 *
-	 *		- cid_type:
-	 *			- stream - translation(stream)
-	 *			- movie - archive/movie/audio
-	 *
-	 *		- qi - list of QI ip addresses (unnecessary now)
-	 *
+	 *		- qi  - list of QI ip addresses (unnecessary now)
 	 *		- udata 
-	 *		
-	 *		- future params - future possible parameters (not used now)
-	 *	
 	 */
-	//sscanf(buf, "GET /verify[^\n ]", &req->req_type) == 1;
-	//sscanf(buf, "GET /crossdomain.xml[^\n ]", &req->req_type) == 1;
-	//sscanf(buf, "GET /login?uid=%d[^&]&pwd=\"%20[^\"]", uid, pwd) == 2;
-	//sscanf(buf, "GET /%d?%8[^&]&%8[^&^\n ]&%255[^\n ]", &req.cid, $ASCPTR(&req.req_type), $ASCPTR(&req.cid_type), params) < 3;
 
 	/*
-	 * VERIFY request
+	 * Get request type and check it
 	 */
-	if ( strstr(buf, verify) )
-	{
-		$TRACE(__TFAC__ "Client check available of NoxBit PeerAgent");
-		send_ans(client_sock, HTTP_200);
-		return STS$K_WARN;
-	}
-
-	/*
-	 * CROSSDOMAIN request
-	 */
-	if ( strstr(buf, crossdomain_xml) )
-	{
-		$TRACE(__TFAC__ "Client requested crossdomain.xml");
-		send_ans(client_sock, CROSSDOMAIN);
-		return STS$K_WARN;
-	}
-
-	/*
-	 * LOGIN request
-	 */
-	if ( (status = sscanf(buf, "GET /login?uid=%d[^&]&pwd=\"%20[^\"]", uid, pwd)) == 2  )
-	{
-		$TRACE(__TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
-
-		/*
-		 * Open Registry key for set UID and password 
-		 */
-		if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
-		{
-			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
-			return status;
-		}
-
-		/*
-		 * Set UID
-		 */
-		key_len = sizeof(uid); 
-		if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
-		{ 	
-			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-			RegCloseKey(stms_key);	
-			return STS$K_ERROR;
-		}
-
-		/*
-		 * Set PWD
-		 */
-		key_len = SHA_DIGEST_LENGTH+1; 
-		if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)&pwd, key_len)) != ERROR_SUCCESS )			
-		{ 	
-			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-			RegCloseKey(stms_key);	
-			return STS$K_ERROR;
-		}
-		
-		RegCloseKey(stms_key);
-		send_ans(client_sock, HTTP_200);
-		return STS$K_WARN;			
-	}
-	/*
-	 * GET CID request
-	 */
-	else if ( (status = sscanf(buf, "GET /%d?%8[^&]&%8[^&^\n ]&%255[^\n ]", &req->cid, $ASCPTR(&req->req_type), $ASCPTR(&req->cid_type), params)) < 3 )
-	{
-		$TRACE(__TFAC__ "Bad request URL %.*s", len, buf);
+	if ( !sscanf(buf, "GET /%16[^? \n]", tmp) )
+	{		
 		send_ans(client_sock, HTTP_400);
 		return STS$K_WARN;
 	}
 
-	/*
- 	 * Check type of content_id (stream or movie)
-	 */
-	if ( strcmp($ASCPTR(&req->cid_type), stm_types[STREAM]) && strcmp($ASCPTR(&req->cid_type), stm_types[MOVIE]) )
+	for (i = 0; i < REQS_COUNT; i++)	
+		if ( !strncmp(tmp, $ASCPTR(&reqs[i]), $ASCLEN(&reqs[i])) )
+			break;
+
+	switch ( req->req_type = i )
 	{
-		$TRACE(__TFAC__ "Bad request URL %.*s", len, buf);
-		send_ans(client_sock, HTTP_400);
-		return STS$K_WARN;
+		case VERIFY:			
+			send_ans(client_sock, HTTP_200);
+			return STS$K_INFO;
+		case CROSSDOMAIN:	
+			send_ans(client_sock, HTTP_CRSDMN);
+			return STS$K_INFO;
+		case LOGIN:
+			if ( (sscanf(buf, "GET /login?uid=%d[^&]&pwd=\"%20[^\"]", &uid, pwd) == 2) && (update_acc_info(uid, pwd) == STS$K_SUCCESS) )
+				send_ans(client_sock, HTTP_200);
+			else	send_ans(client_sock, HTTP_500);
+			return STS$K_INFO;
+		case LINK:			
+		case STREAM:			
+		case MOVIE:			
+			status = sscanf(buf, "GET /%*16[^?]?cid=%d[^& \n]&%255[^\n ]", &req->cid, tmp);			
+			break;
+		case PLAYLIST:
+			send_ans(client_sock, HTTP_200);
+			return STS$K_INFO;
+		default:
+			send_ans(client_sock, HTTP_400);
+			return STS$K_ERROR;
 	}
 
-	$LOG(STS$K_INFO, "Requested req = %s, CID = %d, type = %s", $ASCPTR(&req->req_type), req->cid, $ASCPTR(&req->cid_type));
+	$LOG(STS$K_INFO, "Requested req = %.*s, CID = %d", $ASC(&reqs[req->req_type]), req->cid);	
 
 	/*  Start parsing params */	
 	
 	/*
 	 * Check QI param
 	 */
-	if ( tmp = strstr(params, param[QI_HOST]) )
+	if ( ptr = strstr(tmp, $ASCPTR(&params[QI_HOST])) )
 	{
-		if ( !sscanf(tmp, "qi=\"%255[^\"]", $ASCPTR(&req->qi_ip)) )
+		if ( !sscanf(ptr, "qi=\"%255[^\"]", $ASCPTR(&req->qi_ip)) )
 			$LOG(STS$K_INFO, "Invalid syntax of \"qi\" parameter");				
 		else
 			$ASCLEN(&req->qi_ip) = strlen($ASCPTR(&req->qi_ip));
@@ -895,9 +867,9 @@ DWORD key_len;
 	/*
 	 * Check UDATA param
 	 */
-	if ( tmp = strstr(params, param[UDATA]) )
+	if ( ptr = strstr(tmp, $ASCPTR(&params[UDATA])) )
 	{
-		if ( !sscanf(tmp, "udata=\"%255[^\"]", $ASCPTR(&req->udata)) )
+		if ( !sscanf(ptr, "udata=\"%255[^\"]", $ASCPTR(&req->udata)) )
 				$LOG(STS$K_INFO, "Invalid syntax of \"udata\" parameter");
 		else
 		{
@@ -908,14 +880,7 @@ DWORD key_len;
 		$LOG(STS$K_INFO, "udata=%.*s", $ASC(&req->udata));
 	}
 
-	/* Here we can parse other params, that will be added in the future */	
-
-	/*
-	 * Get start position Range: bytes=<start_position>-
-	 * If field Range is not found - it is not error, its maybe Flash Player
-	 */
-	if ( tmp = strstr(buf, "Range: bytes=") ) 
-		sscanf(tmp, "Range: bytes=%d[^-]", &req->start_pos);
+	/* Here we can parse other params, that will be added in the future */		
 
 	return STS$K_SUCCESS;
 }
@@ -1305,9 +1270,9 @@ REQ req;
 			$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "%s:%d,\"%s\"", inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), user_agent);
 
 		/*
-		 * LINK ID request
+		 * LINK UID request
 		 */
-		if ( !strcmp($ASCPTR(&req.req_type), reqs[LINK]) )
+		if ( req.req_type == LINK )
 		{
 			if ( qi_auth(&chan, req.qi_ip) != STS$K_SUCCESS )
 			{
@@ -1330,14 +1295,17 @@ REQ req;
 		}
 		
 		/*
-		 * PLAY CID request
+		 * STREAM request
 		 */
-		if ( strcmp($ASCPTR(&req.req_type), reqs[PLAY]) )
-		{
-			$TRACE(__TFAC__ "Bad request URL %.*s", i, buf);
-			send_ans(client_sock, HTTP_400);
+		if ( (req.req_type != STREAM) && (req.req_type != MOVIE) )
 			continue;
-		}		
+
+		/*
+		 * Get start position Range: bytes=<start_position>-
+		 * If field Range is not found - it is not error, its maybe Flash Player
+		 */
+		if ( tmp = strstr(buf, "Range: bytes=") ) 
+			sscanf(tmp, "Range: bytes=%d[^-]", &req.start_pos);
 
 		/*
 		 * Start STM-Agent process
@@ -1345,7 +1313,7 @@ REQ req;
 		EnterCriticalSection(&crsec_proc);
 		if ( hchl_count < CHLD_COUNT )
 		{
-			if ( (status = start_streamer_process(&hProc, client_sock, req.cid, remote, STM_Agent, req.start_pos)) != STS$K_SUCCESS )
+			if ( (status = start_streamer_process(&hProc, client_sock, req.cid, remote, STREAM, req.start_pos)) != STS$K_SUCCESS )
 				exit_flag = $LOG(STS$K_FATAL, "Start Agent process failure");					
 		}
 		else status = $LOG(STS$K_WARN, "Failed to start agent, process count limit %d", CHLD_COUNT);
