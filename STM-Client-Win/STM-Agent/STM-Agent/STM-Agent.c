@@ -26,6 +26,7 @@
  *	 9-AUG-2016	RRL	Some non-principal code reorganizing, clean from  unused stuff.
  *	10-AUG-2016	RRL	Added reset the 'miss count' in the read_stream_file().
  *	11-AUG-2016	RRL	Added reset of the sequence number checking in case when a incomming sequence is out of MAXDEVIATION range.
+ *				correct diagnositc message;
  *
  * --
  */
@@ -662,8 +663,8 @@ DWORD	BytesReturned, dwOffset = 0;
 						/*
 						* A sequence of the new file is out of range - we need to resyncronizing
 						*/
-						$LOG(STS$K_WARN, "CID=%d : '%s' out of range [%d ; %d)], reset sequence to = %d", 
-							cid, buf, fseq - MAXDEVIATION, fseq - MAXDEVIATION, status);
+						$LOG(STS$K_WARN, "CID=%d : '%s' out of range [%d ; %d], reset sequence %d to = %d", 
+							cid, buf, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 						fseq = status;
 
 						}
