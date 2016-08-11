@@ -1,3 +1,5 @@
+#define	__MODULE__	"STM-HYPER"
+
 /*
  * ++
  *

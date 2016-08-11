@@ -24,6 +24,8 @@
  *	14-MAR-2016	ARL	Realized start reading file after first written portion to disk
  *	05-APR-2016	ARL	Type of connent_id (cid) changed from char[] to int
  *	 9-AUG-2016	RRL	Some non-principal code reorganizing, clean from  unused stuff.
+ *	10-AUG-2016	RRL	Added reset the 'miss count' in the read_stream_file().
+ *	11-AUG-2016	RRL	Added reset of the sequence number checking in case when a incomming sequence is out of MAXDEVIATION range.
  *
  * --
  */
@@ -54,6 +56,7 @@ OPTS optstbl [] =
 	{$ASCINI("trace"),	&trace,	0,		OPTS$K_OPT},
 	{$ASCINI("chan"),	&chan,	0,		OPTS$K_INT},
 	{$ASCINI("delay"),	&delay,	0,		OPTS$K_INT},
+
 	OPTS_NULL
 };
 
@@ -89,6 +92,9 @@ HANDLE	hRDCEvent;				/* Event for ReadDirectoryChangesW timeout	*/
 #define	IOBUFSZ		4096			/* A size of single buffer			*/
 #define	IOBUFCNT	1024			/* A total number of buffers			*/
 #define	IOTMO		1000			/* I/O timeout in milliseconds			*/
+#define	RETRYCOUNT	13
+#define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
+
 
 struct _stm_buf					/* One item of Stream buffer			*/
 {
@@ -316,6 +322,7 @@ CRITICAL_SECTION read_crsec;
 
 
 
+
 /*
  *++
  *
@@ -335,7 +342,7 @@ CRITICAL_SECTION read_crsec;
 int read_stream_file(HANDLE hFile, char* fname)
 {
 int status = STS$K_SUCCESS, i, *iptr, flag = 1;
-DWORD	dTimeout = IOTMO, rTimeout = 0;
+DWORD	dTimeout = IOTMO, misscnt = 0;
 struct _stm_buf	*sbuf1, *sbuf2;
 
 	/*
@@ -394,7 +401,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		if ( !ReadFile(hFile, sbuf2->buf, IOBUFSZ, &sbuf2->len, NULL) ) 
 			return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
 		else if ( !sbuf2->len )
-		{
+		{	/* EOF */
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &i)) != SS$_NORMAL )			
 				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
 			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &i)) != SS$_NORMAL )			
@@ -435,7 +442,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 				return	exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
 
 			if ( flag )
-				flag = $LOG(STS$K_WARN, "CID=%d : Waiting pieces in file '%s'", cid, fname);
+				flag = $LOG(STS$K_WARN, "CID=%d : Waiting pieces in file '%s' ... (%d/%d)", cid, fname, misscnt, RETRYCOUNT);
 
 			/*
 			* Move file pointer back to previous position (before read first buffer),
@@ -446,9 +453,9 @@ struct _stm_buf	*sbuf1, *sbuf2;
 			/*
 			 * Reduce a time to wait data by 20 seconds
 			 */
-			if ( rTimeout++ > 40 )
+			if ( misscnt++ > RETRYCOUNT )
 			{
-				$LOG(STS$K_ERROR, "CID=%d : Waiting pieces in file '%s' timeout", cid, fname);
+				$LOG(STS$K_ERROR, "CID=%d : Too many reading '%s' retries (%d > %d)", cid, fname, misscnt, RETRYCOUNT);
 
 				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &i)) != SS$_NORMAL )			
 					exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
@@ -456,7 +463,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 				return STS$K_SUCCESS;
 			}		
 
-			Sleep(500); /* Sleep ... and wait that new data will be received and stored in the file ...*/
+			Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 
 			/*
 			 * Read first buffer from file
@@ -464,7 +471,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 			if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, &sbuf1->len, NULL) ) 
 				return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
 			else if ( !sbuf1->len )
-			{
+			{	/* EOF */
 				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &i)) != SS$_NORMAL )			
 					exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
 		
@@ -494,11 +501,13 @@ struct _stm_buf	*sbuf1, *sbuf2;
 			$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, i + 1);
 		}			
 		
-		sbuf1 = sbuf2;		
+		sbuf1 = sbuf2;
+		misscnt = 0;
 	}
 
 	return status;
 }
+
 
 
 /*
@@ -646,13 +655,23 @@ DWORD	BytesReturned, dwOffset = 0;
 			{
 				if ( sscanf(cp, "---%10[^\n.]", buf) )
 				{					
-					if ( fseq > (status = atoi(buf)) )
+					if ( fseq ==  (status = atoi(buf)) )
+						continue;
+					else if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
+						{
+						/*
+						* A sequence of the new file is out of range - we need to resyncronizing
+						*/
+						$LOG(STS$K_WARN, "CID=%d : '%s' out of range [%d ; %d)], reset sequence to = %d", 
+							cid, buf, fseq - MAXDEVIATION, fseq - MAXDEVIATION, status);
+						fseq = status;
+
+						}
+					else if ( fseq > status )
 						{
 						$LOG (STS$K_ERROR, "CID=%d : '%s' out of sequence (expected > %u)", cid, buf, fseq);
-						/* Temporarly disable sequence checking continue; */
-						}
-					else if ( fseq == status )
 						continue;
+						}
 					else	{
 						$LOG(STS$K_INFO, "CID=%d : Current Seq. No = %d, new Seq. No = %s", cid, fseq, buf);
 						fseq = status;						
