@@ -429,8 +429,8 @@ char dwnld_path[MAX_PATH];
 	 * Start child process STM-Downloader
 	 */
 	if ( !CreateProcess(
-		//(LPTSTR)dwnld_path,
-		(LPTSTR)TEXT("..\\..\\STM-Downloader\\x64\\Release\\STM-Downloader.exe"),	// application name
+		(LPTSTR)dwnld_path,
+		//(LPTSTR)TEXT("..\\..\\STM-Downloader\\x64\\Release\\STM-Downloader.exe"),	// application name
 		(LPSTR)&args[0],		// command Line
 		NULL,				// process handle not inheritable
 		NULL,				// thread handle not inheritable
@@ -449,12 +449,12 @@ char dwnld_path[MAX_PATH];
 	downloader.hProc = pi.hProcess;
 	hchld_proc[0] = pi.hProcess;
 
-/*	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
+	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 	{
 		CloseHandle(downloader.hPipe);
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
 	}
-*/
+
 	$LOG(STS$K_SUCCESS, "Downloader was started with PID = %d", downloader.pid);
 			
 	/*
@@ -682,8 +682,8 @@ char agent_path[MAX_PATH];
 	 */
 	if ( agent_type == STREAM ) 
 	{
-		sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
-		//sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
+		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
+		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
 		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, cid, $ASC(&dir), delay);
 	}
 	else /* agent_type == MOVIE */
@@ -704,9 +704,9 @@ char agent_path[MAX_PATH];
 	$TRACE(__TFAC__ "chan = %d closed", client_sock);
 	closesocket(client_sock);
 
-/*	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
+	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
-*/
+
 	*hProc = pi.hProcess;
 
 	return $LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), 
@@ -830,12 +830,11 @@ DWORD key_len;
 				send_ans(client_sock, HTTP_200);
 			else	send_ans(client_sock, HTTP_500);
 			return STS$K_INFO;
-		case LINK:			
-		case STREAM:			
-		case MOVIE:			
+		case LINK: case STREAM: case MOVIE:			
 			status = sscanf(buf, "GET /%*16[^?]?cid=%d[^& \n]&%255[^\n ]", &req->cid, tmp);			
 			break;
 		case PLAYLIST:
+			//Send_playlist(client_sock, tmp);
 			send_ans(client_sock, HTTP_200);
 			return STS$K_INFO;
 		default:
@@ -1297,7 +1296,7 @@ REQ req;
 		}
 		
 		/*
-		 * STREAM request
+		 * any STREAM request
 		 */
 		if ( (req.req_type != STREAM) && (req.req_type != MOVIE) )
 			continue;

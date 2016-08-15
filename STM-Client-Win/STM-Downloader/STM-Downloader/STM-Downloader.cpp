@@ -297,7 +297,7 @@ CID cid_info;
 					}
 					else $LOG(STS$K_FATAL, "Create shared QI socket failure : %d", WSAGetLastError());					
 				}
-				else $LOG(STS$K_INFO, "CID %d already stopped downloading", cid_info.cid);
+				//else if ( !status) $LOG(STS$K_INFO, "CID %d already stopped downloading", cid_info.cid);
 				LeaveCriticalSection(&pipe_crsec);
 				WakeConditionVariable(&new_cid_sign);
 			}
@@ -682,16 +682,16 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_ERROR, "Authentication to QI failed");	
-					cids.clear();
-					break;
+					continue;
 				}
 
 				if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_INFO, "Error start CID %d", it->cid);
 					closesocket(it->chan);
+					$LOG(STS$K_INFO, "CID %d stopped downloading", it->cid);
 					cids.erase(it);
-					break;
+					continue;
 				}
 			}		
 
@@ -713,16 +713,16 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_ERROR, "Authentication to QI failed");	
-					cids.clear();
-					break;
+					continue;
 				}
 
 				if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_INFO, "Error start CID %d", it->cid);
 					closesocket(it->chan);
+					$LOG(STS$K_INFO, "CID %d stopped downloading", it->cid);
 					cids.erase(it);
-					break;
+					continue;
 				}
 			}
 

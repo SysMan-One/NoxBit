@@ -25,7 +25,7 @@
  *	05-APR-2016	ARL	Type of connent_id (cid) changed from char[] to int
  *	 9-AUG-2016	RRL	Some non-principal code reorganizing, clean from  unused stuff.
  *	10-AUG-2016	RRL	Added reset the 'miss count' in the read_stream_file().
- *	11-AUG-2016	RRL	Added reset of the sequence number checking in case when a incomming sequence is out of MAXDEVIATION range.
+ *	11-AUG-2016	RRL	Added reset of the sequence number checking in case when a incoming sequence is out of MAXDEVIATION range.
  *				correct diagnositc message;
  *
  * --
@@ -447,7 +447,7 @@ struct _stm_buf	*sbuf1, *sbuf2;
 
 			/*
 			* Move file pointer back to previous position (before read first buffer),
-			* wait 0,5 seconds for incomming data from a network ...
+			* wait 0,5 seconds for incoming data from a network ...
 			*/
 			status = SetFilePointer(hFile, -(sbuf1->len + sbuf2->len), 0, FILE_CURRENT);		
 
@@ -599,7 +599,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			if ( sscanf(cp, "---%10[^\n.]", buf) )
 				fseq = atoi(buf);
 
-		//	$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
+			$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
 		}
 	
 		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s'", cid, fname);
@@ -659,7 +659,7 @@ DWORD	BytesReturned, dwOffset = 0;
 					if ( fseq ==  (status = atoi(buf)) )
 						continue;
 					else if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
-						{
+					{
 						/*
 						* A sequence of the new file is out of range - we need to resyncronizing
 						*/
@@ -667,16 +667,17 @@ DWORD	BytesReturned, dwOffset = 0;
 							cid, buf, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 						fseq = status;
 
-						}
+					}
 					else if ( fseq > status )
-						{
+					{
 						$LOG (STS$K_ERROR, "CID=%d : '%s' out of sequence (expected > %u)", cid, buf, fseq);
 						continue;
-						}
-					else	{
+					}
+					else	
+					{
 						$LOG(STS$K_INFO, "CID=%d : Current Seq. No = %d, new Seq. No = %s", cid, fseq, buf);
 						fseq = status;						
-						}
+					}
 				}
 			}	
 
