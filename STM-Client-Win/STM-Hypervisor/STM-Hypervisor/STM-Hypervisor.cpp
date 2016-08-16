@@ -180,7 +180,7 @@ unsigned int	trace = 1,		/* Produce extensible diagnostic output			*/
 		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 16881,	/* Top border of rang listen ports for libTorrent	*/
 		time_update = 5,	/* Interval for update torrent files on RPC		*/
-		delay = 5;		/* Delay in seconds before start streaming		*/
+		delay = 3;		/* Delay in seconds before start streaming		*/
 
 OPTS optstbl [] =
 {

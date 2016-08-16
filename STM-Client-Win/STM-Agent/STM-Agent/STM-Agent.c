@@ -27,6 +27,7 @@
  *	10-AUG-2016	RRL	Added reset the 'miss count' in the read_stream_file().
  *	11-AUG-2016	RRL	Added reset of the sequence number checking in case when a incoming sequence is out of MAXDEVIATION range.
  *				correct diagnositc message;
+ *	15-AUG-2016	RRL	Redesign a logic of the read_stream_file() in part of hit 'zero block'.
  *
  * --
  */
@@ -93,7 +94,7 @@ HANDLE	hRDCEvent;				/* Event for ReadDirectoryChangesW timeout	*/
 #define	IOBUFSZ		4096			/* A size of single buffer			*/
 #define	IOBUFCNT	1024			/* A total number of buffers			*/
 #define	IOTMO		1000			/* I/O timeout in milliseconds			*/
-#define	RETRYCOUNT	13
+#define	RETRYCOUNT	3
 #define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
 
 
@@ -108,7 +109,7 @@ struct _stm_buf					/* One item of Stream buffer			*/
 QUEUE	free_bufs = QUEUE_INITIALIZER,
 	busy_bufs = QUEUE_INITIALIZER;
 
-/* Primitives used to performs signaling */
+/* Primitives to performs signaling */
 CONDITION_VARIABLE	start_reading_sign,
 			start_sending_sign;
 
@@ -116,7 +117,7 @@ CRITICAL_SECTION	read_crsec,
 			send_crsec;
 
 /*
- * Output usage syntactics
+ * Output usage syntax
  */
 int usage ()
 {
@@ -322,7 +323,7 @@ CRITICAL_SECTION read_crsec;
 #endif
 
 
-
+#if 0
 
 /*
  *++
@@ -344,11 +345,9 @@ int read_stream_file(HANDLE hFile, char* fname)
 {
 int status = STS$K_SUCCESS, i, *iptr, flag = 1;
 DWORD	dTimeout = IOTMO, misscnt = 0;
-struct _stm_buf	*sbuf1, *sbuf2;
+struct _stm_buf	*sbuf1 = NULL, *sbuf2 = NULL;
 
-	/*
-	 * Get buffer for reading first portion from file
-	 */ 
+	/* Get buffer for reading first portion from file	*/ 
 	while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf1, &i) != SS$_NORMAL) )
 	{
 		EnterCriticalSection(&read_crsec);
@@ -362,10 +361,8 @@ struct _stm_buf	*sbuf1, *sbuf2;
 			$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
 	}
 
-	/*
-	 * Read a data from file in the first buffer
-	 */
-	if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, &sbuf1->len, NULL) ) 
+	/* Read a data from file in the first buffer		*/
+	if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, (LPDWORD ) &sbuf1->len, NULL) ) 
 		return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
 	else if ( !sbuf1->len )
 	{
@@ -375,41 +372,37 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		return STS$K_SUCCESS;
 	}	
 
-
-
-
 	while ( !exit_flag )
-	{
-		/*
-		 * Get second buffer and read portion from file to it
-		 */
-		while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf2, &i) != SS$_NORMAL) )
 		{
-			EnterCriticalSection(&read_crsec);
-			status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
-			LeaveCriticalSection(&read_crsec);
+		/* Get second buffer	*/
+		if ( !sbuf2 )
+			{
+			while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf2, &i) != SS$_NORMAL) )
+				{
+				EnterCriticalSection(&read_crsec);
+				status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
+				LeaveCriticalSection(&read_crsec);
 			
-			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-				return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
+				if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+					return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
 
-			if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
-		}
+				if ( status != ERROR_TIMEOUT )
+					$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
+				}
+			}
 
-		/*
-		 * Read second buffer from file
-		 */
-		if ( !ReadFile(hFile, sbuf2->buf, IOBUFSZ, &sbuf2->len, NULL) ) 
+		/* Read second buffer from file	*/
+		if ( !ReadFile(hFile, sbuf2->buf, IOBUFSZ, (LPDWORD ) &sbuf2->len, NULL) ) 
 			return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
-		else if ( !sbuf2->len )
-		{	/* EOF */
+		else if ( sbuf2->len < IOBUFSZ )
+			{	/* EOF */
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &i)) != SS$_NORMAL )			
 				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
 			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &i)) != SS$_NORMAL )			
 				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
 
 			return STS$K_SUCCESS;
-		}	
+			}	
 
 		/*
 		 * After reading we have 4 possible cases:
@@ -431,83 +424,181 @@ struct _stm_buf	*sbuf1, *sbuf2;
 		 * Check a data in the buffer for a consecution of zero octets (we don't expect so in the real multimedia stream),
 		 * for performance reason  stepping by 4 bytes.
 		 */
-		for (i = sbuf2->len/sizeof(int), iptr = (int *) &sbuf2->buf; i && !(*iptr); i--, iptr++);
+		for (i = sbuf2->len/sizeof(int), iptr = (int *) &sbuf2->buf; i && (*iptr); i--, iptr++);
+
+		$LOG(STS$K_INFO, "i = %d, sbuf2->len = %d", i, sbuf2->len);
+
+
+		if ( i  < ((sbuf2->len/sizeof(int))/3) )
+			{
+			/* Put ready buffer into the 'ready buffers pool'	*/
+			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &i)) != SS$_NORMAL )
+				{
+				exit_flag = status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
+				break;
+				}
+
+			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
+			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
+				{
+				WakeConditionVariable(&start_sending_sign);
+				$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, i + 1);
+				}			
 		
+			sbuf1 = sbuf2;
+			sbuf2 = NULL;
+			misscnt = 0;
+
+			continue;
+			}
+
 		/* 
 		 * If we have got the data from the file into the two buffer and zero-bytes was took place
 		 * we have to wait some time and re-read current fragment from file
 		 */
-		if ( !i && ((sbuf1->len + sbuf2->len) == 2*IOBUFSZ) )
-		{
-			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &i)) != SS$_NORMAL )			
-				return	exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
-
-			if ( flag )
-				flag = $LOG(STS$K_WARN, "CID=%d : Waiting pieces in file '%s' ... (%d/%d)", cid, fname, misscnt, RETRYCOUNT);
-
-			/*
-			* Move file pointer back to previous position (before read first buffer),
-			* wait 0,5 seconds for incoming data from a network ...
-			*/
-			status = SetFilePointer(hFile, -(sbuf1->len + sbuf2->len), 0, FILE_CURRENT);		
-
-			/*
-			 * Reduce a time to wait data by 20 seconds
-			 */
-			if ( misscnt++ > RETRYCOUNT )
+		if ( misscnt++ > RETRYCOUNT )
 			{
-				$LOG(STS$K_ERROR, "CID=%d : Too many reading '%s' retries (%d > %d)", cid, fname, misscnt, RETRYCOUNT);
+			misscnt = 0;
 
-				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &i)) != SS$_NORMAL )			
-					exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
-
-				return STS$K_SUCCESS;
-			}		
-
-			Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
-
-			/*
-			 * Read first buffer from file
-			 */	
-			if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, &sbuf1->len, NULL) ) 
-				return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
-			else if ( !sbuf1->len )
-			{	/* EOF */
-				if ( (status = $INSQTAIL(&free_bufs, sbuf1, &i)) != SS$_NORMAL )			
-					exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
-		
-				return STS$K_SUCCESS;
+			continue;
 			}
 
-		}
-
-		if ( !flag )
-			flag = $LOG(STS$K_INFO, "CID=%d : Continue transferring '%s'", cid, fname);
-			
-		/*
-		 * Put buf1 to 'busy pool'
-		 */
-		if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &i)) != SS$_NORMAL )
-		{
-			exit_flag = status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
-			break;
-		}
 
 		/*
-		 * Number of busy buffers is 1 / 25% / 50% / 75% /100%
-		 */			
-		if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
-		{
-			WakeConditionVariable(&start_sending_sign);
-			$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, i + 1);
-		}			
-		
-		sbuf1 = sbuf2;
-		misscnt = 0;
-	}
+		* Move file pointer back to previous position (before read first buffer),
+		* wait 0,5 seconds for incomming data from a network ...
+		*/
+		status = SetFilePointer(hFile, - sbuf2->len, 0, FILE_CURRENT);
+
+		$LOG(STS$K_WARN, "CID=%d : Waiting pieces in file '%s' ... (%d/%d)", cid, fname, misscnt, RETRYCOUNT);
+
+		Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
+		}
 
 	return status;
 }
+#endif
+
+
+/*
+ *++
+ *
+ * DESCRIPTION: Read a has been opened data file by portion IOBUFSZ, fill busy buffers pool by ready to send data.
+ *
+ *  INPUT:
+ *      hFile[in] - handle of file, which will be read
+ *
+ *  OUTPUT:
+ *	fill busy buffers pool by ready data to send
+ *
+ *  RETURN VALUE:
+ *      status code (See StarLet.h ->STS$K Codes)
+ *
+ *--
+ */
+int read_stream_file(HANDLE hFile, char* fname)
+{
+int status = STS$K_SUCCESS, i, *iptr;
+DWORD	dTimeout = 2000, misscnt = 0;
+struct _stm_buf	*sbuf = NULL;
+
+	while ( !exit_flag )
+		{
+		if ( !sbuf )
+			{
+			while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf, &i) != SS$_NORMAL) )
+				{
+				EnterCriticalSection(&read_crsec);
+				status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
+				LeaveCriticalSection(&read_crsec);
+			
+				if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
+					return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
+
+				if ( status != ERROR_TIMEOUT )
+					$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
+				}
+			}
+
+		if ( !ReadFile(hFile, sbuf->buf, IOBUFSZ, (LPDWORD ) &sbuf->len, NULL) ) 
+			return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
+		else if ( sbuf->len < IOBUFSZ )
+			{	/* EOF */
+			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &i)) != SS$_NORMAL )			
+				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
+
+			return STS$K_SUCCESS;
+			}	
+
+		/*
+		 * Check a data in the buffer for a consecution of zero octets (we don't expect so in the real multimedia stream),
+		 * for performance reason  stepping by 4 bytes.
+		 */
+		for (i = 64, iptr = (int *) &sbuf->buf[IOBUFSZ - i*sizeof(int)]; i && !(*iptr); i--, iptr++);
+
+		if ( i )
+			{
+			/* Put ready buffer into the 'ready buffers pool'	*/
+			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &i)) != SS$_NORMAL )
+				{
+				exit_flag = status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
+				break;
+				}
+
+			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
+			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
+				{
+				WakeConditionVariable(&start_sending_sign);
+				$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, i + 1);
+				}			
+
+			sbuf = NULL;
+			misscnt = 0;
+
+			continue;
+			}
+
+
+#if	0	/* DEBUG stuff - should be killed after some time ...*/
+		$LOG(STS$K_INFO, "i = %d, sbuf2->len = %d, *iptr = %d, off = %d", i, sbuf->len, *iptr, ((char *) iptr) - &sbuf->buf);
+
+		
+		i = 32;;
+		iptr = (int *) &sbuf->buf[IOBUFSZ - i*sizeof(int)];
+
+
+		$DUMPHEX(iptr, i*sizeof(int));
+#endif
+
+		/* 
+		 * If we have got the data from the file into the two buffer and zero-bytes was took place
+		 * we have to wait some time and re-read current fragment from file - but no more then RETRYCOUNT times
+		 */
+		if ( ++misscnt > RETRYCOUNT )
+			{
+			$LOG(STS$K_ERROR, "CID=%d : '%s' - skip block after %d attempts.", cid, fname, misscnt);
+
+			misscnt = 0;
+
+			continue;
+			}
+
+
+		/*
+		* Move file pointer back to previous position (before read first buffer),
+		* wait 0,5 seconds for incomming data from a network ...
+		*/
+		if ( INVALID_SET_FILE_POINTER == (status = SetFilePointer(hFile, -sbuf->len, 0, FILE_CURRENT)) )
+			$LOG(STS$K_ERROR, "CID=%d : SetFilePointer() -> %d, error : %d", cid, status, GetLastError());
+
+		$LOG(STS$K_WARN, "CID=%d : '%s' - waiting %d milliseconds ... (%d/%d)", cid, fname, IOTMO, misscnt, RETRYCOUNT);
+
+		Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
+		}
+
+	return status;
+}
+
 
 
 
@@ -591,7 +682,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	/*
 	 * Open latest file in directory
 	 */
-	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) )
+	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL)) != INVALID_HANDLE_VALUE) )
 	{
 
 		if ( cp = strstr(fname, "---") )
@@ -599,7 +690,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			if ( sscanf(cp, "---%10[^\n.]", buf) )
 				fseq = atoi(buf);
 
-			$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
+		//	$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
 		}
 	
 		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s'", cid, fname);
@@ -659,7 +750,7 @@ DWORD	BytesReturned, dwOffset = 0;
 					if ( fseq ==  (status = atoi(buf)) )
 						continue;
 					else if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
-					{
+						{
 						/*
 						* A sequence of the new file is out of range - we need to resyncronizing
 						*/
@@ -667,17 +758,16 @@ DWORD	BytesReturned, dwOffset = 0;
 							cid, buf, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 						fseq = status;
 
-					}
+						}
 					else if ( fseq > status )
-					{
+						{
 						$LOG (STS$K_ERROR, "CID=%d : '%s' out of sequence (expected > %u)", cid, buf, fseq);
 						continue;
-					}
-					else	
-					{
+						}
+					else	{
 						$LOG(STS$K_INFO, "CID=%d : Current Seq. No = %d, new Seq. No = %s", cid, fseq, buf);
 						fseq = status;						
-					}
+						}
 				}
 			}	
 
