@@ -27,7 +27,8 @@
  *	10-AUG-2016	RRL	Added reset the 'miss count' in the read_stream_file().
  *	11-AUG-2016	RRL	Added reset of the sequence number checking in case when a incomming sequence is out of MAXDEVIATION range.
  *				correct diagnositc message;
- *	15-AUG-2016	RRL	Redesign a logic of the read_stream_file() in part of hit 'zero block'.
+ *	15-AUG-2016	RRL	Redesign a logic of the read_stream_file() in part of hit 'zero block';
+ *				changed buffering related options.
  *
  * --
  */
@@ -502,6 +503,8 @@ int status = STS$K_SUCCESS, i, *iptr;
 DWORD	dTimeout = 2000, misscnt = 0;
 struct _stm_buf	*sbuf = NULL;
 
+	Sleep(128);	/* Expiremental */
+
 	while ( !exit_flag )
 		{
 		if ( !sbuf )
@@ -639,7 +642,8 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
 	 * and wait notifications by using ReadDirectoryChanges(...)
 	 */
-	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL)) == INVALID_HANDLE_VALUE )  
+	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, 
+			NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL)) == INVALID_HANDLE_VALUE )  
 		return exit_flag = $LOG(STS$K_FATAL, "CID=%d : CreateFile('%s') : %d", cid, dirname, GetLastError());
 
 	memset(&RDCOverlapped, 0,  sizeof(RDCOverlapped));
@@ -682,7 +686,8 @@ DWORD	BytesReturned, dwOffset = 0;
 	/*
 	 * Open latest file in directory
 	 */
-	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL)) != INVALID_HANDLE_VALUE) )
+	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, 
+			OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, NULL)) != INVALID_HANDLE_VALUE) )
 	{
 
 		if ( cp = strstr(fname, "---") )
