@@ -29,6 +29,7 @@
  *				correct diagnositc message;
  *	15-AUG-2016	RRL	Redesign a logic of the read_stream_file() in part of hit 'zero block';
  *				changed buffering related options.
+ *	17-AUG-2016	RRL	Redesigned a global idle monitoring with ordinary int flag.
  *
  * --
  */
@@ -89,8 +90,8 @@ static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 			  };
 
 DWORD	pid;					/* pid of process				*/
-int	exit_flag;				/* Global 'stop working' flag			*/
-HANDLE	hRDCEvent;				/* Event for ReadDirectoryChangesW timeout	*/
+int	exit_flag, 				/* Global 'stop working' flag			*/
+	idle_flag;				/* A global idle flag				*/
 
 #define	IOBUFSZ		4096			/* A size of single buffer			*/
 #define	IOBUFCNT	1024			/* A total number of buffers			*/
@@ -509,7 +510,7 @@ struct _stm_buf	*sbuf = NULL;
 		{
 		if ( !sbuf )
 			{
-			while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf, &i) != SS$_NORMAL) )
+			while ( !exit_flag && !(1 & (status = $REMQHEAD(&free_bufs, &sbuf, &i))) )
 				{
 				EnterCriticalSection(&read_crsec);
 				status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
@@ -698,8 +699,8 @@ DWORD	BytesReturned, dwOffset = 0;
 		//	$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
 		}
 	
-		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s'", cid, fname);
-		SetEvent(hRDCEvent);
+		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid, fname, idle_flag);
+		idle_flag = 0;
 
 		if ( read_stream_file(hFile, fname) != STS$K_SUCCESS )
 			$LOG(STS$K_ERROR, "CID=%d : Error while reading from file '%s' : %d", cid, fname, GetLastError());
@@ -786,16 +787,13 @@ DWORD	BytesReturned, dwOffset = 0;
 					$LOG(STS$K_ERROR, "CID=%d : Opening file '%s' failure : %d", cid, fname, status);
 				continue;
 			}					
-
-			/*
-			 * Sent Signal for prevent destroy this thread
-			 */						
-			SetEvent(hRDCEvent);	
 			
 			/*
 			 *  Reading file to stream buffer
 			 */
-			$LOG(STS$K_INFO, "CID=%d : Start transferring '%s'", cid,  fname);
+			$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid,  fname, idle_flag);
+			idle_flag = 0;
+
 			if ( read_stream_file(hFile, fname) != STS$K_SUCCESS )
 				$LOG(STS$K_ERROR, "CID=%d : Reading from file '%s' failure : %d", cid, fname, GetLastError());
 
@@ -808,7 +806,6 @@ DWORD	BytesReturned, dwOffset = 0;
 	}
 
 	WakeConditionVariable(&start_sending_sign);
-	SetEvent(hRDCEvent);
 	return $LOG(exit_flag, "CID=%d : Scanning thread for '%s' was stopped", cid, dirname);
 }
 
@@ -905,7 +902,6 @@ struct _stm_buf	*sbuf;
 	
 
 	WakeConditionVariable(&start_reading_sign);
-	SetEvent(hRDCEvent);
 	return $LOG(exit_flag, "CID=%d : Streaming thread %d was stopped", cid, client_sock);	
 }
 
@@ -932,12 +928,6 @@ WSADATA WsaData;
 	__starlet$showparams(optstbl);
 
 	$LOG(STS$K_INFO, "CID=%d : Started, net I/O chan = %d", cid, chan);
-
-	/*
-	 * Create Event for ReadDirectoryChangesW
-	 */
-	if ( (hRDCEvent = CreateEvent(NULL, FALSE, FALSE, NULL)) == NULL )
-		return $LOG(STS$K_FATAL, "CID=%d : CreateEvent() failure -> %d", cid, GetLastError());
 
 	/*
 	 * Initialize WSA
@@ -974,18 +964,13 @@ WSADATA WsaData;
 	/*
 	 * Monitor scan_dir thread and terminate it no stream files in dir after specified time (exit on timeout) 
 	 */
-	while ( !exit_flag )
+	while ( !exit_flag && (idle_flag  < 60) )
 	{
-		status = WaitForSingleObject(hRDCEvent, 300000);
-
-		if ( status == WAIT_TIMEOUT )
-		{
-			exit_flag = $LOG(STS$K_ERROR, "CID=%d : Waiting stream files timeout, aborting...", cid);
-			break;
-		}
-		else if ( status == WAIT_FAILED )
-			$LOG(STS$K_ERROR, "CID=%d : WaitForSingleObject() failed -> %d", cid, GetLastError());
+		Sleep(3*1000);
+		idle_flag++;
 	}
+
+	exit_flag = exit_flag ? exit_flag : idle_flag;
 
 
 	WaitForSingleObject(strm_tid, 100);	
@@ -997,9 +982,7 @@ WSADATA WsaData;
 	DeleteCriticalSection(&read_crsec);
 	DeleteCriticalSection(&send_crsec);
 
-	CloseHandle(hRDCEvent);
-
 	status = closesocket(chan);
 
-	return	$LOG(exit_flag, "CID=%d : Stopped, net I/O chan = %d, closesocket status = %d", cid, chan, status);
+	return	$LOG(exit_flag, "CID=%d : Stopped, net I/O chan = %d, closesocket status = %d, idle_flag = %d", cid, chan, status, idle_flag);
 }
