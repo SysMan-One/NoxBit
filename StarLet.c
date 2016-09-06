@@ -49,6 +49,7 @@
 #include	<windows.h>
 #include	<winsock.h>
 #include	<sys/timeb.h>
+#include	<stdio.h>
 
 #define _CRT_SECURE_NO_WARNINGS	1
 
@@ -644,8 +645,8 @@ void	starlet$trace	(
 va_list arglist;
 
 
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%u] "},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%s\\%u] "},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%u] "},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%s\\%u] "},
 	out[1024];
 
 unsigned olen;
@@ -697,7 +698,7 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %d %%%s%3s", out[1024];
+char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %x %%%s%3s", out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 struct timespec now;
@@ -749,8 +750,8 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%u] %%%s%3s"},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%d %s\\%s\\%u] %%%s%3s"},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%u] %%%s%3s"},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%s\\%u] %%%s%3s"},
 	out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
@@ -993,29 +994,28 @@ int done = FALSE, matched_to_eos = FALSE;
 
 
 #ifndef	WIN32
-void	__starlet$traceback	(char *expr, int cond)
+void	__starlet$traceback	(void)
 {
-int j, nptrs;
-    #define SIZE 100
-void *buffer[100];
-char **strings;
+int	i, nptrs;
+void *	buffer[128];
+char **	strings;
 
-	if ( !cond )
-		return;
+	nptrs = backtrace(buffer, sizeof(buffer));
 
-	nptrs = backtrace(buffer, SIZE);
-	fprintf(stderr, "Breake on condition '%s', depth = %d", expr, nptrs);
+	$LOG(STS$K_INFO, " --------------------- TRACEBACK BEGIN (%d) ------", nptrs);
 
 	if ( !(strings = backtrace_symbols(buffer, nptrs)) )
 		{
 		perror("backtrace_symbols");
+
 		exit(EXIT_FAILURE);
 		}
 
-	for (j = 0; j < nptrs; j++)
-		fprintf(stderr, "\t%s\n", strings[j]);
+	for (i = 0; i < nptrs; i++)
+		$LOG(STS$K_INFO, "%d\t%s", i, strings[i]);
 
-	exit(EXIT_FAILURE);
+	$LOG(STS$K_INFO, " --------------------- TRACEBACK END ------");
+
 }
 
 #endif
@@ -1038,7 +1038,7 @@ extern unsigned int crc32c_tab[];
 #define	__CRC32_TAB__	1
 
 /*	CRC32-C	*/
-const static unsigned int __crc32c_tab__[] = {
+static const  unsigned int __crc32c_tab__[] = {
 	0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
 	0xe963a535, 0x9e6495a3, 0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
 	0x09b64c2b, 0x7eb17cbd, 0xe7b82d07, 0x90bf1d91, 0x1db71064, 0x6ab020f2,
@@ -1087,7 +1087,7 @@ const static unsigned int __crc32c_tab__[] = {
 
 unsigned int	__starlet$crc32c (unsigned int crc, const void *buf, size_t buflen)
 {
-const unsigned char  *p = buf;
+const unsigned char  *p = (unsigned char *) buf;
 
 	crc = crc ^ ~0U;
 
@@ -1098,24 +1098,222 @@ const unsigned char  *p = buf;
 }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #if __STARLET_DEBUG__
+
+
+/*
+ * stc_msg_vformat
+ *
+ * The core formatting routine.
+ * Do NOT use sprintf-style formatting codes in
+ * message strings! Use the formatting directives
+ * below:
+ * !AD
+ * !AZ
+ * !AC
+ * !U{L,W,B} = unsigned int, short, byte
+ * !S{L,W,B} = signed int, short, long
+ * !X{L,W,B} = hexadecimal int, short, long
+ * !P = pointer
+ * !! = exclamation point
+ */
+#ifdef	WIN32
+#define	snprintf(buf, len, format,...)	_snprintf_s(buf, len, len, format, __VA_ARGS__)
+#endif
+
+static int	__starlet$vfao (char *fmt, char *buf, size_t bufsz, va_list ap)
+{
+int	len;
+char	tmpbuf[32], *outp = buf;
+
+	for ( ;bufsz && *fmt; )
+		{
+		if (*fmt != '!')
+			{
+			*outp++ = *fmt++;
+			bufsz--;
+
+			continue;
+			}
+
+		if ( !(*(++fmt)) )
+			break;
+
+		/* !!
+		*/
+		if (*fmt == '!')
+			{
+			*outp++ = *fmt++;
+			bufsz--;
+
+			continue;
+			}
+
+		/* !X{L, W, B}, U{L, W, B}, S{L, W, B}
+		*/
+		if (*fmt == 'U' || *fmt == 'X' || *fmt == 'S' )
+			{
+			unsigned long val = 0;
+
+			if (*(fmt+1) == 'B')
+				{
+				val = va_arg(ap, unsigned char);
+				len = snprintf(tmpbuf, sizeof(tmpbuf),  ((*fmt == 'X') ?  "0x%02X" : (*fmt == 'U') ? "%3u" : "%3d"),
+					(unsigned char) val);
+				}
+			else if (*(fmt + 1) == 'W')
+				{
+				val = va_arg(ap, unsigned short);
+				len = snprintf(tmpbuf, sizeof(tmpbuf),  ((*fmt == 'X') ?  "0x%04X" : ( *fmt == 'U') ? "%5u" : "%6d"),
+					(unsigned short) val);
+				}
+			else if (*(fmt + 1) == 'L')
+				{
+				val = va_arg(ap, unsigned long);
+				len = snprintf(tmpbuf, sizeof(tmpbuf),  ((*fmt == 'X') ?  "0x%08X": ( *fmt == 'U') ? "%11u" : "%11d"),
+					(unsigned int) val);
+
+				}
+			else	continue;
+
+			if ( len < 0 )
+				break;
+
+			if (len >= bufsz)
+				len = bufsz - 1;
+
+			memcpy(outp, tmpbuf, len);
+
+			outp	+= len;
+			bufsz	-= len;
+			fmt	+= 2;
+
+			continue;
+			}
+
+
+
+
+		/* !P
+		*/
+		if (*fmt == 'P')
+			{
+			if ( 0 > (len = snprintf(tmpbuf, sizeof(tmpbuf), "@%p", va_arg(ap, void *))) )
+				break;
+
+			if (len >= bufsz)
+				len = bufsz - 1;
+
+			memcpy(outp, tmpbuf, len);
+
+			outp	+= len;
+			bufsz	-= len;
+			fmt	+= 1;
+
+			continue;
+			}
+
+		/* !AD, !AC, !AZ ...	*/
+		if (*fmt == 'A')
+			{
+			unsigned int slen = 0;
+			char *ptr;
+
+			if (*(fmt+1) == 'D')
+				{
+				slen	= va_arg(ap, unsigned int);
+				ptr	= va_arg(ap, char *);
+
+				}
+			else if (*(fmt+1) == 'Z')
+				{
+				ptr	= va_arg(ap, char *);
+				slen	= (unsigned int) strnlen(ptr, bufsz);
+				}
+			else if (*(fmt+1) == 'C')
+				{
+				ptr	= va_arg(ap, char *);
+				slen	= *(ptr++);
+				}
+			else	continue;
+
+			if (slen >= (unsigned int) bufsz)
+				slen = (unsigned int)bufsz - 1;
+
+			memcpy(outp, ptr, slen);
+
+			outp	+= slen;
+			bufsz	-= slen;
+			fmt	+= 2;
+
+			continue;
+		}
+
+	// Unrecognized directive here, just loop back up to the top
+	} /* while bufsz > 0 && *fmt != null char */
+
+	*outp = '\0';
+	return (outp - buf);
+}
+
+
+
+int	__starlet$fao (void *fmt, void *buf, size_t bufsz, ...)
+{
+va_list ap;
+int result;
+
+	va_start(ap, bufsz);
+	result = __starlet$vfao((char *) fmt, (char*) buf, bufsz, ap);
+	va_end(ap);
+
+	return result;
+}
+
+
+
+#if 0
+// Factory macros
+#undef	$DEFMSG
+
+#define $DEFMSGLIST \
+	$DEFMSG(STARLET,  0, S, NORMAL,		"normal successful completion") \
+	$DEFMSG(STARLET,  1, W, WARNING,	"unknown warning") \
+	$DEFMSG(STARLET,  2, E, ERROR,		"unknown error") \
+	$DEFMSG(STARLET,  3, F, FATALERR,	"unknown fatal error") \
+	$DEFMSG(STARLET, 13, E, NUMCNVERR,	"numeric conversion error: !SL") \
+	#DEFMSG(STARLET,122, E, LIBRDERR,	"error reading library file !SZ")
+
+#define	$DEFMSG(fac, num, sev, nam, txt) #nam,
+static const char *__$msgmnemonics[] = {
+	$DEFMSGLIST
+};
+#undef	$DEFMSG
+
+#define $DEFMSG(fac, num, sev,nam, txt) txt,
+static const char *__$msgtexts[] = {
+	$DEFMSGLIST
+};
+#undef	$DEFMSG
+
+#define $DEFMSG(fac, num, sev, nam, txt) #define fac##txt num
+static const char *__$msgtexts[] = {
+	$DEFMSGLIST
+};
+
+#define	$DEFMSG(fac, num, sev, nam, txt) fac##__##nam =  STC_CODE_##typ(msg),
+typedef enum {
+STATCODES
+} statcode_t;
+#undef STATCODE
+
+
+
+//#define	$MSGCOUNT (sizeof(__$##fac##msgmnemonics)/sizeof(__$##fac##msgmnemonics))
+
+
+#endif
+
 
 
 OPTS	opts [] = {
@@ -1163,6 +1361,8 @@ struct _stm_buf	* sbuf;
 		if ( !(1 & (status = status = $INSQTAIL(&busy_bufs, sbuf, &count))) )
 			$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
 		}
+
+	return	status;
 }
 
 DWORD WINAPI worker_b2f (void *arg)
@@ -1191,6 +1391,8 @@ DWORD WINAPI worker_b2f (void *arg)
 		if ( !(1 & (status = status = $INSQTAIL(&free_bufs, sbuf, &count))) )
 			$LOG(STS$K_ERROR, "$INSQTAIL() ->  %d", status);
 		}
+
+	return	status;
 }
 
 
@@ -1199,6 +1401,10 @@ int	main (int argc, char *argv[])
 {
 int count, i;
 HANDLE scan_tid;
+char	buf[1024];
+
+
+	i = __starlet$fao("!UL, !UW, !UB", buf, sizeof(buf), 1, 2, 3);
 
 
 	/*

@@ -19,6 +19,7 @@
 *  Modification history:
 *
 *	26-JUL-2016	RRL	Set exit_flag in case of SQL execution error.
+*	 6-SEP-2016	RRL	Fixed SIGSEGV in the __db_shut	().
 *
 *--
 */
@@ -63,7 +64,7 @@ ASC	stmts [] = {
 	{$ASCINI("SELECT uai_acctng(?, ?, ?, ?)")},	/* rc = (uid, cid, sid, <type>);
 							 type = 1: Start, 2: Stop;		*/
 };
-#define	QR_ENDOFLIST sizeof(stmts)/sizeof(stmts[0])
+#define	QR_ENDOFLIST $ARRSZ(stmts)
 
 typedef	struct _db_ctx
 	{
@@ -232,16 +233,21 @@ unsigned status, on = 1, i, i2, opts = CLIENT_COMPRESS | CLIENT_SSL;
  */
 int	__db_shut	(void)
 {
-unsigned 	i2;
+unsigned 	i, i2, status;
 
 	/* Close DB-connection	*/
-	for ( ; dbctx_num; dbctx_num--)
+	for ( i = 0; i < dbctx_num; i++)
 		{
 		for (i2 = 0; i2 < QR_ENDOFLIST; i2++)
-			mysql_stmt_close(dbctx_arr[dbctx_num].stmt[i2]);
+			{
+//			$TRACE("#%d/%d , dbctx:%08X, mysql:%08X, stmt = %08X, '%.*s'", i, i2, &dbctx_arr[i],
+//					dbctx_arr[i].mysql, dbctx_arr[i].stmt[i2], $ASC(&stmts[i2]));
+
+			status = mysql_stmt_close(dbctx_arr[i].stmt[i2]);
+			}
 
 
-		mysql_close(dbctx_arr[dbctx_num].mysql);
+		mysql_close(dbctx_arr[i].mysql);
 		}
 
 	mysql_library_end();

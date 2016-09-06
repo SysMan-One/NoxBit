@@ -52,7 +52,8 @@
 *				can exist concurrently on the QI-node.
 *	 4-AUG-2016	RRL	Correct a logic of failover publisher for stream/CID; some clearing of the diagnostic messages;
 *				made 'events' area configurable & dinamicaly allocated at process startup time.
-	 9-AUG-2016	RRL	Correct diagnostic messages.
+*	 9-AUG-2016	RRL	Correct diagnostic messages.
+*	 6-SEP-2016	RRL	Fixed a bug in the shutdown_session ().
 *
 *
 *--
@@ -1715,14 +1716,22 @@ void	sig_handler (int signo)
 {
 static	unsigned signalcounts = 0;
 
+
+	$TRACE("signo = %d/%x", signo, signo);
+
 	if ( signo == SIGUSR1 )
 		{
 		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
 		return;
 		}
 	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+		{
+//		if ( signo == SIGSEGV )
+//			__starlet$traceback();
+
 		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
-	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+		}
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal.", signo, signo, strsignal(signo));
 
 	if ( ++signalcounts > 13 )
 		exit(0);
@@ -1846,7 +1855,7 @@ struct __sessctx *sctx = sctxlist, *sctx2kill;
 		 * Try to close I/O channel, it will generate a EPOLL's event ...
 		 */
 		sctx2kill = sctx;
-		sctx = sctx->next;
+		//sctx = sctx->next;
 		session_close(sctx2kill);
 
 		stopcount++;
@@ -1940,6 +1949,9 @@ struct epoll_event *eventp;
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (status = signal(SIGSEGV, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (status = signal(SIGUSR1, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+
 
 	/*
 	 * Start incomming connection listener ...
@@ -1956,16 +1968,18 @@ struct epoll_event *eventp;
 	 /*
 	  * Start 'simple client' thread for debuging purpose ...
 	  */
+
 #if	0
 	for (i = 0; i < 5; i++)
 		if ( status = pthread_create(&ctid, 0, simpleclient, 0))
 			return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 #endif
+
 	  /*
 	   * Start 'simple broadcaster' thread for debuging purpose ...
 	   */
 #if	0
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < 1; i++)
 	if ( status = pthread_create(&stid, 0, simplestreamer, 0))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 #endif
