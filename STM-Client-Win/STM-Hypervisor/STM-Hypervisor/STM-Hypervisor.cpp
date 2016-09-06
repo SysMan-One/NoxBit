@@ -55,7 +55,7 @@
 #define REG_GUID	"GUID"
 #define REG_TU		"TimeUpdate"
 
-typedef struct _REQ_
+struct _REQ_
 {
 	int	req_type,
 		cid,
@@ -64,7 +64,7 @@ typedef struct _REQ_
 		udata,
 		vtid;
 	// Add here future params;
-} REQ;
+} req;
 
 /*
  * Names of HTTP request params
@@ -77,7 +77,7 @@ typedef struct _REQ_
 #define MOVIE		5			/* Request content as movie or TV archive		*/
 #define PLAYLIST	6			/* Request playlist					*/
 #define REQS_COUNT	7
-const ASC reqs[7] =
+const ASC reqs[REQS_COUNT] =
 {	
 	$ASCINI("verify"),
 	$ASCINI("crossdomain.xml"),
@@ -89,18 +89,17 @@ const ASC reqs[7] =
 };
 
 /*
- * Names of URL request params
+ * Names of URL params
  */
 #define UID		0			
 #define PWD		1			
 #define QI_HOST		2			
-#define UDATA		3			
-const ASC params[4] = 
+#define UDATA		3
+#define PARAMS_COUNT	2
+OPTS params[PARAMS_COUNT] = 
 {
-	$ASCINI("uid"),
-	$ASCINI("pwd"),
-	$ASCINI("qi"),
-	$ASCINI("udata")	
+	{$ASCINI("qi"),		&req.qi_ip, sizeof(req.qi_ip.sts),	OPTS$K_STR},
+	{$ASCINI("udata"),	&req.udata, sizeof(req.udata.sts),	OPTS$K_STR}
 };
 
 /*
@@ -702,7 +701,6 @@ char agent_path[MAX_PATH];
 		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
 
 	$TRACE(__TFAC__ "chan = %d closed", client_sock);
-	closesocket(client_sock);
 
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
@@ -782,7 +780,7 @@ DWORD key_len;
  *
  *--
  */
-int parse_request(int client_sock, char* buf, int len, REQ *req)
+int parse_request(int client_sock, char* buf, int len)
 {
 HKEY stms_key;
 int	status = 0, uid = 0, i;
@@ -810,78 +808,71 @@ DWORD key_len;
 	if ( !sscanf(buf, "GET /%16[^? \n]", tmp) )
 	{		
 		send_ans(client_sock, HTTP_400);
-		return STS$K_WARN;
+		return STS$K_ERROR;
 	}
 
 	for (i = 0; i < REQS_COUNT; i++)	
 		if ( !strncmp(tmp, $ASCPTR(&reqs[i]), $ASCLEN(&reqs[i])) )
 			break;
 
-	switch ( req->req_type = i )
+	switch ( req.req_type = i )
 	{
 		case VERIFY:			
 			send_ans(client_sock, HTTP_200);
-			return STS$K_INFO;
+			return STS$K_WARN;
 		case CROSSDOMAIN:	
 			send_ans(client_sock, HTTP_CRSDMN);
-			return STS$K_INFO;
+			return STS$K_WARN;
 		case LOGIN:
-			if ( (sscanf(buf, "GET /login?uid=%d[^&]&pwd=\"%20[^\"]", &uid, pwd) == 2) && (update_acc_info(uid, pwd) == STS$K_SUCCESS) )
+			if (	(sscanf(buf, "GET /login?uid=%d[^&]&pwd=\"%20[^\"]", &uid, pwd) == 2) && 
+				(update_acc_info(uid, pwd) == STS$K_SUCCESS) )
 				send_ans(client_sock, HTTP_200);
 			else	send_ans(client_sock, HTTP_500);
-			return STS$K_INFO;
+			return STS$K_WARN;
 		case LINK: case STREAM: case MOVIE:			
-			status = sscanf(buf, "GET /%*16[^?]?cid=%d[^& \n]&%255[^\n ]", &req->cid, tmp);			
+			status = sscanf(buf, "GET /%*16[^?]?cid=%d[^& \n]&%255[^\n ]", &req.cid, tmp);			
 			break;
 		case PLAYLIST:
 			//Send_playlist(client_sock, tmp);
 			send_ans(client_sock, HTTP_200);
-			return STS$K_INFO;
+			return STS$K_WARN;
 		default:
 			send_ans(client_sock, HTTP_400);
 			return STS$K_ERROR;
 	}
 
-	$LOG(STS$K_INFO, "Requested req = %.*s, CID = %d", $ASC(&reqs[req->req_type]), req->cid);	
+	if ( !status )
+		return STS$K_ERROR;
 
-	/*  Start parsing params */	
-	
-	/*
-	 * Check QI param
-	 */
-	if ( ptr = strstr(tmp, $ASCPTR(&params[QI_HOST])) )
-	{
-		if ( !sscanf(ptr, "qi=\"%255[^\"]", $ASCPTR(&req->qi_ip)) )
-			$LOG(STS$K_INFO, "Invalid syntax of \"qi\" parameter");				
-		else
-			$ASCLEN(&req->qi_ip) = strlen($ASCPTR(&req->qi_ip));
-	}
-
-	if ( $ASCLEN(&req->qi_ip) )
-		$ASCPTR(&req->qi_ip)[$ASCLEN(&req->qi_ip)++] = ',';
-
-	memcpy(&($ASCPTR(&req->qi_ip)[$ASCLEN(&req->qi_ip)]), $ASCPTR(&host), $ASCLEN(&host));
-	$ASCLEN(&req->qi_ip) += $ASCLEN(&host);
-
-	$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req->qi_ip));
+	$LOG(STS$K_INFO, "Request = %.*s, CID = %d", $ASC(&reqs[req.req_type]), req.cid);		
 
 	/*
-	 * Check UDATA param
+	 * Start parsing params
+	 * We expect to see params in form:
+	 *	...<param_name>="<options_value>"...	 
 	 */
-	if ( ptr = strstr(tmp, $ASCPTR(&params[UDATA])) )
+	for (i = 0; i < PARAMS_COUNT; i++)
 	{
-		if ( !sscanf(ptr, "udata=\"%255[^\"]", $ASCPTR(&req->udata)) )
-				$LOG(STS$K_INFO, "Invalid syntax of \"udata\" parameter");
-		else
+		if ( !(ptr = strstr(tmp, $ASCPTR(&params[i].name))) )
+			continue;
+
+		ptr += $ASCLEN(&params[i].name);
+
+		if ( sscanf(ptr, "=\"%255[^\"]", $ASCPTR(params[i].ptr)) )
 		{
-			$ASCLEN(&req->udata) = strlen($ASCPTR(&req->udata));
-			$LOG(STS$K_INFO, "udata=%.*s", $ASC(&req->udata));
+			$ASCLEN(params[i].ptr) = strlen($ASCPTR(params[i].ptr));
+			$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req.qi_ip));
 		}
-
-		$LOG(STS$K_INFO, "udata=%.*s", $ASC(&req->udata));
+		else	$LOG(STS$K_INFO, "Invalid syntax of \"qi\" parameter");
 	}
 
-	/* Here we can parse other params, that will be added in the future */		
+	/*
+	 * Add additional QI ip`s
+	 */ 
+	if ( $ASCLEN(&req.qi_ip) )
+		$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
+	memcpy(&($ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)]), $ASCPTR(&host), $ASCLEN(&host));
+	$ASCLEN(&req.qi_ip) += $ASCLEN(&host);			
 
 	return STS$K_SUCCESS;
 }
@@ -1111,7 +1102,6 @@ HANDLE	monitor_tid,
 	hProc;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
-REQ req;
 	
 	/*
 	 * Process command line arguments
@@ -1254,14 +1244,17 @@ REQ req;
 		 * Any error while reading header - it is not fatal, skip request
 		 */
 		if ( status == STS$K_ERROR )
+		{
+			closesocket(client_sock);
 			continue;
+		}
 
 		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
 		/*
 		 * Parse URL request
 		 */
-		if ( parse_request(client_sock, buf, i, &req) != STS$K_SUCCESS )
+		if ( parse_request(client_sock, buf, i) != STS$K_SUCCESS )
 			continue;
 
 		/*
@@ -1278,7 +1271,7 @@ REQ req;
 			if ( qi_auth(&chan, req.qi_ip) != STS$K_SUCCESS )
 			{
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
-				send_ans(client_sock, HTTP_401);				
+				send_ans(client_sock, HTTP_401);
 				continue;
 			}
 					
@@ -1296,7 +1289,7 @@ REQ req;
 		}
 		
 		/*
-		 * any STREAM request
+		 * STREAM request
 		 */
 		if ( (req.req_type != STREAM) && (req.req_type != MOVIE) )
 			continue;
@@ -1325,6 +1318,7 @@ REQ req;
 		if ( status != STS$K_SUCCESS )
 		{
 			LeaveCriticalSection(&crsec_proc);
+			closesocket(client_sock);
 			continue;
 		}
 
@@ -1347,7 +1341,10 @@ REQ req;
 		LeaveCriticalSection(&crsec_proc);
 		
 		if ( status )
+		{
+			closesocket(client_sock);
 			continue;
+		}
 				
 		/*
 		 * Opening QI session
@@ -1400,7 +1397,7 @@ REQ req;
 		hchld_proc[hchl_count++] = hProc;
 		LeaveCriticalSection(&crsec_proc);
 
-		$LOG(STS$K_INFO, "Sent 'stop downloading' CID %d (%d bytes)", req.cid, cid_sz);		
+		$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", req.cid, cid_sz);		
 		EnterCriticalSection(&crsec_dloader);	
 		WriteFile(downloader.hPipe, &cid_info, cid_sz, (LPDWORD)&status, NULL);
 		LeaveCriticalSection(&crsec_dloader);	
@@ -1408,6 +1405,7 @@ REQ req;
 		if ( status != cid_sz )
 		{			
 			exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());
+			closesocket(client_sock);
 			continue;
 		}
 	}

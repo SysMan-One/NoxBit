@@ -468,7 +468,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		if ( !port )
 			port = STMQR$K_PORT;
 
-		$TRACE("%s:%d", addr, port);
+		$LOG(STS$K_INFO, "%s:%d", addr, port);
 		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
 			break;
 
@@ -680,26 +680,22 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				 */
 				closesocket(it->chan);
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
-				{
-					$LOG(STS$K_ERROR, "Authentication to QI failed");	
-					continue;
-				}
-
-				if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
+					$LOG(STS$K_ERROR, "Authentication to QI failed");				
+				else if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_INFO, "Error start CID %d", it->cid);
 					closesocket(it->chan);
-					$LOG(STS$K_INFO, "CID %d stopped downloading", it->cid);
+					$LOG(STS$K_INFO, "CID %d stopped downloading", it->cid);										
 					cids.erase(it);
-					continue;
 				}
+				continue;
 			}		
 
-			if ( 1 & (status = _stmqr$read_pdu(it->chan, &pdu, sizeof(pdu))) )
+			if ( (status = _stmqr$read_pdu(it->chan, &pdu, sizeof(pdu))) )
 			{
 				if ( (status = _stmqr$pdu2ile(&pdu, in)) != STS$K_SUCCESS )
 				{
-					$LOG(STS$K_ERROR, "_stmqr$ile2pdu() error");
+					$LOG(STS$K_ERROR, "_stmqr$ile2pdu() kerror");
 					continue;
 				}
 				$TRACE("Answer: code = %08x, ti [0:%u] = '%.*s'", pdu.code, tilen , $MIN(tilen, 32), ti);			
@@ -711,19 +707,15 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				 */
 				closesocket(it->chan);
 				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
-				{
-					$LOG(STS$K_ERROR, "Authentication to QI failed");	
-					continue;
-				}
-
-				if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
+					$LOG(STS$K_ERROR, "Authentication to QI failed");
+				else if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_INFO, "Error start CID %d", it->cid);
 					closesocket(it->chan);
 					$LOG(STS$K_INFO, "CID %d stopped downloading", it->cid);
-					cids.erase(it);
-					continue;
+					cids.erase(it);					
 				}
+				continue;
 			}
 
 			/*
