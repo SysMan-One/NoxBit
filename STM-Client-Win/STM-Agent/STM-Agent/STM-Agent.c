@@ -696,7 +696,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			if ( sscanf(cp, "---%10[^\n.]", buf) )
 				fseq = atoi(buf);
 
-		//	$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
+			$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
 		}
 	
 		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid, fname, idle_flag);

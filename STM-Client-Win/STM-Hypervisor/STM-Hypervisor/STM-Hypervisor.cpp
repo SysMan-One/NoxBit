@@ -908,6 +908,18 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * Connect to remote server
     	 */
+/*	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&cid_info->qi_ip), ",", &ctx); )
+	{
+		if ( !sscanf(qi, "%[^:,\n]:%d", addr, &port) )
+			continue;
+
+		port = port ? port : STMQR$K_PORT;
+
+		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
+			break;
+	}
+*/
+
 	for ( tmp = $ASCPTR(&qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
 	{
 		if ( !port )
@@ -1402,12 +1414,10 @@ HKEY runp_key;
 		WriteFile(downloader.hPipe, &cid_info, cid_sz, (LPDWORD)&status, NULL);
 		LeaveCriticalSection(&crsec_dloader);	
 
-		if ( status != cid_sz )
-		{			
-			exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());
-			closesocket(client_sock);
-			continue;
-		}
+		if ( status != cid_sz )		
+			exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());			
+
+		closesocket(client_sock);
 	}
 
 	WaitForSingleObject(monitor_tid, 5000);

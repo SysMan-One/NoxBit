@@ -36,11 +36,12 @@
  *	19-NOV-2015	ARL	Added DENUG functions show_peers, save_torrent and show_alerts
  *				Fully adopted for WIN32 platform
  *				Added conversion of time_t to FileTime for compare current time with LastWriteFileTime in purger thread
- *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents
- *	03-DEC-2015	ARL	sleep() in downloader function after every loop iteration changed to SleepConditionVariable()
- *				Added WakeConditionVariable to read_from_pipe thread after receiving new cid
- *	09-DEC-2015	ARL	Change mode of space allocation for files - all space allocated after adding torrent
- *	11-DEC-2015	ARL	Changed displaying statistic about downloading files 
+ *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents.
+ *	03-DEC-2015	ARL	sleep() in downloader function after every loop iteration changed to SleepConditionVariable().
+ *				Added WakeConditionVariable to read_from_pipe thread after receiving new cid.
+ *	09-DEC-2015	ARL	Change mode of space allocation for files - all space allocated after adding torrent.
+ *	11-DEC-2015	ARL	Changed displaying statistic about downloading files.
+ *	 6-SEP-2016	RRL	Fixed a bug in the qi_auth() with runs over the string terminators.
  *
  *--
  */
@@ -453,7 +454,7 @@ int qi_auth (CID *cid_info)
 int  status, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *tmp, addr[16];
+char  nonce[128], welcome[1024], *qi, *ctx, addr[128];
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
@@ -463,17 +464,16 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
     	 */
 	cid_info->chan = 0;
 	//for ( tmp = $ASCPTR(&cid_info->qi_ip); tmp && ((sscanf(tmp, "%15[^:]:%d[^,\0]", addr, &port) == 2) || sscanf(tmp, "%15[^,\0]", addr)); )
-	for ( tmp = $ASCPTR(&cid_info->qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
-	{
-		if ( !port )
-			port = STMQR$K_PORT;
 
-		$LOG(STS$K_INFO, "%s:%d", addr, port);
+	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&cid_info->qi_ip), ",", &ctx); )
+	{
+		if ( !sscanf(qi, "%[^:,\n]:%d", addr, &port) )
+			continue;
+
+		port = port ? port : STMQR$K_PORT;
+
 		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
 			break;
-
-		if ( tmp = strchr(tmp, ',') )
-			tmp++;
 	}
 
 	if ( status != STS$K_SUCCESS ) 
