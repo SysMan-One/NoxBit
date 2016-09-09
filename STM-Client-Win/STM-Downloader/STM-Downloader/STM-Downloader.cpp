@@ -48,7 +48,8 @@
  *				redesign a logic of the read_from_pipe() to reduce depth levels;
  *				redesign a logic of the downloader() to simplify an execution flow,
  *				added an expiration checks for the CID;
- *				redesign a logic to stop downloading CID on Hypervisor's request.
+ *				redesign a logic to stop downloading CID on Hypervisor's request;
+ *				replaced hardcoded digits with global 'keep' parameter;
  *				
  *
  *--
@@ -703,10 +704,10 @@ time_t	curtime;
 			$IFTRACE(trace, __TFAC__ "[#%d] -> GetTI: CID=%d, QI = '%.*s'", it->chan, it->cid, $ASC(&it->qi_ip));
 
 			/* Is this CID context too old or in inactive state ? */
-			if ( !it->state || (it->tstamp < (curtime - 120)) )
+			if ( !it->state || (it->tstamp < (curtime - keep)) )
 				{
 				$LOG(STS$K_WARN, "[#%d] Removed CID=%d has not been updated for the past %d seconds, state = %d",
-					it->chan, it->cid, 120, it->state);				
+					it->chan, it->cid, keep, it->state);				
 
 				_stmqr$shut(it->chan);
 				cids.erase(it);
@@ -917,10 +918,7 @@ WSADATA WsaData;
 	 */
 	while ( !exit_flag )
 	{	
-#if	0
 		tor_monitor();
-#endif
-
 		purger();
 
 		/*
@@ -940,7 +938,6 @@ WSADATA WsaData;
 				case	1392:	//lsd_peer_alert: 1392
 					break;
 				default:
-					//$LOG(STS$K_INFO, "%s",  (*a)->message().c_str());
 					$LOG(STS$K_INFO, "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());					
 			}
 	}		
