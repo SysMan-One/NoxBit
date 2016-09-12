@@ -679,7 +679,8 @@ ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 				 * Reconnect to QI
 				 */
 				closesocket(it->chan);
-				if ( qi_auth(&(*it)) != STS$K_SUCCESS )
+				CID *cid_info = &(*it);
+				if ( qi_auth(cid_info) != STS$K_SUCCESS )
 					$LOG(STS$K_ERROR, "Authentication to QI failed");				
 				else if ( start_cid(it->chan, it->cid) != STS$K_SUCCESS )
 				{

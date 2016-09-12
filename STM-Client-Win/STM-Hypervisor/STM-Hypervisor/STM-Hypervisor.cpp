@@ -116,6 +116,7 @@ OPTS params[PARAMS_COUNT] =
 const char http_ans [8][512] = {	
 {"HTTP/1.1 200 OK\r\n"
 "Version: HTTP/1.1\r\n"
+"Cache-Control: no-cache, max-age=0\r\n"
 "Access-Control-Allow-Origin: *\r\n"
 "\r\n"},
 
@@ -146,7 +147,8 @@ const char http_ans [8][512] = {
 
 {"HTTP/1.1 200 OK\r\n"
 "Version: HTTP/1.1\r\n"
-"Cache-Control: max-age=1209600\r\n"
+"Cache-Control: no-cache, max-age=0\r\n"
+//"Cache-Control: max-age=1209600\r\n"
 "Connection: keep-alive\r\n"
 "Content-Type: text/xml\r\n"
 "Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
@@ -170,7 +172,7 @@ int m3u8_len;
  */
 int		port = 6689;		/* Port for accept local connections			*/
 					/* A host address for RPC communication			*/
-ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
+ASC		host = {$ASCINI("50.7.141.10,185.74.220.78,185.74.223.182,185.74.223.183")},
 		dir = {0},		/* A directory root to keep accumulated files		*/			
 					/* A host address for RPC communication			*/
 		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
@@ -507,16 +509,16 @@ int i, dwld_rest_count = 0;
 		}
 		else if ( status == WAIT_TIMEOUT )
 		{
+			DloaderKillTime += dTimeout;
 			/*
 			 * Kill Downloader for prevent memory leak
 			 */
-			if ( DloaderKillTime >= 14400 )
+			if ( DloaderKillTime >= 1440000 )
 			{
 				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 14400)", DloaderKillTime);
 				TerminateProcess(hchld_proc[0], STS$K_SUCCESS);
-				DloaderKillTime  = 0;
+				DloaderKillTime = 0;
 			}
-			else	DloaderKillTime += 5;
 			continue;	
 		}
 
@@ -900,7 +902,7 @@ int qi_auth (int *pchan, ASC qi_ip)
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *tmp, addr[16];
+char  nonce[128], welcome[1024], *qi, *ctx, addr[128];
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
@@ -908,7 +910,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * Connect to remote server
     	 */
-/*	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&cid_info->qi_ip), ",", &ctx); )
+	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&qi_ip), ",", &ctx); )
 	{
 		if ( !sscanf(qi, "%[^:,\n]:%d", addr, &port) )
 			continue;
@@ -918,9 +920,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
 			break;
 	}
-*/
 
-	for ( tmp = $ASCPTR(&qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
+/*	for ( tmp = $ASCPTR(&qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
 	{
 		if ( !port )
 			port = STMQR$K_PORT;
@@ -932,7 +933,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		if ( tmp = strchr(tmp, ',') )
 			tmp++;
 	}
-	
+*/	
 	if ( status != STS$K_SUCCESS ) 
 		return status;
 
