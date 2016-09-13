@@ -26,6 +26,9 @@
  *	16-MAR-2016	ARL	Added parsing field 'User-Agent' from every HTTP request
  *	16-MAR-2016	ARL	Added parsing parameters in GET request
  *	 2-AUG-2016	RRL	Some code reorganizing; fixed incorrect length of data sending in the http_ans().
+ *	 9-SEP-2016	RRL	Correct 'struct _cid' definition and 'cid_sz';
+ *				redesign a logic to stop downloading CID;
+ *				
  *
  * --
  */
@@ -39,8 +42,8 @@
  * Defines and includes for enable extend trace and logging
  */
 #define		__TRACE__			/* Enable $TRACE facility macro		*/
-#define		__FAC__	"VISOR"			/* Faclitity prefix for the $LOG stuff	*/
-#define		__TFAC__ "VISOR: "		/* Special prefix for $TRACE		*/
+#define		__FAC__	"HPRVIS"		/* Faclitity prefix for the $LOG stuff	*/
+#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
 #include	"STM-QInfo.h"			/* Query TI module			*/
 #define		STMS_K_MAXCIDLEN        64
@@ -116,7 +119,6 @@ OPTS params[PARAMS_COUNT] =
 const char http_ans [8][512] = {	
 {"HTTP/1.1 200 OK\r\n"
 "Version: HTTP/1.1\r\n"
-"Cache-Control: no-cache, max-age=0\r\n"
 "Access-Control-Allow-Origin: *\r\n"
 "\r\n"},
 
@@ -147,8 +149,7 @@ const char http_ans [8][512] = {
 
 {"HTTP/1.1 200 OK\r\n"
 "Version: HTTP/1.1\r\n"
-"Cache-Control: no-cache, max-age=0\r\n"
-//"Cache-Control: max-age=1209600\r\n"
+"Cache-Control: max-age=1209600\r\n"
 "Connection: keep-alive\r\n"
 "Content-Type: text/xml\r\n"
 "Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
@@ -172,7 +173,7 @@ int m3u8_len;
  */
 int		port = 6689;		/* Port for accept local connections			*/
 					/* A host address for RPC communication			*/
-ASC		host = {$ASCINI("50.7.141.10,185.74.220.78,185.74.223.182,185.74.223.183")},
+ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
 		dir = {0},		/* A directory root to keep accumulated files		*/			
 					/* A host address for RPC communication			*/
 		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
@@ -220,16 +221,24 @@ const char _usage [] =
 	"		-keep=60 -port=6689 -trace=1\n"
 };
 
-typedef struct _CID_
+#pragma	pack(push)
+#pragma	pack(1)
+
+typedef struct _cid
 {
 	int	cid,				/* Content_id							*/
-		chan;				/* QI socket descriptor						*/
+		chan,				/* QI socket descriptor						*/
+		state;				/* 1 - CID is active						*/
 	ASC	qi_ip;				/* List of QI ip addresses					*/	
 	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket		*/
+
 	std::list<HANDLE> agents;		/* Contains handles of associated Agent processes		*/
 } CID;
 
-const int cid_sz = 2*sizeof(int) + sizeof(ASC) + sizeof(WSAPROTOCOL_INFO);
+#pragma	pack(pop)
+
+const int cid_sz = offsetof(CID, agents);	/* A length of the data to be send over pipe to Downloader	*/
+
 
 std::list<CID> cids;				/* Contains list of content_ids and associated Agents processes	*/
 
@@ -509,16 +518,17 @@ int i, dwld_rest_count = 0;
 		}
 		else if ( status == WAIT_TIMEOUT )
 		{
-			DloaderKillTime += dTimeout;
 			/*
 			 * Kill Downloader for prevent memory leak
 			 */
-			if ( DloaderKillTime >= 1440000 )
+			if ( DloaderKillTime >= 14400 )
 			{
 				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 14400)", DloaderKillTime);
 				TerminateProcess(hchld_proc[0], STS$K_SUCCESS);
-				DloaderKillTime = 0;
+				DloaderKillTime  = 0;
 			}
+			else	DloaderKillTime++;
+
 			continue;	
 		}
 
@@ -616,7 +626,7 @@ int i, dwld_rest_count = 0;
 				{
 					$TRACE(__TFAC__ "chan = %d closed", itc->chan);
 					closesocket(itc->chan);
-					itc->chan = 0;
+					itc->chan = itc->state = 0;
 
 					$LOG(STS$K_INFO, "Sent 'stop downloading' CID %d (%d bytes)", itc->cid, cid_sz);
 					EnterCriticalSection(&crsec_dloader);
@@ -721,41 +731,36 @@ int	status = 0;
 char	tmp[255];
 DWORD key_len;
 
-
 	$TRACE(__TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
 
 	/*
 	 * Open Registry key for set UID and password 
 	 */
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
-	{
-		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
-		return status;
-	}
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
 	
 	/*
 	 * Set UID
 	 */
 	key_len = sizeof(uid); 
 	if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+		{ 	
 		RegCloseKey(stms_key);	
-		return STS$K_ERROR;
-	}
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+		}
 
 	/*
 	 * Set PWD
 	 */
 	key_len = SHA_DIGEST_LENGTH+1; 
 	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)&pwd, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+		{ 	
 		RegCloseKey(stms_key);	
-		return STS$K_ERROR;
-	}
-	
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+		}
+
 	RegCloseKey(stms_key);
+
 	return STS$K_WARN;	
 }
 
@@ -902,7 +907,7 @@ int qi_auth (int *pchan, ASC qi_ip)
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *qi, *ctx, addr[128];
+char  nonce[128], welcome[1024], *tmp, addr[16];
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
@@ -910,7 +915,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * Connect to remote server
     	 */
-	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&qi_ip), ",", &ctx); )
+/*	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&cid_info->qi_ip), ",", &ctx); )
 	{
 		if ( !sscanf(qi, "%[^:,\n]:%d", addr, &port) )
 			continue;
@@ -920,8 +925,9 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
 			break;
 	}
+*/
 
-/*	for ( tmp = $ASCPTR(&qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
+	for ( tmp = $ASCPTR(&qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
 	{
 		if ( !port )
 			port = STMQR$K_PORT;
@@ -933,7 +939,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		if ( tmp = strchr(tmp, ',') )
 			tmp++;
 	}
-*/	
+	
 	if ( status != STS$K_SUCCESS ) 
 		return status;
 
@@ -1346,6 +1352,7 @@ HKEY runp_key;
 				/*
 				 * If requested cid is already exist in list, just add Agent`s process handle to cid and register handle in child process monitor
 				 */
+				it->state = 1;
 				it->agents.push_back(hProc);
 				hchld_proc[hchl_count++] = hProc;
 				break;
@@ -1385,8 +1392,9 @@ HKEY runp_key;
 		/*
 		 * Prepare CID information for adding to list of cids
 		 */
-		cid_info.cid = req.cid;
-		cid_info.chan = chan;
+		cid_info.state	= 1;
+		cid_info.cid	= req.cid;
+		cid_info.chan	= chan;
 		memcpy(&cid_info.qi_ip, &req.qi_ip, sizeof(req.qi_ip));
 		cid_info.agents.push_back(hProc);				
 

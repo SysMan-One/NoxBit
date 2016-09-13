@@ -81,7 +81,8 @@ const char _usage [] =
  */
 static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 				"Version: HTTP/1.1\r\n"
-				"Content-Type: application/octet-stream\r\n"
+				//"Content-Type: application/octet-stream\r\n"
+				"Content-Type: video/mp2t\r\n"
 				"Accept-Ranges: bytes\r\n"
 				"Cache-Control: no-cache, max-age=0\r\n"				
 				"Expires: Mon, 17 Nov 1958 00:00:01\r\n"
