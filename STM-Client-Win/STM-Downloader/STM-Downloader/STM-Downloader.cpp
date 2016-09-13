@@ -38,14 +38,14 @@
  *				Added conversion of time_t to FileTime for compare current time with LastWriteFileTime in purge_files thread
  *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents.
  *	03-DEC-2015	ARL	sleep() in downloader function after every loop iteration changed to SleepConditionVariable().
- *				Added WakeConditionVariable to read_from_pipe thread after receiving new cid.
+ *				Added WakeConditionVariable to read_pipe thread after receiving new cid.
  *	09-DEC-2015	ARL	Change mode of space allocation for files - all space allocated after adding torrent.
  *	11-DEC-2015	ARL	Changed displaying statistic about downloading files.
  *	 6-SEP-2016	RRL	Fixed a bug in the qi_auth() with runs over the string terminators.
  *	 8-SEP-2016	RRL	Fixed a bug in the qi_auth() with status checking.
  *	 9-SEP-2016	RRL	Delta Telecom day!!!! 25 years of the mobiles in the Russia!
  *				added tstamp into the 'struct _cid' to maintain 'last update time' for the CID;
- *				redesign a logic of the read_from_pipe() to reduce depth levels;
+ *				redesign a logic of the read_pipe() to reduce depth levels;
  *				redesign a logic of the downloader() to simplify an execution flow,
  *				added an expiration checks for the CID;
  *				redesign a logic to stop downloading CID on Hypervisor's request;
@@ -255,7 +255,7 @@ DWORD bytes;
  *
  *
  */
-DWORD WINAPI read_from_pipe(void *arg)
+DWORD WINAPI read_pipe(void *arg)
 {
 DWORD status, bytes;
 char *tmp;
@@ -903,7 +903,7 @@ time_t	lasttime = 0, nowtime;
 	/*
 	 * Launch thread which receive content_ids from pipe
 	 */
-	if ( (pipe_tid = CreateThread(NULL, 0, read_from_pipe, NULL, 0 , NULL)) == NULL )
+	if ( (pipe_tid = CreateThread(NULL, 0, read_pipe, NULL, 0 , NULL)) == NULL )
 		return $LOG(STS$K_FATAL, "Starting pipe thread failure : %d", GetLastError());
 
 	/*
