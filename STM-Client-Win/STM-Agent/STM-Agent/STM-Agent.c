@@ -30,6 +30,7 @@
  *	15-AUG-2016	RRL	Redesign a logic of the read_stream_file() in part of hit 'zero block';
  *				changed buffering related options.
  *	17-AUG-2016	RRL	Redesigned a global idle monitoring with ordinary int flag.
+ *	13-SEP-2016	RRL	Added additional checking of 'exit_flag' in the read_file_stream() to prevent ACCVIO.
  *
  * --
  */
@@ -525,6 +526,10 @@ struct _stm_buf	*sbuf = NULL;
 				}
 			}
 
+		if ( exit_flag )
+			break;
+
+
 		if ( !ReadFile(hFile, sbuf->buf, IOBUFSZ, (LPDWORD ) &sbuf->len, NULL) ) 
 			return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
 		else if ( sbuf->len < IOBUFSZ )
@@ -977,8 +982,8 @@ WSADATA WsaData;
 	WaitForSingleObject(strm_tid, 100);	
 	WaitForSingleObject(scan_tid, 100);			
 
-	TerminateThread(scan_tid, 0);
-	TerminateThread(strm_tid, 0);
+	//TerminateThread(scan_tid, 0);
+	//TerminateThread(strm_tid, 0);
 	
 	DeleteCriticalSection(&read_crsec);
 	DeleteCriticalSection(&send_crsec);
