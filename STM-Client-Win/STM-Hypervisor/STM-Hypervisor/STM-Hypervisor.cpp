@@ -28,6 +28,7 @@
  *	 2-AUG-2016	RRL	Some code reorganizing; fixed incorrect length of data sending in the http_ans().
  *	 9-SEP-2016	RRL	Correct 'struct _cid' definition and 'cid_sz';
  *				redesign a logic to stop downloading CID;
+ *	13-SEP-2016	RRL	Fixed bugs with referencing to the invalid iterators after .erase ('iteratros') operation.
  *				
  *
  * --
@@ -196,6 +197,7 @@ OPTS optstbl [] =
 		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
 		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
 		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
+
 		OPTS_NULL		/* Options list terminator				*/
 };
 
@@ -253,10 +255,10 @@ struct DWNLD
 } downloader;
 
 CRITICAL_SECTION        crsec_dloader,		/* Synchronize monitor and main thread				*/
-			crsec_proc;
+			proc_handles_lock;
 
-HANDLE			hchld_proc[CHLD_COUNT];	/* Array for save handles of all child processes		*/
-DWORD			hchl_count = 1;
+HANDLE			proc_handles[CHLD_COUNT];	/* Array for save handles of all child processes		*/
+DWORD			proc_handles_cnt = 1;
 HANDLE			hJob;
 
 int exit_flag = 0;				/* Global working flag						*/
@@ -457,7 +459,7 @@ char dwnld_path[MAX_PATH];
 
 	downloader.pid = pi.dwProcessId;
 	downloader.hProc = pi.hProcess;
-	hchld_proc[0] = pi.hProcess;
+	proc_handles[0] = pi.hProcess;
 
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 	{
@@ -511,7 +513,7 @@ int i, dwld_rest_count = 0;
 		/* 
 		 * Wait for any child process is stopped
 		 */
-		if ( (status = WaitForMultipleObjects(hchl_count, hchld_proc, FALSE, dTimeout)) == WAIT_FAILED ) 		
+		if ( (status = WaitForMultipleObjects(proc_handles_cnt, proc_handles, FALSE, dTimeout)) == WAIT_FAILED ) 		
 		{
 			exit_flag = $LOG(STS$K_FATAL, "WaitForMultipleObject() failure : %d", GetLastError());
 			continue;
@@ -524,7 +526,7 @@ int i, dwld_rest_count = 0;
 			if ( DloaderKillTime >= 14400 )
 			{
 				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 14400)", DloaderKillTime);
-				TerminateProcess(hchld_proc[0], STS$K_SUCCESS);
+				TerminateProcess(proc_handles[0], STS$K_SUCCESS);
 				DloaderKillTime  = 0;
 			}
 			else	DloaderKillTime++;
@@ -535,8 +537,8 @@ int i, dwld_rest_count = 0;
 		/*
 		 * Get index of signaled handle in process handles array
 		 */
-		EnterCriticalSection(&crsec_proc);
-		for (i = 0; i < hchl_count; i++)
+		EnterCriticalSection(&proc_handles_lock);
+		for (i = 0; i < proc_handles_cnt; i++)
 			if ( status == (WAIT_OBJECT_0 + i) )
 				break;
 		
@@ -575,14 +577,6 @@ int i, dwld_rest_count = 0;
 			 */
 			for (std::list<CID>::iterator it = cids.begin(); it != cids.end(); ++it)
 			{
-			/*	if ( WSADuplicateSocket(it->chan, downloader.pid, &it->wsa_proto_info) == SOCKET_ERROR )
-				{
-					$LOG(STS$K_ERROR, "WSADuplicateSocket failure : %d", WSAGetLastError());
-					closesocket(it->chan);							
-					continue;
-				}
-			*/	
-
 				$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", it->cid, cid_sz);
 				EnterCriticalSection(&crsec_dloader);
 				WriteFile(downloader.hPipe, &(*it), cid_sz, &status, NULL);
@@ -597,7 +591,7 @@ int i, dwld_rest_count = 0;
 		}
 		else /* One of STM-Agents/STM-Movies stopped */
 		{
-			$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped with PID = %d", GetProcessId(hchld_proc[i]));
+			$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped with PID = %d", GetProcessId(proc_handles[i]));
 			/*
 			 * Find process with specific Handle in list of cids and delete
 			 */
@@ -605,16 +599,17 @@ int i, dwld_rest_count = 0;
 			{
 				for (std::list<HANDLE>::iterator ita = itc->agents.begin(); ita != itc->agents.end(); ++ita)
 				{
-					if ( status = (hchld_proc[i] == *ita) )
+					if ( status = (proc_handles[i] == *ita) )
 					{
 						itc->agents.erase(ita);
-						hchl_count--;
-						if ( i < hchl_count )
-						{	
-							hchld_proc[i] = hchld_proc[hchl_count];						
-							hchld_proc[hchl_count] = NULL;
-						}
-						else hchld_proc[i] = NULL;
+						ita = itc->agents.begin();
+
+						if ( i < (--proc_handles_cnt) )
+							{	
+							proc_handles[i] = proc_handles[proc_handles_cnt];						
+							proc_handles[proc_handles_cnt] = NULL;
+							}
+						else proc_handles[i] = NULL;
 						break;
 					}
 				}				
@@ -637,8 +632,11 @@ int i, dwld_rest_count = 0;
 					{			
 						exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", itc->cid, status, GetLastError());
 						break;
-					}					
+					}
+
 					cids.erase(itc);
+					itc = cids.begin();
+
 					break;
 				}
 				/*
@@ -649,7 +647,7 @@ int i, dwld_rest_count = 0;
 					break;				
 			}		
 	  	}
-		LeaveCriticalSection(&crsec_proc);
+		LeaveCriticalSection(&proc_handles_lock);
 	}	
 		
 	return $LOG(STS$K_INFO, "Child processes monitor was stopped");
@@ -878,7 +876,9 @@ DWORD key_len;
 	 */ 
 	if ( $ASCLEN(&req.qi_ip) )
 		$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
+
 	memcpy(&($ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)]), $ASCPTR(&host), $ASCLEN(&host));
+
 	$ASCLEN(&req.qi_ip) += $ASCLEN(&host);			
 
 	return STS$K_SUCCESS;
@@ -902,71 +902,73 @@ DWORD key_len;
  *
  *--
  */
-int qi_auth (int *pchan, ASC qi_ip)
+int qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *tmp, addr[16];
+char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128];
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
+	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s'", $ASCLEN(qi_ip), $ASC(qi_ip) );
+	strncpy(qilist, $ASCPTR(qi_ip), $ASCLEN(qi_ip));
+
 	/*
 	 * Connect to remote server
     	 */
-/*	for ( status = STS$K_FATAL, ctx = NULL; qi = strtok_s(ctx ? NULL : $ASCPTR(&cid_info->qi_ip), ",", &ctx); )
+	*pchan = 0;
+	
+	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 	{
-		if ( !sscanf(qi, "%[^:,\n]:%d", addr, &port) )
+		if ( !( qi = strtok_s(ctx ? NULL : qilist, ",", &ctx)) )
+			return	STS$K_ERROR;
+
+		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
+
+		if ( ! (status = sscanf(qi, "%s:%d", addr, &port)) )
+			continue;
+		if ( !addr[0] )
 			continue;
 
 		port = port ? port : STMQR$K_PORT;
 
+		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
+
 		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
 			break;
 	}
-*/
 
-	for ( tmp = $ASCPTR(&qi_ip); tmp && sscanf(tmp, "%15[^:,]:%d[^,\0]", addr, &port); )
-	{
-		if ( !port )
-			port = STMQR$K_PORT;
-
-		$TRACE("%s:%d", addr, port);
-		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
-			break;
-
-		if ( tmp = strchr(tmp, ',') )
-			tmp++;
-	}
-	
 	if ( status != STS$K_SUCCESS ) 
 		return status;
 
+	*pchan = chan;
+
 	/*
-	 * I. Authentication phase
-	 *
-	 * After of connection we expect a set of attributes from server as an initiation of the authentication phase
-	 * We expect:
-	 *  Welcome message - its a just welcome message , no more
-	 *  NoNonce - it's has been randomly generated sequence of octets
-	 */
+	* I. Authentication phase
+	*
+	* After of connection we expect a set of attributes from server as an initiation of the authentication phase
+	* We expect:
+	*  Welcome message - its a just welcome message , no more
+	*  NoNonce - it's has been randomly generated sequence of octets
+	*/
 	if ( (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu))) != STS$K_SUCCESS )
-		return $LOG(STS$K_FATAL," Error reading 'welcome', status = %d, errno = %d", status, errno);
+		return $LOG(STS$K_FATAL, "Error reading 'welcome', status = %d, errno = %d", status, errno);
 
 	status = _stmqr$pdu2ile(&pdu, in_items);
 
-	$TRACE("Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
-	//$TRACE("NoOnce %u octets", nonlen);
 #ifdef __TRACE__
-	//$DUMPHEX(nonce, nonlen);
+	$IFTRACE(trace, __TFAC__ "Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
+	$IFTRACE(trace, __TFAC__ "NoOnce %u octets", nonlen);
+
+	$DUMPHEX(nonce, nonlen);
 #endif
 	
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
 	HKEY stms_key;
 	DWORD type, len;
-	int uid;
-	unsigned  _uid;
+	int uid;	
 	char  buf[128],
 	digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
 	
@@ -974,41 +976,35 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	 * Open Registry key for getting UID and password 
 	 */
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
-	{
-		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
-		*pchan = 0;
-		return status;
-	}
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' not found, status = %d", status);
 
 	/*
 	 * Get UID
 	 */
 	len = sizeof(uid); 
 	if ( (status = RegQueryValueEx(stms_key, REG_UID, NULL, &type, (LPBYTE)&uid, &len)) != ERROR_SUCCESS || type != REG_DWORD ) 
-	{ 	
-		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-		*pchan = 0;
+		{ 	
 		RegCloseKey(stms_key);	
-		return status;
-	} 
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' not found, status = %d", status);
+		} 
 
 	/*
 	 * Get password SHA1 digest
-	 */
-	_uid = htonl(uid);
+	 */	
 	len = sizeof(buf);
 	if ( (status = RegQueryValueEx(stms_key, REG_PWD, NULL, &type, (LPBYTE)buf, &len)) != ERROR_SUCCESS || type != REG_SZ ) 
-	{ 		
-		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_PWD "' -> %d", GetLastError());
-		*pchan = 0;
+		{ 		
 		RegCloseKey(stms_key);	
-		return status;
-	}
-	
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_PWD "' not found, status = %d", status);
+		}
+
+	RegCloseKey(stms_key);	
+
+	unsigned  _uid = htonl(uid);
 	SHA_CTX  sha;
 	ILE2  out [] = {
-	{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
-	{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
 
 	  /* UID + pwd */
 /*	SHA1_Init(&sha);
@@ -1033,20 +1029,20 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	 */
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
-	if ( (status = _stmqr$send_pdu(chan, &pdu)) != STS$K_SUCCESS )
-		return $LOG(STS$K_FATAL," Error sending request, status = %d, errno = %d", status, errno);
+	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
+		return status;
 
 	/*
 	 * Wait and read an answer, check Authentication condition status
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return $LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+		return status;
 
-	$TRACE(" <-Answer: code = %08x", pdu.code);
+	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
-	*pchan = chan;
 	return status;
+
 }
 
 
@@ -1165,7 +1161,7 @@ HKEY runp_key;
 	 * Initialization of STM_Downloader control objects and child monitor Event
 	 */
 	InitializeCriticalSection(&crsec_dloader);	
-	InitializeCriticalSection(&crsec_proc);	
+	InitializeCriticalSection(&proc_handles_lock);	
 
 	/*
 	 * Get Path for current module
@@ -1224,7 +1220,7 @@ HKEY runp_key;
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
-	for (len = sizeof(remote) ; !exit_flag; )
+	for (len = sizeof(remote) ; !exit_flag; len = sizeof(remote))
 	{
 		CID cid_info;
 		memset(&req, 0, sizeof(req));		
@@ -1287,7 +1283,7 @@ HKEY runp_key;
 		 */
 		if ( req.req_type == LINK )
 		{
-			if ( qi_auth(&chan, req.qi_ip) != STS$K_SUCCESS )
+			if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
 			{
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(client_sock, HTTP_401);
@@ -1323,8 +1319,8 @@ HKEY runp_key;
 		/*
 		 * Start STM-Agent process
 		 */
-		EnterCriticalSection(&crsec_proc);
-		if ( hchl_count < CHLD_COUNT )
+		EnterCriticalSection(&proc_handles_lock);
+		if ( proc_handles_cnt < CHLD_COUNT )
 		{
 			if ( (status = start_streamer_process(&hProc, client_sock, req.cid, remote, STREAM, req.start_pos)) != STS$K_SUCCESS )
 				exit_flag = $LOG(STS$K_FATAL, "Start Agent process failure");					
@@ -1336,7 +1332,7 @@ HKEY runp_key;
 		 */
 		if ( status != STS$K_SUCCESS )
 		{
-			LeaveCriticalSection(&crsec_proc);
+			LeaveCriticalSection(&proc_handles_lock);
 			closesocket(client_sock);
 			continue;
 		}
@@ -1354,11 +1350,12 @@ HKEY runp_key;
 				 */
 				it->state = 1;
 				it->agents.push_back(hProc);
-				hchld_proc[hchl_count++] = hProc;
+				proc_handles[proc_handles_cnt++] = hProc;
 				break;
 			}
 		}
-		LeaveCriticalSection(&crsec_proc);
+
+		LeaveCriticalSection(&proc_handles_lock);
 		
 		if ( status )
 		{
@@ -1369,7 +1366,7 @@ HKEY runp_key;
 		/*
 		 * Opening QI session
 		 */
-		if ( qi_auth(&chan, req.qi_ip) != STS$K_SUCCESS )
+		if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
 		{
 			$LOG(STS$K_ERROR, "Authentication to QI failed");
 			send_ans(client_sock, HTTP_401);
@@ -1395,7 +1392,8 @@ HKEY runp_key;
 		cid_info.state	= 1;
 		cid_info.cid	= req.cid;
 		cid_info.chan	= chan;
-		memcpy(&cid_info.qi_ip, &req.qi_ip, sizeof(req.qi_ip));
+		cid_info.qi_ip	= req.qi_ip;
+
 		cid_info.agents.push_back(hProc);				
 
 		/*
@@ -1413,10 +1411,10 @@ HKEY runp_key;
 		/*
 		 * Add new CID to list and register Agent handle process in process monitor
 		 */
-		EnterCriticalSection(&crsec_proc);
+		EnterCriticalSection(&proc_handles_lock);
 		cids.push_back(cid_info);
-		hchld_proc[hchl_count++] = hProc;
-		LeaveCriticalSection(&crsec_proc);
+		proc_handles[proc_handles_cnt++] = hProc;
+		LeaveCriticalSection(&proc_handles_lock);
 
 		$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", req.cid, cid_sz);		
 		EnterCriticalSection(&crsec_dloader);	
@@ -1437,7 +1435,7 @@ HKEY runp_key;
 	closesocket(sock);
 
 	DeleteCriticalSection(&crsec_dloader);
-	DeleteCriticalSection(&crsec_proc);
+	DeleteCriticalSection(&proc_handles_lock);
 
 	ExitProcess(exit_flag);
 }
