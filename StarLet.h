@@ -1158,8 +1158,71 @@ char *	cp;
 	return	count;
 }
 
+
+
+/*
+*/
+#define	STARLET$K_LOOKUP_NCASE	(1 << 0)
+#define	STARLET$K_LOOKUP_ABBREV	(1 << 1)
+
+typedef	struct _kwdent
+{
+	ASC *	kwd;
+	union	{
+		int	val;
+		void *	ptr;
+		};
+} KWDENT;
+
+inline	static	int	__starlet$lookup_key	(
+			char	*src,
+			int	srclen,
+
+		KWDENT *	ktbl,
+			int	ktblsz,
+
+		KWDENT	**	kwd,
+
+			int	flags
+			)
+{
+int	status = STS$K_ERROR, len;
+KWDENT *	k = ktbl;
+
+	for ( k = ktbl, len = 0; ktblsz; ktblsz--, k++)
+		{
+		/* Exact comparing or abbreviated ? */
+		if ( !(flags & STARLET$K_LOOKUP_ABBREV) )
+			if ( srclen != k->kwd->len )
+				continue;
+
+		/* 
+		* We performs a comparing only in case when a compare length is
+		* more then at previous step.
+		*/
+		if ( len < $MIN(srclen, k->kwd->len) )
+			len = $MIN(srclen, k->kwd->len);
+		else	continue;
+
+		/* Comparing ... */
+		status = (flags & STARLET$K_LOOKUP_NCASE) ? strnicmp(src, k->kwd->sts, len) : memcmp(src, k->kwd->sts, len);
+
+		if ( status )
+			continue;
+		}
+	
+	/* No matching ... */
+	if ( status )
+		return	STS$K_ERROR;
+
+	*kwd = k;
+}
+
+		
+
+
 #ifdef	__TRACE__
-	#define	$TRACEBACK(expr)	{if ( (expr) ) __starlet$traceback ( #expr, (expr) ); }
+//	#define	$TRACEBACK(expr)	{if ( (expr) ) __starlet$traceback ( #expr, (expr) ); }
 #endif
 
 

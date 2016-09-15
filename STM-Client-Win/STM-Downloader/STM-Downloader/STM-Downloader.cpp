@@ -53,6 +53,7 @@
  *	12-SEP-2016	RRL	Added a logic to prevent calling purging and monitoring routines too frequently.
  *	13-SEP-2016	RRL	Fixed an ACCVIO in the downloader() due '++it' operation after cids.erase(it);
  *				some other code non-principal cleanuping;
+ *	15-SEP-2016	RRL	purge_files() - cleanuping from non-sence diagnostics and error messages.
  *				
  *
  *--
@@ -356,23 +357,22 @@ CID cid_info;
 int purge_files (void)
 {
 int status = 0, i = 0;
-char	buf[MAX_PATH], DirSpec[MAX_PATH];
+char	buf[MAX_PATH], FileMask[MAX_PATH];
 WIN32_FIND_DATAA fspec;
 HANDLE hFind;
 time_t now;
 FILETIME ft;
 
-//	memset(DirSpec, 0 , sizeof(DirSpec));
-	sprintf(DirSpec, "%.*s" __PATH_SEPARATOR_S "*", $ASC(&dir));
+	sprintf(FileMask, "%.*s" __PATH_SEPARATOR_S "*---*.*", $ASC(&dir));
 
-	if ( (hFind = FindFirstFile(DirSpec, &fspec)) != INVALID_HANDLE_VALUE ) 
+	if ( (hFind = FindFirstFile(FileMask, &fspec)) != INVALID_HANDLE_VALUE ) 
 	{
 		do
-		{
+			{
 			/*
 			 * Construct a full file specification
 			 */
-			sprintf((char*)buf, "%.*s" __PATH_SEPARATOR_S "%s", $ASC(&dir), fspec.cFileName);
+			sprintf(buf, "%.*s" __PATH_SEPARATOR_S "%s", $ASC(&dir), fspec.cFileName);
 			
 			if ( !strstr(fspec.cFileName, ".dat") && !strstr(fspec.cFileName, ".torrent") )
 				continue;
@@ -381,11 +381,10 @@ FILETIME ft;
 			UnixTimeToFileTime(now - keep, &ft);
 
 			if ( CompareFileTime(&ft, &fspec.ftLastWriteTime) >= 0 )
-			{
-				if ( !DeleteFile(buf) )
-					$LOG (STS$K_ERROR, "DeleteFile('%s') : errno = %d", buf, GetLastError());
-				else	$IFTRACE(trace, __TFAC__ "%d, Deleted '%s', errno = %d", i, buf, GetLastError());
-			}
+				{
+				if ( !DeleteFile(buf) && (ERROR_SHARING_VIOLATION != (status = GetLastError())) )
+					$LOG (STS$K_ERROR, "DeleteFile('%s') : errno = %d", buf, status);
+				}
 		}
 		while ( FindNextFile(hFind, &fspec) && !exit_flag );
 	}
@@ -531,7 +530,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	status = _stmqr$pdu2ile(&pdu, in_items);
 
-#ifdef __TRACE__
+#if	0
 	$IFTRACE(trace, __TFAC__ "Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
 	$IFTRACE(trace, __TFAC__ "NoOnce %u octets", nonlen);
 
@@ -542,8 +541,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	HKEY stms_key;
 	DWORD type, len;
 	int uid;	
-	char  buf[128],
-	digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
+	char  buf[128], digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
 	
 	/*
 	 * Open Registry key for getting UID and password 
@@ -712,8 +710,8 @@ std::list<CID>::iterator pcid, oldpcid;
 
 		for (pcid = cids.begin(); (pcid != cids.cend()) && !exit_flag; ++pcid)
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] %08X : -> GetTI: CID=%d, QI = '%.*s', state = %d", 
-				pcid->chan, pcid, pcid->cid, $ASC(&pcid->qi_ip), pcid->state);
+//			$IFTRACE(trace, __TFAC__ "[#%d] %08X : -> GetTI: CID=%d, QI = '%.*s', state = %d", 
+//				pcid->chan, pcid, pcid->cid, $ASC(&pcid->qi_ip), pcid->state);
 
 			/* Is this CID context too old or in inactive state ? */
 			if ( !pcid->state || (pcid->tstamp < (curtime - keep)) )
@@ -947,6 +945,8 @@ time_t	lasttime = 0, nowtime;
 				case	598:	//peer_connect_alert:
 				case	501:	//tracker_announce_alert
 				case	667:	//piece_finished_alert
+				case	1351:	//cache_flushed_alert: ' - '
+				case	153:	//torrent_removed_alert: ' -  removed'
 					break;
 				case	1553:
 					$LOG(STS$K_INFO, "-----------------------------------------------------");

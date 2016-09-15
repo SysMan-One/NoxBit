@@ -31,7 +31,11 @@
  *				changed buffering related options.
  *	17-AUG-2016	RRL	Redesigned a global idle monitoring with ordinary int flag.
  *	13-SEP-2016	RRL	Added additional checking of 'exit_flag' in the read_file_stream() to prevent ACCVIO.
- *
+ *	15-SEP-2016	RRL	Removed unused stuff,;
+ *					read_stream () redesigned file sequence checking,
+ *					fixed a bug in matching file against CID;
+ *					some other non-principal cosmetic changes;
+ *					
  * --
  */
 #include	<stdio.h>
@@ -42,7 +46,9 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__		/* Enable $TRACE facility macro			*/
+//#define		__TRACE__			/* Enable $TRACE facility macro			*/
+#define		_DEBUG
+
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "AGENT: "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
@@ -123,366 +129,11 @@ CRITICAL_SECTION	read_crsec,
 /*
  * Output usage syntax
  */
-int usage ()
+int usage (void)
 {
 	puts(_usage);
 	return STS$K_WARN;
 }
-
-#if 0
-// BackUp 
-int read_stream_file_stable_v1(HANDLE hFile)
-{
-int	status = 0, count;
-DWORD	dTimeout = IOTMO;
-struct _stm_buf	*sbuf;
-CRITICAL_SECTION read_crsec;
-
-	InitializeCriticalSection (&read_crsec);
-
-	while ( !exit_flag )
-	{
-		/*
-		 * Wait and get any free buffer
-		 */
-		while ( ($REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL) && !exit_flag )
-		{
-			/*
-			 * Start waiting any free buffer
-			 */
-			EnterCriticalSection(&read_crsec);
-			status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
-			LeaveCriticalSection(&read_crsec);
-
-			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			{
-				status = $LOG(STS$K_ERROR, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
-				break;
-			}
-			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
-		}
-
-		if ( exit_flag )
-			break;
-
-		/*
-		 * Try to read a next portion into the buffer
-		 */
-		if ( !ReadFile(hFile, sbuf->buf, IOBUFSZ, &sbuf->len, NULL) )		
-		{
-			$INSQHEAD(&free_bufs, sbuf, &count);
-			status = $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());
-			break;
-		}
-		else if ( !sbuf->len ) /* EOF ? Return buffer into the pool */
-		{
-			$INSQHEAD(&free_bufs, sbuf, &count);
-			status = STS$K_SUCCESS;
-			break;
-		}
-		else /* Data read, copy to busy buffers pool */
-		{
-			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
-			{
-				status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
-				break;
-			}
-
-			/*
-			 * Number of busy buffers is 1 / 25% / 50% / 75% /100%
-			 */			
-			if ( !count || (count == (IOBUFCNT/4-1)) || (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
-			{
-				WakeConditionVariable(&start_sending_sign);
-				$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, count+1);
-			}
-		}
-	}
-
-	DeleteCriticalSection(&read_crsec);
-	return status;
-}
-
-
-// BackUp
-int read_stream_file_stable_v2(HANDLE hFile)
-{
-char buf[2*IOBUFSZ], *buf1, *buf2;
-int	status, count, len, buflen1, buflen2, i;
-DWORD	dTimeout = IOTMO;
-struct _stm_buf	*sbuf;
-CRITICAL_SECTION read_crsec;
-
-	InitializeCriticalSection (&read_crsec);
-
-	while ( !exit_flag )
-	{
-		/*
-		 * Read large portion of data to buffer
-		 * (Here we read 2*IOBUFSZ bytes from file)
-		 */
-		if ( !ReadFile(hFile, buf, 2*IOBUFSZ, &len, NULL) )		
-		{
-			status = $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());
-			break;
-		}
-		else if ( !len )
-		{
-			status = STS$K_SUCCESS;
-			break;
-		}
-		
-		/*
-		 * After reading we split buffer into two small buffers
-		 * 4 possible ways:
-		 * 	|<---------2*IOBUFSZ-------->|
-		 *	|-first-buffer||second-buffer|
-		 * 1.	|---IOBUFSZ---||---IOBUFSZ---|
-		 * 2.	|---IOBUFSZ---||--len2--|
-		 * 3.	|---IOBUFSZ---|
-		 * 4.	|---len1---|
-		 *
-		 * if case 1, we check second buffer for containing any data (buffer are not empty) and insert first buffer to stream queue if checking success
-		 * And if check fails (second buffer are empty) - wait some time and retry to read current fragment from file
-		 * case 2-4 means end of file (or file is too small). In this case we just move first buffer to stream queue and if we have second buffer with 'len2' bytes,
-		 * it will be moved to queue in the next iteration of reading loop
-		 */ 
-		buf1 = &buf[0];
-		buflen1 = (len >= IOBUFSZ) ? IOBUFSZ : len;
-		buf2 = &buf[buflen1];
-		buflen2 = len - buflen1;		
-
-		/*
-		 * Check any data in second buffer if it exist
-		 */
-		for (i = 0; (i < buflen2) && !buf2[i]; i++);
-		//for (i = 0; (i < buflen2/sizeof(int)) && !((int*)buf2[i*sizeof(int)]); i++);
-		
-		/* 
-		 * Wait some time and re-read current fragment from file
-		 */
-		if ( (len == 2*IOBUFSZ) && (i == buflen2) )
-		//if ( (len == 2*IOBUFSZ) && (i == buflen2/sizeof(int)) )
-		{
-			status = SetFilePointer(hFile, -len, 0, FILE_CURRENT);
-			$LOG(STS$K_INFO, "CID=%d : Waiting new pieces in file", cid);
-			Sleep(200);
-			continue;
-		}
-
-		/*
-		 * Get buf from queue
-		 */
-		while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf, &count) != SS$_NORMAL) )
-		{
-			/*
-			 * Start waiting any free buffer
-			 */
-			EnterCriticalSection(&read_crsec);
-			status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
-			LeaveCriticalSection(&read_crsec);
-				
-			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			{
-				status = $LOG(STS$K_ERROR, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
-				break;
-			}
-			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
-		}
-		
-		if ( exit_flag )
-			break;
-
-		/*
-		 * Copy first buffer to stream buf
-		 */
-		memcpy(sbuf->buf, buf1, (sbuf->len = buflen1));
-			
-		/*
-		 * Move buf to queue
-		 */
-		if ( (status = $INSQTAIL(&busy_bufs, sbuf, &count)) != SS$_NORMAL )
-		{
-			status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
-			break;
-		}
-
-		/*
-		 * Number of busy buffers is 1 / 25% / 50% / 75% /100%
-		 */			
-		if ( !count || (count == (IOBUFCNT/4-1)) || (count == (IOBUFCNT/2-1)) || (count == (IOBUFCNT-IOBUFCNT/4-1)) || (count == (IOBUFCNT-1)) )
-		{
-			WakeConditionVariable(&start_sending_sign);
-			$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, count+1);
-		}		
-
-		status = SetFilePointer(hFile, -buflen2, 0, FILE_CURRENT);
-	}
-
-	DeleteCriticalSection(&read_crsec);
-	return status;
-}
-#endif
-
-
-#if 0
-
-/*
- *++
- *
- * DESCRIPTION: Read a has been opened data file by portion IOBUFSZ, fill busy buffers pool by ready to send data.
- *
- *  INPUT:
- *      hFile[in] - handle of file, which will be read
- *
- *  OUTPUT:
- *	fill busy buffers pool by ready data to send
- *
- *  RETURN VALUE:
- *      status code (See StarLet.h ->STS$K Codes)
- *
- *--
- */
-int read_stream_file(HANDLE hFile, char* fname)
-{
-int status = STS$K_SUCCESS, i, *iptr, flag = 1;
-DWORD	dTimeout = IOTMO, misscnt = 0;
-struct _stm_buf	*sbuf1 = NULL, *sbuf2 = NULL;
-
-	/* Get buffer for reading first portion from file	*/ 
-	while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf1, &i) != SS$_NORMAL) )
-	{
-		EnterCriticalSection(&read_crsec);
-		status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
-		LeaveCriticalSection(&read_crsec);
-			
-		if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
-
-		if ( status != ERROR_TIMEOUT )
-			$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
-	}
-
-	/* Read a data from file in the first buffer		*/
-	if ( !ReadFile(hFile, sbuf1->buf, IOBUFSZ, (LPDWORD ) &sbuf1->len, NULL) ) 
-		return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
-	else if ( !sbuf1->len )
-	{
-		if ( (status = $INSQTAIL(&free_bufs, sbuf1, &i)) != SS$_NORMAL )			
-			exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
-
-		return STS$K_SUCCESS;
-	}	
-
-	while ( !exit_flag )
-		{
-		/* Get second buffer	*/
-		if ( !sbuf2 )
-			{
-			while ( !exit_flag && ($REMQHEAD(&free_bufs, &sbuf2, &i) != SS$_NORMAL) )
-				{
-				EnterCriticalSection(&read_crsec);
-				status = SleepConditionVariableCS(&start_reading_sign, &read_crsec, dTimeout);
-				LeaveCriticalSection(&read_crsec);
-			
-				if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-					return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
-
-				if ( status != ERROR_TIMEOUT )
-					$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
-				}
-			}
-
-		/* Read second buffer from file	*/
-		if ( !ReadFile(hFile, sbuf2->buf, IOBUFSZ, (LPDWORD ) &sbuf2->len, NULL) ) 
-			return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
-		else if ( sbuf2->len < IOBUFSZ )
-			{	/* EOF */
-			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &i)) != SS$_NORMAL )			
-				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
-			if ( (status = $INSQTAIL(&free_bufs, sbuf2, &i)) != SS$_NORMAL )			
-				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to free buffers pool error : %d", cid, status);
-
-			return STS$K_SUCCESS;
-			}	
-
-		/*
-		 * After reading we have 4 possible cases:
-		 *
-		 * 	|<---------2*IOBUFSZ-------->|
-		 *	|-first-buffer||second-buffer|
-		 * 1.	|---IOBUFSZ---||---IOBUFSZ---|
-		 * 2.	|---IOBUFSZ---||--len2--|
-		 * 3.	|---IOBUFSZ---|
-		 * 4.	|---len1---|
-		 *
-		 * if case 1, we check second buffer for containing any data (buffer are not empty) and insert first buffer to stream queue if checking success
-		 * And if check fails (second buffer are empty) - wait some time and retry to read current fragment from file
-		 * case 2-4 means end of file (or file is too small). In this case we just move first buffer to stream queue and if we have second buffer with 'len2' bytes,
-		 * it will be moved to queue in the next iteration of reading loop
-		 */ 
-
-		/*
-		 * Check a data in the buffer for a consecution of zero octets (we don't expect so in the real multimedia stream),
-		 * for performance reason  stepping by 4 bytes.
-		 */
-		for (i = sbuf2->len/sizeof(int), iptr = (int *) &sbuf2->buf; i && (*iptr); i--, iptr++);
-
-		$LOG(STS$K_INFO, "i = %d, sbuf2->len = %d", i, sbuf2->len);
-
-
-		if ( i  < ((sbuf2->len/sizeof(int))/3) )
-			{
-			/* Put ready buffer into the 'ready buffers pool'	*/
-			if ( (status = $INSQTAIL(&busy_bufs, sbuf1, &i)) != SS$_NORMAL )
-				{
-				exit_flag = status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
-				break;
-				}
-
-			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
-			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
-				{
-				WakeConditionVariable(&start_sending_sign);
-				$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, i + 1);
-				}			
-		
-			sbuf1 = sbuf2;
-			sbuf2 = NULL;
-			misscnt = 0;
-
-			continue;
-			}
-
-		/* 
-		 * If we have got the data from the file into the two buffer and zero-bytes was took place
-		 * we have to wait some time and re-read current fragment from file
-		 */
-		if ( misscnt++ > RETRYCOUNT )
-			{
-			misscnt = 0;
-
-			continue;
-			}
-
-
-		/*
-		* Move file pointer back to previous position (before read first buffer),
-		* wait 0,5 seconds for incomming data from a network ...
-		*/
-		status = SetFilePointer(hFile, - sbuf2->len, 0, FILE_CURRENT);
-
-		$LOG(STS$K_WARN, "CID=%d : Waiting pieces in file '%s' ... (%d/%d)", cid, fname, misscnt, RETRYCOUNT);
-
-		Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
-		}
-
-	return status;
-}
-#endif
-
 
 /*
  *++
@@ -521,8 +172,6 @@ struct _stm_buf	*sbuf = NULL;
 				if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
 					return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
 
-				if ( status != ERROR_TIMEOUT )
-					$TRACE(__TFAC__ "CID=%d : Wake-up on 'start READing!!!' signal", cid);
 				}
 			}
 
@@ -557,28 +206,13 @@ struct _stm_buf	*sbuf = NULL;
 
 			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
 			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
-				{
-				WakeConditionVariable(&start_sending_sign);
-				$TRACE(__TFAC__ "CID=%d : Start SENDing!!! Ready buffers count = %d", cid, i + 1);
-				}			
+				WakeConditionVariable(&start_sending_sign);	
 
 			sbuf = NULL;
 			misscnt = 0;
 
 			continue;
 			}
-
-
-#if	0	/* DEBUG stuff - should be killed after some time ...*/
-		$LOG(STS$K_INFO, "i = %d, sbuf2->len = %d, *iptr = %d, off = %d", i, sbuf->len, *iptr, ((char *) iptr) - &sbuf->buf);
-
-		
-		i = 32;;
-		iptr = (int *) &sbuf->buf[IOBUFSZ - i*sizeof(int)];
-
-
-		$DUMPHEX(iptr, i*sizeof(int));
-#endif
 
 		/* 
 		 * If we have got the data from the file into the two buffer and zero-bytes was took place
@@ -632,17 +266,16 @@ struct _stm_buf	*sbuf = NULL;
  */
 DWORD WINAPI read_stream(void *arg)
 {	
-char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], Buffer[1024 * 128], 
-	FileName[MAX_PATH] = {0}, buf[32], *cp, scid[255];
-int	status = 0, i, fseq = 0, nextOffset = 0, scid_len;
+char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], FileMask[MAX_PATH], Buffer[1024 * 128], 
+	FileName[MAX_PATH] = {0};
+int	status = 0, fseq = 0, nextOffset = 0;
 WIN32_FIND_DATA fspec = {0}, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
-HANDLE	hFile, hDir, hEvent;
+HANDLE	hFile, hDir;
 OVERLAPPED RDCOverlapped;
 DWORD	BytesReturned, dwOffset = 0;
 
 	$LOG(STS$K_SUCCESS, "CID=%d : Start scanning thread for '%s' ...", cid, $ASCPTR(&dir));
-	scid_len = sprintf(scid, "%d", cid);
 
 	/*
 	 * Now we will wait new files via WINAPI notify mechanism
@@ -657,53 +290,41 @@ DWORD	BytesReturned, dwOffset = 0;
 	RDCOverlapped.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
 
 	if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
-		return exit_flag = $LOG(STS$K_FATAL, "CID=%d : ReadDirectoryChangesW('%s') failure -> %d", pid,  cid, dirname, GetLastError());
+		return exit_flag = $LOG(STS$K_FATAL, "CID=%d : ReadDirectoryChangesW('%s') failure -> %d", cid, PathMask, GetLastError());
 
 	/*
-	 * Make a directory specification (construct files filter)
+	 * Make a full and short file specification
 	 */
 	sprintf(PathMask, "%s\\%d---*.dat", dirname, cid);
+	sprintf(FileMask, "%d---*.dat", cid);
 
 	/*
-	 * Scan given directory for *.dat files ...
+	 * Scan directory for latest <cid>---*.dat files ...
 	 */
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
-		return exit_flag = $LOG(STS$K_ERROR,	"CID=%d : FindFirstFile('%s') failure : %d\n"
-							"CID=%d : Scanning thread for '%s' was stopped", 
-							cid, dirname, status, cid, dirname);	
+		return exit_flag = $LOG(STS$K_FATAL,	"CID=%d : FindFirstFile('%s') failure : %d", cid, PathMask, status);	
 
-	/* 
-	 * Looking for a latest stream file for the <CID> 
-	 */
 	for (status = 1; hFile != INVALID_HANDLE_VALUE && status; status = FindNextFile(hFile, &fspec))
-	{
-		/* 
-		 * Is the current file oldest then previous ? 
-		 */
+		{
+		/* Is the current file oldest then previous - skip ?  */
 		if ( CompareFileTime(&fspec.ftLastWriteTime, &fspec2.ftLastWriteTime) == -1 )
 			continue;
 
-		/*
-		 * Store status block of the current file
-		 */
+		/* Store status block of the current file */
 		fspec2 = fspec;
 		sprintf(fname, "%s\\%s", dirname, fspec2.cFileName);
-	}
+		}
+
+	FindClose(hFile);
 
 	/*
-	 * Open latest file in directory
+	 * Is there has been found existen file - send it to VT ...
 	 */
 	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, 
 			OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, NULL)) != INVALID_HANDLE_VALUE) )
-	{
-
-		if ( cp = strstr(fname, "---") )
 		{
-			if ( sscanf(cp, "---%10[^\n.]", buf) )
-				fseq = atoi(buf);
-
+		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
-		}
 	
 		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid, fname, idle_flag);
 		idle_flag = 0;
@@ -713,12 +334,11 @@ DWORD	BytesReturned, dwOffset = 0;
 
 		CloseHandle(hFile);
 		$LOG(STS$K_INFO, "CID=%d : Transferring '%s' finished", cid, fname);
-	}
-	else
-	{
-		$LOG(STS$K_INFO, "CID=%d : Delay %d sec", cid, delay);
+		}
+	else	{
+		$LOG(STS$K_INFO, "CID=%d : Delay %d sec ... ", cid, delay);
 		Sleep(delay * 1000);	
-	}
+		}
 
 	$LOG(STS$K_INFO, "CID=%d : Start waiting new files ...", cid);
 	
@@ -726,16 +346,18 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * Wait new files via notify mechanism
 	 */
 	while ( !exit_flag )
-	{
+		{
 		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, 5000)) == WAIT_TIMEOUT )
 			continue;
 		else if ( status == WAIT_FAILED )
 			return exit_flag = $LOG(STS$K_ERROR, "CID=%d : WaitForSingleObject() failed -> %d", cid, GetLastError());
 
 		for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
-		{		 
+			{		 
 			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
 			nextOffset = (pInfo->NextEntryOffset == 0);
+
+			//$IFTRACE(trace, __TFAC__ "CID=%d : +dwOffset = %d, pInfo->Action = %d, ", cid, dwOffset, pInfo->Action);
 
 			if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
 				continue;
@@ -744,55 +366,57 @@ DWORD	BytesReturned, dwOffset = 0;
 			 * ReadDirectoryChangesW processes filenames in Unicode. We will convert them to a TCHAR format...			
 			 */
 			status = WideCharToMultiByte(CP_ACP, 0, pInfo->FileName, pInfo->FileNameLength, FileName, sizeof(FileName)/sizeof(char), NULL, NULL);
-			FileName[status/2 + status % 2] = 0;	
+			FileName[status/2 + status % 2] = '\0';	
 
 			/*
-			 * Skip files with another content_id`s and any types exclude *.dat
-			 */			
-			if ( !strstr(FileName, ".dat") || strnicmp(FileName, scid, scid_len) )
+			 * Skip unrelated files ...
+			 */
+			if ( !(1 & __starlet$pattern_match(FileName, FileMask)) )
+				{
+				$IFTRACE(trace, __TFAC__ "'%s' did not match to '%s, skip.", FileName, FileMask);
 				continue;			
+				}
 
 			/*
 			 * Check file sequence
 			 */
-			if ( cp = strstr(FileName, "---") )
-			{
-				if ( sscanf(cp, "---%10[^\n.]", buf) )
+			if ( (2 == sscanf(FileName, "%d---%d", &status, &status))
+				&& !(status == fseq) )
 				{					
-					if ( fseq ==  (status = atoi(buf)) )
-						continue;
-					else if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
-						{
-						/*
-						* A sequence of the new file is out of range - we need to resyncronizing
-						*/
-						$LOG(STS$K_WARN, "CID=%d : '%s' out of range [%d ; %d], reset sequence %d to = %d", 
-							cid, buf, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
-						fseq = status;
+				if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
+					{
+					/*
+					* A sequence of the new file is out of range - we need to resyncronizing
+					*/
+					$LOG(STS$K_WARN, "CID=%d : %d out of range [%d %; %d], reset sequence %d to = %d", 
+						cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 
-						}
-					else if ( fseq > status )
-						{
-						$LOG (STS$K_ERROR, "CID=%d : '%s' out of sequence (expected > %u)", cid, buf, fseq);
-						continue;
-						}
-					else	{
-						$LOG(STS$K_INFO, "CID=%d : Current Seq. No = %d, new Seq. No = %s", cid, fseq, buf);
-						fseq = status;						
-						}
+					fseq = status;
+					}
+				else if ( fseq > status )
+					{
+					$LOG (STS$K_ERROR, "CID=%d : %d out of sequence (expected > %u)", cid, status, fseq);
+					continue;
+					}
+				else	{
+					$LOG(STS$K_INFO, "CID=%d : Current Seq. No = %d, new Seq. No = %d", cid, fseq, status);
+					fseq = status;						
+					}
 				}
-			}	
+			else if ( fseq == status )
+				continue;
 
 			/*
 			 * Open next file in directory
 			 */
 			sprintf(fname, "%s\\%s", dirname, FileName);		
 			if ( (hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )				
-			{
+				{
 				if ( (status = GetLastError()) != ERROR_SHARING_VIOLATION )
 					$LOG(STS$K_ERROR, "CID=%d : Opening file '%s' failure : %d", cid, fname, status);
+
 				continue;
-			}					
+				}					
 			
 			/*
 			 *  Reading file to stream buffer
@@ -805,14 +429,14 @@ DWORD	BytesReturned, dwOffset = 0;
 
 			CloseHandle(hFile);
 			$LOG(STS$K_INFO, "CID=%d : Transferring '%s' finished.", cid, fname);
-		} 
+			} 
 
 		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
 			return exit_flag = $LOG(STS$K_FATAL, "CID=%d : ReadDirectoryChangesW('%s') failure -> %d", pid,  cid, dirname, GetLastError());	
-	}
+		}
 
 	WakeConditionVariable(&start_sending_sign);
-	return $LOG(exit_flag, "CID=%d : Scanning thread for '%s' was stopped", cid, dirname);
+	return $LOG(exit_flag, "CID=%d : Scanning thread for '%s' was stopped", cid, PathMask);
 }
 
 
@@ -838,7 +462,7 @@ DWORD WINAPI send_stream(void *arg)
 {
 int status = 0, i, client_sock = *(int*)arg;
 DWORD dTimeout = IOTMO;
-struct _stm_buf	*sbuf;
+struct _stm_buf	*sbuf = NULL;
 
 	$LOG(STS$K_SUCCESS, "CID=%d : Start sending video data on net I/O chan = %d ...", cid, client_sock);
 
@@ -852,12 +476,12 @@ struct _stm_buf	*sbuf;
 	 * Start sending video stream
 	 */
 	while ( !exit_flag )
-	{
+		{
 		/*
 		 * Wait and get chunk/portion of data from stream buffer
 		 */
 		while ( !exit_flag && ($REMQHEAD(&busy_bufs, &sbuf, &i) != SS$_NORMAL) )
-		{
+			{
 			/*
 			 * Start waiting for any busy buffer
 			 */
@@ -866,45 +490,44 @@ struct _stm_buf	*sbuf;
 			LeaveCriticalSection(&send_crsec);
 
 			if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
-			{
+				{
 				exit_flag = $LOG(STS$K_ERROR, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
 				break;
+				}
+
 			}
-			else if ( status != ERROR_TIMEOUT )
-				$TRACE(__TFAC__ "CID=%d : Wake-up on 'start SENDing' signal", cid);
-		}
 
 		if ( exit_flag ) 
 			break;
 
 		/*
-		 * Send portion to terminal
+		 * Send portion to Video-Terminal
 		 */
 		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
-		{
+			{
 			$LOG(STS$K_INFO, "CID=%d : Stream sending stopped, error code: %d", cid, (status = GetLastError()));
 			(status == WSAECONNRESET) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
 			break;
-		}
+			}
 
 		/*
 		 * Return buffer to free buffers pool
 		 */
 		if ( (status = $INSQTAIL(&free_bufs, sbuf, &i)) != SS$_NORMAL )
-		{
+			{
 			exit_flag = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error : %d", cid, status);
 			break;
-		}
+			}
 
 		/*
 		 * Number of free buffers 50% / 75% / 90% / 100% - send signal
 		 */
 		if ( (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-IOBUFCNT/10-1)) || (i == (IOBUFCNT-1)) )
-		{
+			{
 			WakeConditionVariable(&start_reading_sign);
-			$TRACE(__TFAC__ "CID=%d : Start READing!!! Ready buffers count = %d", cid, i+1);
+			$IFTRACE(trace, __TFAC__ "CID=%d : Start READing!!! Ready buffers count = %d", cid, i+1);
+			}
 		}
-	}
 	
 
 	WakeConditionVariable(&start_reading_sign);
@@ -967,17 +590,13 @@ WSADATA WsaData;
 		return $LOG(STS$K_FATAL, "CID=%d : Creation streaming thread was failed : %d", cid, GetLastError());
 	}
 	
-	/*
-	 * Monitor scan_dir thread and terminate it no stream files in dir after specified time (exit on timeout) 
-	 */
-	while ( !exit_flag && (idle_flag  < 60) )
-	{
+	/* Looping ... waiting for something ... */
+	while ( !exit_flag && ((idle_flag++)  < 60) )
+		{
 		Sleep(3*1000);
-		idle_flag++;
-	}
+		}
 
 	exit_flag = exit_flag ? exit_flag : idle_flag;
-
 
 	WaitForSingleObject(strm_tid, 100);	
 	WaitForSingleObject(scan_tid, 100);			
