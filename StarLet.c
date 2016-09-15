@@ -129,7 +129,7 @@ OPTS	*optp;
 				break;
 
 			case	OPTS$K_INT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x%x)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
+				$LOG(STS$K_INFO, "%.*s = %d (0x0x%X)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
 				break;
 
 			case	OPTS$K_STR:
@@ -261,7 +261,7 @@ char	buf[132];
 				break;
 
 			default:
-				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
+				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
 			}
 		}
 
@@ -295,12 +295,10 @@ int	__starlet$readconfig	(
 			OPTS *	opts
 			)
 {
-int	i;
+int	i, argslen;
 FILE	*finp = stdin;
-size_t	argslen;
-char	*argp, *valp;
+char	*argp, *valp, buf[256];
 OPTS	*optp;
-char	buf[256];
 
 	/*
 	 * Is the configuration file has been specified ?
@@ -392,7 +390,7 @@ char	buf[256];
 				break;
 
 			default:
-				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
+				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
 			}
 		}
 
@@ -510,7 +508,7 @@ OPTS	*optp;
 				break;
 
 			default:
-				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : %x", $ASC(&optp->name), optp->type);
+				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
 			}
 		}
 
@@ -645,8 +643,8 @@ void	starlet$trace	(
 va_list arglist;
 
 
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%u] "},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%s\\%u] "},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] "},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] "},
 	out[1024];
 
 unsigned olen;
@@ -698,7 +696,7 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u %x %%%s%3s", out[1024];
+char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u 0x%X %%%s%3s", out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
 struct timespec now;
@@ -750,8 +748,8 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%u] %%%s%3s"},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%x %s\\%s\\%u] %%%s%3s"},
+char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] %%%s%3s"},
+	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] %%%s%3s"},
 	out[1024];
 unsigned olen, _sev = sev;
 struct tm *tm_ptr;
@@ -1111,9 +1109,9 @@ const unsigned char  *p = (unsigned char *) buf;
  * !AD
  * !AZ
  * !AC
- * !U{L,W,B} = unsigned int, short, byte
- * !S{L,W,B} = signed int, short, long
- * !X{L,W,B} = hexadecimal int, short, long
+ * !U{L, W, B} = unsigned int, short, byte
+ * !S{L, W, B} = signed int, short, byte
+ * !X{L, W, B} = hexadecimal int, short, byte
  * !P = pointer
  * !! = exclamation point
  */
@@ -1171,7 +1169,7 @@ char	tmpbuf[32], *outp = buf;
 				{
 				val = va_arg(ap, unsigned long);
 				len = snprintf(tmpbuf, sizeof(tmpbuf),  ((*fmt == 'X') ?  "0x%08X": ( *fmt == 'U') ? "%11u" : "%11d"),
-					(unsigned int) val);
+					(unsigned long) val);
 
 				}
 			else	continue;

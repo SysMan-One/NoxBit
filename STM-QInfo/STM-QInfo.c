@@ -32,6 +32,7 @@
 *	 5-MAY-2016	RRL	Fixed compilation problem in the _stmqr$connect () under Windoze.
 *	 2-AUG-2016	RRL	Some cosmetic changes to prevent warning compilation under Win32;
 *				fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
+*	15-SEP-2016	RRL	_stmqr$connect() cganged a logic to exclude socked descriptors leaking;
 *
 *--
 */
@@ -120,12 +121,6 @@ WSADATA WsaData;
 		}
 
 	/*
-	 * Create handle of socket
-	 */
-	if ( 0 > (sd = socket(AF_INET, SOCK_STREAM, 0)) )
-		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
-
-	/*
 	 * Initialize socket structure
 	 */
 	memset( &rsock, 0, sizeof(rsock) );
@@ -147,6 +142,12 @@ WSADATA WsaData;
 	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d",
 			host, errno);
 #endif
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (sd = socket(AF_INET, SOCK_STREAM, 0)) )
+		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
 
 	/*
 	 * Try to connect a remote host
@@ -204,7 +205,7 @@ WSADATA WsaData;
 
 	status = sizeof(struct sockaddr);
 	if ( getsockname (sd, (struct sockaddr*) lsock, &status) )
-		 $LOG(STS$K_WARN, "getsockname() -> %d", errno);
+		 $LOG(STS$K_WARN, "getsockname(%d) -> %d", sd, errno);
 
 	*chan = sd;
 
