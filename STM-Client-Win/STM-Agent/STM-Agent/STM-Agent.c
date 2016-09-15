@@ -357,7 +357,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
 			nextOffset = (pInfo->NextEntryOffset == 0);
 
-			$IFTRACE(trace, __TFAC__ "CID=%d : +dwOffset = %d, pInfo->Action = %d, ", cid, dwOffset, pInfo->Action);
+			//$IFTRACE(trace, __TFAC__ "CID=%d : +dwOffset = %d, pInfo->Action = %d, ", cid, dwOffset, pInfo->Action);
 
 			if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
 				continue;
