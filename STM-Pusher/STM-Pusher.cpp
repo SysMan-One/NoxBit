@@ -50,6 +50,7 @@
 *				fixed a logic bug in the chkparams() with the path validation.
 *	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
 *	26-JUL-2016	RRL	Added purge() routine to performs old files deletion.
+*	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode.
 *
 *--
 */
@@ -86,7 +87,7 @@
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #define		__FAC__	"STMPUSH"
-#define		__TFAC__ __FAC__ ":"
+#define		__TFAC__ __FAC__ ": "
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 
 /*
@@ -225,7 +226,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			$LOG(STS$K_FATAL, "%s", ec.message().c_str());
 		else if ( !ec )
 			{
-			$LOG(STS$K_SUCCESS, "Loaded '%s'", tp.name.c_str ());
+			$IFTRACE(trace, __TFAC__  "Loaded'%s'", tp.name.c_str ());
 			i++;
 			}
 		}
@@ -249,8 +250,6 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 			}
 
-//		$IFTRACE(trace, __TFAC__ "pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
-
 		if( !(pfd.revents & POLLIN) )
 			continue;
 
@@ -261,23 +260,12 @@ struct pollfd pfd = {0, POLLIN, 0};
 			{
 			event = (struct inotify_event *) &buf;
 
-//			$IFTRACE(trace, __TFAC__ "read(pfd.fd) -> %d bytes, event.name[0:%u] = %.*s",
-//					status, event->len, event->len, event->name);
-
-//			if ( status != (event->len + sizeof(struct inotify_event)) )
-//				$IFTRACE(trace, __TFAC__ "read(pfd.fd) -> %d bytes, event.len = %d", status, event->len);
-
-
 			for ( i = 0, event = (struct inotify_event *) &buf;
 				(char *) event < (buf + status);
 				event = (struct inotify_event *) (((char *) event) + event->len + sizeof(struct inotify_event)), i++ )
 				{
-//				$IFTRACE(trace, __TFAC__ "[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
-
 				if ( !__starlet$pattern_match (event->name, "*.torrent") )
 					continue;
-
-//				$IFTRACE(trace, __TFAC__ "New/Updated file in '%s' is  '%.*s'", $ASCPTR(&spool), event->len, event->name);
 
 				/*
 				 * Initalize a new torrent object
@@ -297,23 +285,23 @@ struct pollfd pfd = {0, POLLIN, 0};
 				tp.flags |= add_torrent_params::flag_upload_mode;
 				//tp.flags |= add_torrent_params::flag_duplicate_is_error;
 
-
 				/*
 				* Load torrent's intormation from a given file
 				*/
 				tp.ti = new torrent_info(tp.name, ec);
 				if (ec)
 					{
-					$LOG(STS$K_FATAL, " torrent_info('%s') - %s", tp.name.c_str (), ec.message().c_str());
+					$LOG(STS$K_FATAL, "torrent_info('%s') - %s", tp.name.c_str (), ec.message().c_str());
 					continue;
 					}
+
 				/*
 				 * Load Up new torrent to session, to be served
 				 */
 				s.add_torrent(tp, ec);
 				if ( ec )
 					$LOG(STS$K_FATAL, "add_torrent('%s') -> %s", tp.name.c_str (), ec.message().c_str());
-				else	$IFTRACE(trace, __TFAC__ "Loaded '%s'", tp.name.c_str ());
+				else	$IFTRACE(trace, __TFAC__  "Loaded'%s'", tp.name.c_str ());
 				}
 			}
 		}
@@ -323,6 +311,8 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 */
 	$LOG(STS$K_INFO, "Stop Loader: status = %d, exit_flag = %d.", status, exit_flag);
 	exit_flag = status;
+
+	return	NULL;
 }
 
 int	show_peers(torrent_handle &h)
@@ -369,8 +359,6 @@ error_code ec;
 std::vector<torrent_handle> ths = s.get_torrents();
 struct stat sb;
 char	fspec[NAME_MAX];
-
-//	$IFTRACE(trace, __TFAC__ "Starting purging of old .DAT files ...");
 
 	/*
 	 * Check for expired and non-existent torrents
@@ -424,7 +412,6 @@ char	fspec[NAME_MAX];
 			 * we request to delete torrent's files also
 			 */
 			s.remove_torrent(*th);
-			$IFTRACE(trace, __TFAC__  "Removed '%s', stat('%s') -> %d", fspec, fspec, errno);
 			}
 		}
 }
@@ -454,29 +441,20 @@ char	buf[1024];
 
 		while ( dent = readdir (dir) )
 			{
-			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
-
-			if ( !__starlet$pattern_match (dent->d_name, "*--*.*") )
+			if ( !__starlet$pattern_match (dent->d_name, "*---*.*") )
 				continue;
-
-			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
-
 
 			/*
 			 * Construct a full file specification
 			 */
 			sprintf(buf, "%.*s%s", $ASC(&spool), dent->d_name);
 
-			if ( stat(buf, &sb) )
-				$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
-			else	{
-//				$IFTRACE(trace, __TFAC__ "Last modification date '%s': %s ", buf, ctime(&sb.st_mtime));
-
+			if ( !stat(buf, &sb) )
+				{
 				if ( (sb.st_mtime < past) )
 					{
 					if ( unlink(buf) )
-						$LOG (STS$K_ERROR, "unlink('%s') ->%d", buf, errno);
-					else	$TRACE ("Deleted '%s'", buf);
+						$IFTRACE(trace, __TFAC__ "unlink('%s') ->%d", buf, errno);
 					}
 				}
 			}
@@ -521,7 +499,7 @@ static	unsigned signalcounts = 0;
 
 	if ( signo == SIGUSR1 )
 		{
-		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace = !trace) ? "ON" : "OFF");
 		return;
 		}
 	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
@@ -533,7 +511,7 @@ static	unsigned signalcounts = 0;
 }
 
 
-int main(int argc, char* argv[])
+int main	(int argc, char* argv[])
 {
 int	status;
 pthread_t	stid;
@@ -560,7 +538,7 @@ std::deque<alert*> alerts;
 	s.set_alert_mask (alert::error_notification
 		| alert::peer_notification
 		//| alert::port_mapping_notification
-		//| alert::storage_notification
+		| alert::storage_notification
 		| alert::tracker_notification
 		| alert::debug_notification
 		| alert::status_notification
@@ -568,10 +546,10 @@ std::deque<alert*> alerts;
 		| alert::ip_block_notification
 		//| alert::performance_warning
 		//| alert::dht_notification
-		| alert::stats_notification
+		//| alert::stats_notification
 		);
 
-	s.stop_dht ();	/* Stop unsued features to reduce resources usage	*/
+	s.stop_dht ();	/* Stop unused features to reduce resources usage	*/
 	s.stop_lsd ();
 
 	/* Initalize and start network listener	*/
@@ -582,7 +560,6 @@ std::deque<alert*> alerts;
 	else	$LOG(STS$K_SUCCESS, "Start listening on port = %u", s.listen_port ());
 
 	s.set_max_uploads (8192);
-
 
 	/* Set session level parameters for optimal quality */
 	session_settings settings (high_performance_seed());
@@ -617,7 +594,7 @@ std::deque<alert*> alerts;
 	{
 	char spid[32];
 
-	sprintf(spid, "StarLet TV %08x", getpid());
+	sprintf(spid, "%XStarLet-TV%X", getpid(), rand());
 	peer_id	pid (spid);
 	s.set_peer_id (pid);
 	}
@@ -629,7 +606,10 @@ std::deque<alert*> alerts;
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
-
+	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 
 	/*
 	 * Start
@@ -647,7 +627,6 @@ std::deque<alert*> alerts;
 		/* Rewind logfile ... */
 		__starlet$rewindlogfile(logsize);
 
-
 		if ( trace )
 			{
 			/*
@@ -662,8 +641,9 @@ std::deque<alert*> alerts;
 					case	733:
 					case	1308:
 						break;
+
 					default:
-						$IFTRACE(trace, __TFAC__ "%s: %d %s", (*a)->what(), (*a)->type(),  (*a)->message().c_str());
+						$IFTRACE(trace, __TFAC__ "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
 					}
 			}
 
@@ -673,6 +653,11 @@ std::deque<alert*> alerts;
 
 		unloader();
 		}
+
+	$LOG(STS$K_INFO, "Stopping ..., exit_flag = %d", exit_flag);
+
+	s.abort();
+	s.~session();
 
 	 /*
 	  * Wait for exiting threads ...

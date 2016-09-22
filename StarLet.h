@@ -995,6 +995,8 @@ int	__starlet$setlogfile	(const char *);
 int	__starlet$rewindlogfile	(int);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
 
+unsigned	__starlet$crc32c	(unsigned int crc, const void *buf, size_t buflen);
+
 
 
 /**
@@ -1196,7 +1198,7 @@ KWDENT *	k = ktbl;
 			if ( srclen != k->kwd->len )
 				continue;
 
-		/* 
+		/*
 		* We performs a comparing only in case when a compare length is
 		* more then at previous step.
 		*/
@@ -1204,13 +1206,21 @@ KWDENT *	k = ktbl;
 			len = $MIN(srclen, k->kwd->len);
 		else	continue;
 
+
 		/* Comparing ... */
-		status = (flags & STARLET$K_LOOKUP_NCASE) ? strnicmp(src, k->kwd->sts, len) : memcmp(src, k->kwd->sts, len);
+		status = (flags & STARLET$K_LOOKUP_NCASE) ?
+#ifdef	WIN32
+
+			strnicmp
+#else
+			strncasecmp
+#endif
+			(src, k->kwd->sts, len) : memcmp(src, k->kwd->sts, len);
 
 		if ( status )
 			continue;
 		}
-	
+
 	/* No matching ... */
 	if ( status )
 		return	STS$K_ERROR;
@@ -1218,7 +1228,7 @@ KWDENT *	k = ktbl;
 	*kwd = k;
 }
 
-		
+
 
 
 #ifdef	__TRACE__

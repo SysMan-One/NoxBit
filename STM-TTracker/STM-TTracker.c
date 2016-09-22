@@ -88,7 +88,7 @@ time_t		interval = 13;		/* A time inverval of announce	*/
 
 ASC		logfile = {0};		/* STDOUT is the default output device		*/
 					/* Log file name				*/
-unsigned	maxpeers = 128,
+unsigned	maxpeers = 1024,
 		trace = 0,		/* Produce extensible diagnostic output		*/
 		logsize = 0;		/* A limit log file size in octets		*/
 
@@ -429,6 +429,10 @@ int on = 1;
 		 */
 		for ( status = 5; status = sleep(status); status = 5);
 		}
+
+
+	$LOG(STS$K_INFO, " Stopping ..., exit_flag = %d", exit_flag);
+
 
 	/*
 	 * Wait for exiting threads ...
