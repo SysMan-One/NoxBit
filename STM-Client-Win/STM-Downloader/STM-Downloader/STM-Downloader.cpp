@@ -808,8 +808,8 @@ HANDLE		dwnldr_tid,		/* Downloader thread			*/
 int status = 0;
 std::deque<alert*> alerts;
 WSADATA WsaData;
-time_t	lasttime = 0, nowtime;
-
+time_t	lasttime = 0, nowtime = 0;
+char	buf[256];
 
 	/*
 	 * Process command line arguments
@@ -930,12 +930,13 @@ time_t	lasttime = 0, nowtime;
 		 * Display alerts ...
 		 */	
 		alerts.clear();
-		s.wait_for_alert(libtorrent::time_duration(3000));
+		s.wait_for_alert(libtorrent::time_duration(7000));
 		s.pop_alerts(&alerts);
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
+			{
 			switch( (*a)->type() )
-			{				
+				{				
 				case	651:	//torrent_finished					
 				case	717:
 				case	733:
@@ -944,14 +945,17 @@ time_t	lasttime = 0, nowtime;
 				case	614:	//peer_disconnected_alert:
 				case	598:	//peer_connect_alert:
 				case	501:	//tracker_announce_alert
-				case	667:	//piece_finished_alert
+//				case	667:	//piece_finished_alert
 				case	1351:	//cache_flushed_alert: ' - '
 				case	153:	//torrent_removed_alert: ' -  removed'
 					break;
+
 				case	1553:
 					$LOG(STS$K_INFO, "-----------------------------------------------------");
+
 				default:
-					$LOG(STS$K_INFO, "%d: %s: '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());					
+					$LOG(STS$K_INFO, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());					
+				}
 			}
 	}		
 

@@ -85,6 +85,7 @@
 *	 6-JUL-2016	RRL	Added /TTLIST=<Torrent Tracker URL list> to designate optional BT Trackers;
 *				changed make_torrinfo () to reduce remaking statical part of TI.
 *	28-JUL-2016	RRL	Changed regcomm() to prevent connection to the QI-node in case of empty TI.
+*	20-SEP-2016	RRL	Some changes to prevent potential socket descriptors leaking, other diagnostic cleanuping.
 *
 *
 *--
@@ -541,18 +542,13 @@ int	open_http_stream(
 int	status, i;
 struct hostent hpbuf = {0}, *hp = NULL;
 struct sockaddr_in rsock;
-char	buf[1024] = {0, 0, 0, 0} , *ptail = buf, getfmt [] = {"GET /%s HTTP/1.1\r\n"\
+char	buf[1024] = {0, 0, 0, 0} , *ptail = buf;
+const char getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 			"Host: %s:%u\r\n"\
 			"Range: bytes=0-\r\n"\
 			"Connection: close\r\n"\
 			"User-Agent: STM-Receiver X-01\r\n\r\n"};
 struct pollfd pfd = {0, POLLIN, 0};
-
-	/*
-	 * Create handle of socket
-	 */
-	if ( 0 > (pfd.fd = *sock = socket(AF_INET, SOCK_STREAM, 0)) )
-		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
 
 	/*
 	 * Initialize socket structure
@@ -577,16 +573,22 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 
 	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (pfd.fd = *sock = socket(AF_INET, SOCK_STREAM, 0)) )
+		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
+
+	/*
 	 * Try to connect a remote host
 	 */
 	for (i = 1; i < 13; i++)
 		{
-		$LOG(STS$K_INFO, "Connecting to %s:%u", inet_ntoa(rsock.sin_addr), port);
+		$LOG(STS$K_INFO, "Connecting sd=%d to %s:%u", *sock, inet_ntoa(rsock.sin_addr), port);
 
 		if ( !(status = connect( *sock,(struct sockaddr *) &rsock, sizeof(struct sockaddr_in))) )
 			break;
 
-		$LOG(STS$K_ERROR, "connect() -> %d", errno);
+		$LOG(STS$K_ERROR, "connect(%d) -> %d", *sock, errno);
 
 		if ( !hp )
 			break;
@@ -600,8 +602,11 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Check result of establishing of TCP-connection
 	 */
 	if ( !status )
-		$LOG(STS$K_INFO, "Connected to %s:%u", inet_ntoa(rsock.sin_addr), port);
-	else	return STS$K_ERROR;
+		$LOG(STS$K_INFO, "Connected sd=%d to %s:%u", *sock, inet_ntoa(rsock.sin_addr), port);
+	else	{
+		close(*sock);
+		return STS$K_ERROR;
+		}
 
 	/*
 	 * So, we has established TCP-connection,
@@ -622,7 +627,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 	*/
 	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(&uri), inet_ntoa(rsock.sin_addr), port);
 	if ( i != (status = send(*sock, buf, i, 0)) )
-		return	$LOG(STS$K_ERROR, "send() -> %d", errno);
+		{
+		close(*sock);
+		return	$LOG(STS$K_ERROR, "send(%d) -> %d", *sock, errno);
+		}
 
 	$LOG(STS$K_INFO, "Sent: '%.*s'", i, buf);
 
@@ -630,7 +638,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 	 */
 	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
-		return	$LOG(STS$K_FATAL, "fcntl(O_NONBLOCK) -> %d", errno);
+		{
+		close(*sock);
+		return	$LOG(STS$K_FATAL, "fcntl(%d, O_NONBLOCK) -> %d", *sock, errno);
+		}
 
 	/*
 	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
@@ -641,12 +652,15 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * Wait for incoming data ...
 		 */
 		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
-			return	$LOG(STS$K_ERROR, "poll() -> %d", errno);
+			{
+			close(*sock);
+			return	$LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
+			}
 		else if ( !pfd.revents )
 			continue;
 		else if( !(pfd.revents & POLLIN) )
 			{
-			$LOG(STS$K_ERROR, "pool() -> .revents = %08x, errno = %d", pfd.revents, errno);
+			$LOG(STS$K_ERROR, "pool(%d) -> .revents = %08x, errno = %d", pfd.fd, pfd.revents, errno);
 			continue;
 			}
 
@@ -654,7 +668,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * Get a next byte from the network buffer
 		 */
 		if ( 0 > (status = recv(*sock, ptail, 1, 0)) )
-			return	$LOG(STS$K_ERROR, "recv() -> %d", errno);
+			{
+			close(*sock);
+			return	$LOG(STS$K_ERROR, "recv(%d) -> %d", *sock, errno);
+			}
 		else if ( !status )
 			continue;
 
@@ -670,7 +687,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 		}
 
 	if ( !(status & 1) )
+		{
+		close(*sock);
 		return	status;
+		}
 
 	return	$LOG(STS$K_INFO, "Recvd: '%.*s'", ptail - buf, buf);
 }
@@ -699,16 +719,6 @@ struct sockaddr_in maddr;
 struct ip_mreq	mreq;
 
 	/*
-	 * Create handle of socket
-	 */
-	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0)) )
-		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_DGRAM) -> %d", errno);
-
-	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
-		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *sock, strerror(errno));
-	else $IFTRACE(trace, __TFAC__ __TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
-
-	/*
 	 * Initialize socket structure
 	 */
 	memset( &maddr, 0, sizeof(maddr) );
@@ -721,18 +731,30 @@ struct ip_mreq	mreq;
 		maddr.sin_addr.s_addr = mreq.imr_multiaddr.s_addr = status;
 	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", hostname);
 
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0)) )
+		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_DGRAM) -> %d", errno);
+
+	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
+		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *sock, strerror(errno));
+	else $IFTRACE(trace, __TFAC__ __TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
+
 	if ( bind(*sock, (struct sockaddr *)&maddr, sizeof(maddr)) )
-		return	$LOG(STS$K_ERROR, "bind(%s:%d) -> %d", inet_ntoa(maddr.sin_addr), port);
+		{
+		close(*sock);
+		return	$LOG(STS$K_ERROR, "bind(%d, %s:%d) -> %d", *sock, inet_ntoa(maddr.sin_addr), port, errno);
+		}
 
 	/*
 	 * Link to multicast group
 	 */
-	if ( -1 !=  (status = inet_addr(hostname)) )
-		mreq.imr_multiaddr.s_addr = status;
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", hostname);
-
 	if ( setsockopt( *sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) )
-		return	$LOG(STS$K_ERROR, "setsockopt() -> %d", errno);
+		{
+		close(*sock);
+		return	$LOG(STS$K_ERROR, "setsockopt(%d) -> %d", *sock, errno);
+		}
 
 	/*
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
@@ -755,9 +777,9 @@ DIR	*dir;
 struct dirent *dent;
 struct stat	sb;
 time_t	now, past;
-char	buf[256], scid[32];
+char	buf[256], filemask[32];
 
-	sprintf(scid, "%d---*.*", cid);
+	sprintf(filemask, "%d---*.*", cid);
 
 	/*
 	 * Try to open a spool's directory structure to reading
@@ -771,7 +793,7 @@ char	buf[256], scid[32];
 			{
 			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
 
-			if ( !__starlet$pattern_match (dent->d_name, scid) )
+			if ( !__starlet$pattern_match (dent->d_name, filemask) )
 				continue;
 
 			//$IFTRACE(trace, __TFAC__ "file: '%s' vs '%s'", dent->d_name, scid);
@@ -833,7 +855,7 @@ char	sfspec[256];
 	 */
 	if ( !seq )
 		{
-		clock_gettime(CLOCK_MONOTONIC, &stime);
+		clock_gettime(CLOCK_MONOTONIC_RAW, &stime);
 		seq = stime.tv_sec;
 		}
 
@@ -1015,7 +1037,6 @@ struct pollfd pfd = {0, POLLIN, 0};
 		int	val;
 		socklen_t len = sizeof (val);
 
-		status = sizeof(status);
 		if ( getsockopt (pfd.fd, SOL_SOCKET, SO_RCVBUF, &val, &len) == -1 )
 			$LOG(STS$K_ERROR, "getsockopt (%d, SOL_SOCKET, SO_RCVBUF) -> %d", pfd.fd, errno);
 
@@ -1042,14 +1063,14 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 			if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
 				{
-				$LOG(STS$K_ERROR, "poll() -> %d", errno);
+				$LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
 				break;
 				}
 			else if ( !pfd.revents )
 				continue;
 			else if( !(pfd.revents & POLLIN) )
 				{
-				$LOG(STS$K_ERROR, "pool() -> revents = %08x", pfd.revents);
+				$LOG(STS$K_ERROR, "pool(%d) -> revents = %08x", pfd.fd, pfd.revents);
 				continue;
 				}
 
@@ -1058,7 +1079,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			 */
 			if ( 0 > (status = recv(pfd.fd, buf, sizeof(buf), 0)) )
 				{
-				$LOG(STS$K_ERROR, "recv() -> %d", errno);
+				$LOG(STS$K_ERROR, "recv(%d) -> %d", pfd.fd, errno);
 				break;
 				}
 			else if ( !status )
@@ -1147,9 +1168,11 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	if ( !(1 & (status = _stmqr$pdu2ile (&pdu, in_items))) )
 		return	status;
 
+#if	0
 	$IFTRACE(trace, __TFAC__ "[#%d] Welcome[0:%u] = '%.*s'", chan, lenwel, lenwel, welcome);
 	$IFTRACE(trace, __TFAC__ "[#%d] NoOnce %u octets", chan, nonlen);
-	//$DUMPHEX(nonce, nonlen);
+	$DUMPHEX(nonce, nonlen);
+#endif
 
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
 	unsigned	_uid = htonl(uid);
@@ -1179,18 +1202,17 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * From PDU and send to network ...
 	 */
-	$IFTRACE(trace, __TFAC__ "  ->Auth, UID=%d", uid);
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
 	status = _stmqr$send_pdu (chan, &pdu);
 
-	$IFTRACE(trace, __TFAC__ "status = %08x", status);
+	$IFTRACE(trace, __TFAC__ "[#%d]  ->Auth, UID=%d, status = %08x", chan, uid, status);
 
 	/*
 	 * Wait and read an answer , check Authentication condition status
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
-		return	$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+		return	$LOG(STS$K_FATAL,"[#%d] Error reading answer, status = %d, errno = %d", chan, status, errno);
 
 	$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
 
@@ -1198,24 +1220,22 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		return	status;
 	}
 
-
-
 	{ /* Registering itself as a stream broadcaster	*/
 	unsigned _cid = ntohl(cid);
 	ILE2	out [] = { {STMQR$ATTR_CID, sizeof(_cid), &_cid}, $ILENULL};
 
-	$IFTRACE(trace, __TFAC__ "[#%d]  ->RegCID, CID=%d", chan, cid);
-
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_REGCID;
 	status = _stmqr$send_pdu (chan, &pdu);
+
+	$IFTRACE(trace, __TFAC__ "[#%d]  ->RegCID, UID=%d, status = %08x", chan, uid, status);
 	}
 
 	/*
 	 * Wait and read an answer , check Authentication condition status
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
-		return	$LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+		return	$LOG(STS$K_FATAL,"[#%d] Error reading answer, status = %d, errno = %d", chan, status, errno);
 
 	$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
 	return	pdu.code;
@@ -1402,10 +1422,13 @@ pthread_t rcvtid, regtid;
 	/*
 	 * Establishning a signals handler
 	 */
-	if ( (status = signal(SIGTERM, sig_handler)) == SIG_ERR )
+	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
-	if ( (status = signal(SIGINT, sig_handler)) == SIG_ERR )
+	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+
 
 	/*
 	 * Start HTTP/TCP stream receiver receiver thread
@@ -1425,6 +1448,8 @@ pthread_t rcvtid, regtid;
 
 		if ( status = pthread_create(&regtid, 0, regcomm, qi ))
 			return	$LOG(STS$K_FATAL, "pthread_create(%s) -> %d", "regcomm", status);
+
+		$LOG(STS$K_INFO, "Created communication thread %08x for '%s'", regtid, qi);
 		}
 	}
 

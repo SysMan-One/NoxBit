@@ -54,6 +54,7 @@
 *				made 'events' area configurable & dinamicaly allocated at process startup time.
 *	 9-AUG-2016	RRL	Correct diagnostic messages.
 *	 6-SEP-2016	RRL	Fixed a bug in the shutdown_session ().
+*	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode
 *
 *
 *--
@@ -1721,7 +1722,7 @@ static	unsigned signalcounts = 0;
 
 	if ( signo == SIGUSR1 )
 		{
-		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace = !trace) ? "ON" : "OFF");
 		return;
 		}
 	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )

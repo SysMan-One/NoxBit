@@ -40,6 +40,7 @@
 **	 2-AUG-2016	RRL	Fixed an incorrect timestamp's miliseconds part displaying.
 **	 9-AUG-2016	RRL	Changed format for tid/pid and line.
 **	11-AUG-2016	RRL	Added __starlet$crc3c();
+**	20-SEP-2016	RRL	Replace localtime() by reenterant analogs: localtime_r & localtime_s correspondly.
 **
 **
 */
@@ -63,6 +64,8 @@
 #include	<stdlib.h>
 #include	<errno.h>
 #include	<ctype.h>
+#include	<unistd.h>
+
 
 #ifndef	WIN32
 #include	<execinfo.h>
@@ -540,21 +543,27 @@ void	__starlet$dumphex	(
 		unsigned short	srclen
 			)
 {
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%u] Dump of %u octets follows:"}, out[80];
+const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [%s\\%u] Dump of %u octets follows:"};
+char	out[80];
 unsigned char *srcp = (unsigned char *) src, low, high;
 int olen = 0, i, j;
-struct tm *tm_ptr;
+struct tm _tm;
 struct timespec now;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime((time_t *)&now);
+
+#ifdef	WIN32
+	localtime_s(&_tm, (time_t *)&now);
+#else
+	localtime_r((time_t *)&now, &_tm);
+#endif
 
 	olen = sprintf (out, lfmt,
-		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900 + tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
+		_tm.tm_mday, _tm.tm_mon + 1, 1900 + _tm.tm_year,
+		_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
 		__fi, __li, srclen);
 
 	/* Add <LF> at end of record*/
@@ -642,28 +651,32 @@ void	starlet$trace	(
 {
 va_list arglist;
 
-
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] "},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] "},
-	out[1024];
+const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] "},
+	mfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] "};
+char	out[1024];
 
 unsigned olen;
-struct tm *tm_ptr;
+struct tm _tm;
 struct timespec now;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime((time_t *) &now);
+
+#ifdef	WIN32
+	localtime_s(&_tm, (time_t *)&now);
+#else
+	localtime_r((time_t *)&now, &_tm);
+#endif
 
 	olen = __mod
-		? sprintf (out, mfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
-		pthread_self(), __mod, __fi, __li)
-		: sprintf (out, lfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
-		pthread_self(), __fi, __li);
+		? sprintf (out, mfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+		_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
+		(unsigned) pthread_self(), __mod, __fi, __li)
+		: sprintf (out, lfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+			_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
+		(unsigned) pthread_self(), __fi, __li);
 
 
 	/*
@@ -696,9 +709,10 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-char	lfmt [256] = "%02u-%02u-%04u %02u:%02u:%02u.%03u 0x%X %%%s%3s", out[1024];
+const char lfmt [] = "%02u-%02u-%04u %02u:%02u:%02u.%03u 0x%X %%%s%3s";
+char	out[1024];
 unsigned olen, _sev = sev;
-struct tm *tm_ptr;
+struct tm _tm;
 struct timespec now;
 
 	/*
@@ -711,12 +725,17 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]<FAC>-E:" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime((time_t *)&now);
+
+#ifdef	WIN32
+	localtime_s(&_tm, (time_t *)&now);
+#else
+	localtime_r((time_t *)&now, &_tm);
+#endif
 
 	olen = sprintf (out, lfmt,
-		tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-		tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
-		pthread_self(), fac, severity[sev]);
+		_tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+		_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
+		(unsigned) pthread_self(), fac, severity[sev]);
 
 	va_start (arglist, fmt);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
@@ -748,11 +767,11 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-char	lfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] %%%s%3s"},
-	mfmt [256] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] %%%s%3s"},
-	out[1024];
+const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] %%%s%3s"},
+	mfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] %%%s%3s"};
+char	out[1024];
 unsigned olen, _sev = sev;
-struct tm *tm_ptr;
+struct tm _tm;
 struct timespec now;
 
 	/*
@@ -765,15 +784,20 @@ struct timespec now;
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix
 	*/
 	____time(&now);
-	tm_ptr = localtime((time_t *)&now);
+
+#ifdef	WIN32
+	localtime_s(&_tm, (time_t *)&now);
+#else
+	localtime_r((time_t *)&now, &_tm);
+#endif
 
 	olen = __mod
-		? sprintf (out, mfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
-			pthread_self(), __mod, __fi, __li, fac, severity[sev])
-		: sprintf (out, lfmt, tm_ptr->tm_mday, tm_ptr->tm_mon + 1, 1900+tm_ptr->tm_year,
-			tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, now.tv_nsec/TIMSPECDEVIDER,
-			pthread_self(), __fi, __li, fac, severity[sev]);
+		? sprintf (out, mfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+			_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
+			(unsigned) pthread_self(), __mod, __fi, __li, fac, severity[sev])
+		: sprintf (out, lfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+			_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
+			(unsigned) pthread_self(), __fi, __li, fac, severity[sev]);
 
 	va_start (arglist, __li);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
@@ -815,6 +839,16 @@ int	__starlet$setlogfile	(
 
 	if ( logoutput = fopen(logfile, "w+") )
 		return $LOG(STS$K_SUCCESS, "Log file '%s' has been opened.", logfile);
+
+#if	0
+	/*
+	 * Close stdin. stdout and stderr
+	 */
+	close(STDIN_FILENO);
+	close(STDOUT_FILENO);
+	close(STDERR_FILENO);
+#endif
+
 
 	if ( 0 > fseek(logoutput, 0L, SEEK_END) )
 		$LOG(STS$K_ERROR, "fseek() -> %d", errno);
