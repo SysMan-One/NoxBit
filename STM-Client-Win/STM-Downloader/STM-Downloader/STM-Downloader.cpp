@@ -945,7 +945,7 @@ char	buf[256];
 				case	614:	//peer_disconnected_alert:
 				case	598:	//peer_connect_alert:
 				case	501:	//tracker_announce_alert
-//				case	667:	//piece_finished_alert
+				case	667:	//piece_finished_alert
 				case	1351:	//cache_flushed_alert: ' - '
 				case	153:	//torrent_removed_alert: ' -  removed'
 					break;

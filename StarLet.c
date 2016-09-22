@@ -64,10 +64,9 @@
 #include	<stdlib.h>
 #include	<errno.h>
 #include	<ctype.h>
-#include	<unistd.h>
-
 
 #ifndef	WIN32
+#include	<unistd.h>
 #include	<execinfo.h>
 #include	<arpa/inet.h>
 #include	<pthread.h>
