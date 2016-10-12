@@ -48,7 +48,8 @@
  *	24-NOV-2015	RRL	Disabled using RPC over UDP due NAT/Firewall problems;
  *				added some more diagnostic, disabled temporarly sequantiel file download option.
  *	25-NOV-2015	RRL	Added -log=<logfile> option.
- *      05-OCT-2016	ARL	Back port from Windows
+ *      05-OCT-2016	ARL	Back port from Win32
+ *	12-OCT-2016	ARL	Named pipe changed to Unix Domain Sockets
  *
  *
  *
@@ -97,7 +98,7 @@ ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC com
 	dir = {$ASCINI("/tmp/vcache")},		/* A directory root to keep accumulated files	*/
 						/* Name of Named Pipe				*/
 	pipe_name = {$ASCINI("/tmp/dwnldr-pipe")};
-
+int pipe_fd;
 time_t	keep = 120;			/* A time to keep torrent and *.dat files in seconds	*/
 unsigned int	trace = 1,		/* Produce extensible diagnostic output			*/
 		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
@@ -108,12 +109,12 @@ OPTS optstbl [] =
 {
 	{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
 	{$ASCINI("dir"),	&dir,		sizeof(dir.sts),	OPTS$K_STR},
-	{$ASCINI("pipe_name"),	&pipe_name,	sizeof(pipe_name.sts),	OPTS$K_STR},
-	{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
-	{$ASCINI("trace"),	&trace,	0,				OPTS$K_OPT},
-	{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
-	{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
-	{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
+	{$ASCINI("pipe_fd"),	&pipe_fd,	0,			OPTS$K_INT},
+	{$ASCINI("keep"),	&keep,		0,			OPTS$K_INT},
+	{$ASCINI("trace"),	&trace,		0,			OPTS$K_OPT},
+	{$ASCINI("port_min"),	&port_min,	0,			OPTS$K_INT},
+	{$ASCINI("port_max"),	&port_max,	0,			OPTS$K_INT},
+	{$ASCINI("time_update"),&time_update,	0,			OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -150,7 +151,7 @@ int tor_states_sz = $ARRSZ(tor_states);
  * Globals
  */
 using namespace libtorrent;		/* For except libTorrent::<some_class/method>	*/
-int pipe_fd;				/* descriptor of named pipe			*/
+//int pipe_fd;				/* Descriptor of named pipe			*/
 
 #pragma	pack(push)
 #pragma	pack(1)
@@ -234,6 +235,46 @@ int bytes;
 }
 
 
+int read_cid(CID *cid_info)
+{
+int status = STS$K_SUCCESS;
+struct iovec vector;        /* some data to pass with the fd */
+struct msghdr msg;          /* the complete message */
+struct cmsghdr *cmsg;       /* the control message, which will include the fd */
+
+	/*
+	 * Set up the iovec for receiveing cid information
+	 */
+	vector.iov_base = cid_info;
+	vector.iov_len = cid_sz;
+
+	/*
+	 * The message we're expecting to receive
+	 */
+	msg.msg_name = NULL;
+	msg.msg_namelen = 0;
+	msg.msg_iov = &vector;
+	msg.msg_iovlen = 1;
+
+	/*
+	 * Now for the control message. We have to allocate mem for the file descriptor.
+	 */
+	cmsg = (struct cmsghdr*) malloc(sizeof(struct cmsghdr) + sizeof(cid_info->chan));
+	cmsg->cmsg_len = sizeof(struct cmsghdr) + sizeof(cid_info->chan);
+	msg.msg_control = cmsg;
+	msg.msg_controllen = cmsg->cmsg_len;
+
+	if ( recvmsg(pipe_fd, &msg, 0) != vector.iov_len )
+		status = $LOG(STS$K_FATAL, "recvmsg(%d, %d) failure -> %d", pipe_fd, vector.iov_len, errno);
+	else /* Grab the file descriptor from the control structure */
+		memcpy(&cid_info->chan, CMSG_DATA(cmsg), sizeof(cid_info->chan));
+
+	free(cmsg);
+
+	return status;
+}
+
+
 /*
  *
  *  DESCRIPTION:
@@ -262,7 +303,7 @@ struct pollfd pfd = {pipe_fd, POLLIN, 0};
 	{
 		/*
 		 * Check if new content_id exist in pipe
-		 */
+		 *
 		if ( (status = poll(&pfd, 1, 1000)) > 0 )
 		{
 			if ( (pfd.revents & POLLIN) )
@@ -286,6 +327,13 @@ struct pollfd pfd = {pipe_fd, POLLIN, 0};
 			return NULL;
 		}
 		else continue;
+*/
+
+		if ( read_cid(&cid_info) != STS$K_SUCCESS )
+		{
+			exit_flag = STS$K_FATAL;
+			return NULL;
+		}
 
 		time(&cid_info.tstamp);
 
@@ -678,7 +726,7 @@ ILE2  out [] = {{STMQR$ATTR_CID, sizeof(cid), (char *)&cid}, $ILENULL};
  */
 void* downloader(void *arg)
 {
-int status = 0, retlen = 0, allocation_mode = libtorrent::storage_mode_allocate;
+int status = 0;
 char ti[STMQR$ATTR_TILEN];
 unsigned short tilen = 0;
 STMQR_PDU pdu;
@@ -686,7 +734,7 @@ add_torrent_params tp;	/* add torrent to session	*/
 torrent_handle th;
 ILE3  in [] = {{STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen}, $ILENULL};
 time_t	curtime;
-std::list<CID>::iterator pcid, oldpcid;
+std::list<CID>::iterator pcid;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {time_update * 1000, 0};
 
 	$LOG(STS$K_SUCCESS, "Downloader thread is starting ...");
@@ -811,16 +859,14 @@ int main(int argc, char* argv[])
 struct sigaction act;		/* Struct for redefine signal handler   */
 pthread_t	dwnldr_tid,	/* Downloader thread			*/
 		pipe_tid;
-int status = 0;
 std::deque<alert*> alerts;
 time_t	lasttime = 0, nowtime = 0;
-char	buf[256];
-
 
 	/*
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+	__starlet$showparams(optstbl);
 
 	/*
 	 * Register own signal handler for receiving SIGUSR1 signal form STM-Hypervisor
@@ -839,10 +885,10 @@ char	buf[256];
 	/*
 	 * Open named pipe for get new content_ids
 	 */
-	if ( (pipe_fd = open($ASCPTR(&pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' -> %d", $ASC(&pipe_name), errno);
+	//if ( (pipe_fd = open($ASCPTR(&pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
+	//	return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' -> %d", $ASC(&pipe_name), errno);
 
-	$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&pipe_name));
+	//$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&pipe_name));
 
 	/*
 	 * Create libTorent session and start listen

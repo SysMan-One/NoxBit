@@ -529,7 +529,7 @@ struct _stm_buf	*sbuf = NULL;
 		if ( sbuf->len != (status = send(client_sock, sbuf->buf, sbuf->len, 0)) )
 		{
 			$LOG(STS$K_INFO, "CID=%d : Stream sending stopped, error code -> %d", cid, (status = errno));
-			(errno == ECONNRESET) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
+			( !errno ) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
 			break;			
 		}
 
@@ -625,7 +625,7 @@ pthread_condattr_t condattr;
 
 	/* Looping ... waiting for something ... */
 	while ( !exit_flag && ((idle_flag++)  < 60) )
-		sleep(3000);
+		sleep(3);
 
 	exit_flag = exit_flag ? exit_flag : idle_flag;
 
