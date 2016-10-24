@@ -88,6 +88,17 @@
 
 #endif
 
+
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#pragma GCC diagnostic ignored  "-Wformat"
+#pragma GCC diagnostic ignored  "-Wpointer-sign"
+#pragma GCC diagnostic ignored  "-Wsign-compare"
+#pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
+#endif
+
+
 #define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
 #define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Utilities stuff		*/
@@ -109,7 +120,7 @@ char welcome []  = "StarLet-TV Query Info processor %x0DECBAD1 by StarLet Team";
 /*
  * A global configuration vector
 */
-ASC	logfile = {0},			/* Log file name				*/
+ASC	logfile = {$ASCINI("")},			/* Log file name				*/
 	spool = {$ASCINI("/tmp/")},	/* A directory root to keep accumulated files	*/
 	dbuser,	dbpass, dbaddr, dbname;
 

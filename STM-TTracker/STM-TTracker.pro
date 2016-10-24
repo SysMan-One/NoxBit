@@ -4,7 +4,7 @@ CONFIG -= app_bundle
 CONFIG -= qt
 
 CONFIG(release, debug|release)	{
-		LIBS	+= -static -static-libgcc
+		#LIBS	+= -static -static-libgcc
 }
 
 
@@ -17,8 +17,4 @@ SOURCES += \
      ../StarLet.c
 
 HEADERS += \
-    ../ssdef.h \
-    ../libdef.h \
-    ../StarLet.h \
-    ../ipdef.h \
-    ../tordef.h
+    ../StarLet.h

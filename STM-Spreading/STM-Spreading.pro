@@ -5,7 +5,7 @@ CONFIG -= qt
 
 
 CONFIG(release, debug|release)	{
-		LIBS	+= -static -static-libgcc
+#		LIBS	+= -static -static-libgcc
 }
 
 
@@ -16,7 +16,7 @@ INCLUDEPATH	+= ../
 
 SOURCES += \
 	STM-Spreading.c \
-        ../StarLet.c
+	../StarLet.c
 
 
 HEADERS += ../StarLet.h
