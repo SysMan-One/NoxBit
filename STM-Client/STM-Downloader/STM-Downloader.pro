@@ -5,22 +5,22 @@ CONFIG -= qt
 CONFIG += debug_and_release
 
 INCLUDEPATH += ../../
+INCLUDEPATH += ../../STM-QInfo/
 
 SOURCES += \
     STM-downloader.cpp \
     ../../StarLet.c \
-    ../../STM-RPC/STM_Reqs_clnt.c \
-    ../../STM-RPC/STM_Reqs_xdr.c
+    ../../STM-QInfo/STM-QInfo.c
 
 HEADERS += \
     ../../StarLet.h \
-    ../../STM-RPC/STM_Reqs.h
+    ../../STM-QInfo/STM-QInfo.h
 
 INCLUDEPATH += $$PWD/../../../../../usr/local/include
 DEPENDPATH += $$PWD/../../../../../usr/local/include
 
 CONFIG(debug, debug|release) {
-	LIBS		+= -lpthread -lboost_system -ltorrent-rasterbar
+	LIBS		+= -lpthread -lssl -lcrypto -lboost_system -ltorrent-rasterbar
 } else {
 	CONFIG		+= -static
 	LIBS		+= -static -static-libgcc -pthread
