@@ -510,7 +510,7 @@ int	chkparams	(void)
 	portmax = $MAX(0, portmax);
 
 	portmin = $MIN(portmin, portmax);
-	portmax = $MIN(portmin, portmax);
+	portmax = $MAX(portmin, portmax);
 
 
 	return	STS$K_SUCCESS;
