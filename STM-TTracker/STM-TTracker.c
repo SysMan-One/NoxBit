@@ -20,6 +20,8 @@
 *
 *  Modification history:
 *	 5-JUL-2016	RRL	Some code redesigning.
+*	 3-NOV-2016	RRL	Fixed logic bugs in rq_announce (), trace's diagnocstic messages;
+*	 7-NOV-2016	RRL	Changed rq_announce () : we don't send any peers in case of EVT$TOR$_STOPPED
 *
 *--
 */
@@ -51,7 +53,7 @@
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
-#define		__FAC__	"STMRCV"
+#define		__FAC__	"STMTT"
 #define		__TFAC__	__FAC__ ": "
 
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
@@ -81,23 +83,22 @@ int	peeridx = 0, peerseq = 0, peersmvsz = 0, peersfree = 0;
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
 
-unsigned short	tport = TOR$K_PORT;	/* Torrent tracker UDP port	*/
-struct in_addr	taddr = {0};		/* Torrent tracker IPv4 address	*/
-time_t		interval = 13;		/* A time inverval of announce	*/
+unsigned short	tport = TOR$K_PORT;/* Torrent tracker UDP port	*/
+struct in_addr	taddr = {0};	/* Torrent tracker IPv4 address	*/
+time_t		interval = 13;	/* A time inverval of announce	*/
 
 
-ASC		logfile = {0};		/* STDOUT is the default output device		*/
-					/* Log file name				*/
-unsigned	maxpeers = 1024,
-		trace = 0,		/* Produce extensible diagnostic output		*/
-		logsize = 0;		/* A limit log file size in octets		*/
+ASC		logfile = {0};	/* STDOUT is the default output device	*/
+				/* Log file name			*/
+unsigned	maxpeers = 8192,
+		trace = 0,	/* Produce extensible diagnostic output	*/
+		logsize = 0;	/* A limit log file size in octets	*/
 
 
 OPTS	optstbl [] = {
 	{$ASCINI("config"),	NULL,		0,			OPTS$K_CONF},
 
 	{$ASCINI("maxpeers"),	&maxpeers,	0,			OPTS$K_INT},
-
 
 	{$ASCINI("trace"),	&trace,		0,			OPTS$K_OPT},
 	{$ASCINI("logfile"),	&logfile,	sizeof(logfile.sts),	OPTS$K_STR},
@@ -189,7 +190,7 @@ struct _peer *p = NULL;
 		p = &peers[peeridx++];
 	else	{
 		/* Shift records up to one position; */
-		$IFTRACE(trace, __TFAC__ "Remove oldest record seq #%u", peers[0].seq);
+		$IFTRACE(trace, __TFAC__ "Remove oldest %d records, statrting from seq #%u", peers[0].seq);
 
 		memmove(peers, &peers[peersfree], peersmvsz);
 		peeridx -= peersfree;
@@ -218,19 +219,17 @@ int	rq_announce	(
 			int	 bufl
 			)
 {
-int	status, i, outlen = 0, j;
+int	status, i, outlen = 0, j, nwant = 0;
 char	out[1400];
 struct tor$_areq *req = (struct tor$_creq *) buf;
 struct tor$_aans *ans = (struct tor$_aans *) out;
 struct _peer *p;
 
-	$IFTRACE(trace, __TFAC__ "Processing request cid = %x:%08x, act = %08x, tid = %08x",
-		htonl(req->areq$q_cid[0]), htonl(req->areq$q_cid[1]), req->areq$l_act, req->areq$l_tid);
+	$IFTRACE(trace, __TFAC__ "Peer ID:'%20.20s', event:%08x, key:%08x, want:%d, port:%d",
+		req->areq$b_peer_id, ntohl(req->areq$l_event), req->areq$l_key, ntohl(req->areq$l_num_want), ntohs(req->areq$w_port));
 
-//	$TRACE("Peer ID:'%20.20s', event:%08x, key:%08x, want:%d, port:%d",
-//		req->areq$b_peer_id, ntohl(req->areq$l_event), req->areq$l_key, req->areq$l_num_want, ntohs(req->areq$w_port));
-//	$TRACE("rcvd:%lu, left:%lu, sent:%lu", ntohl(req->areq$q_downloaded[1]), ntohl(req->areq$q_left[1]), ntohl(req->areq$q_uploaded[1]));
-
+	//$TRACE("rcvd:%lu, left:%lu, sent:%lu", ntohl(req->areq$q_downloaded[0]), ntohl(req->areq$q_left[0]), ntohl(req->areq$q_uploaded[0]));
+	//$TRACE("rcvd:%lu, left:%lu, sent:%lu", ntohl(req->areq$q_downloaded[1]), ntohl(req->areq$q_left[1]), ntohl(req->areq$q_uploaded[1]));
 
 	memcpy(&req->areq$r_ip4, &remhost->sin_addr, sizeof(struct in_addr) );
 
@@ -238,8 +237,12 @@ struct _peer *p;
 	 * Looking for existen records
 	 */
 	if ( !(p = __lookup (req)) )
+		{
 		if ( req->areq$l_event )	/* Don't do anything with zero state */
 			__insert (req);
+		}
+	else	p->state = ntohl(req->areq$l_event);
+
 
 	/*
 	 * Run over Peers table and form a list ...
@@ -248,16 +251,17 @@ struct _peer *p;
 	ans->aans$l_tid = req->areq$l_tid;
 	ans->aans$l_leechers = ans->aans$l_seeders = 0;
 	outlen = AANS$K_SZ;
+	nwant = (ntohl(req->areq$l_event) == EVT$TOR$_STOPPED) ? 0 : $MIN(64, ntohl(req->areq$l_num_want) );
 
-	for ( i = j = 0, p = peers; (i < peeridx) && (j < 64); i++, p++ )
+	for ( i = j = 0, p = peers; (i < peeridx) && (j < nwant); i++, p++ )
 		{
 		if ( memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
 			continue;
 
-		ans->aans$l_leechers += p->state != EVT$TOR$_COMPLETED;
-		ans->aans$l_seeders += p->state == EVT$TOR$_COMPLETED;
+		ans->aans$l_leechers += (p->state == EVT$TOR$_STARTED);
+		ans->aans$l_seeders += (p->state == EVT$TOR$_COMPLETED);
 
-		$IFTRACE (trace, __TFAC__ "#%d : %s:%u", j, inet_ntoa (p->ip), ntohs(p->port));
+		//$IFTRACE (trace, __TFAC__ "#%d : %s:%u", j, inet_ntoa (p->ip), ntohs(p->port));
 
 		memcpy(&ans->aans$r__s[j].aans$r_addr, &p->ip, sizeof(p->ip) );
 		ans->aans$r__s[j].aans$w_port = p->port;
@@ -267,12 +271,16 @@ struct _peer *p;
 
 		}
 
+	ans->aans$l_delta = htonl(interval);
 	ans->aans$l_leechers = htonl(ans->aans$l_leechers);
 	ans->aans$l_seeders = htonl(ans->aans$l_seeders);
 
 	status = sendto(sd, out, outlen, 0, remhost, sizeof(struct sockaddr_in));
 
-	$IFTRACE(trace, __TFAC__ "Sent %u octets to %s:%d", status, inet_ntoa(remhost->sin_addr), ntohs(remhost->sin_port));
+	$IFTRACE(trace, __TFAC__ " --> Sent answer: act = %08x, tid = %08x, delta = %d leechers = %d, seeders = %d, (%s:%d, %d octets)",
+		ntohl(ans->aans$l_act), ans->aans$l_tid, ntohl(ans->aans$l_delta), ntohl(ans->aans$l_leechers), ntohl(ans->aans$l_seeders),
+		inet_ntoa(remhost->sin_addr), ntohs(remhost->sin_port), status);
+
 
 	//$DUMPHEX(out, outlen);
 
@@ -289,11 +297,11 @@ struct _peer *p;
  *	runparams:	configuration vector
  *
  */
-void *	receiver	(void * argp)
+void *	receiver	(int sd)
 {
 int	status, slen = (sizeof( struct sockaddr_in));
 char	buf[8192];
-struct pollfd pfd = {*((int *) argp), POLLIN, 0};
+struct pollfd pfd = {sd, POLLIN, 0};
 struct sockaddr_in	remhost;
 struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 
@@ -315,9 +323,7 @@ struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 			continue;
 			}
 
-		/*
-		 * Get a next portion of the media stream from the socket network buffer
-		 */
+		/* Retreive a UDP's payload from socket buffer	*/
 		if ( 0 > (status = recvfrom(pfd.fd, buf, sizeof(buf), 0, &remhost, &slen)) )
 			{
 			$LOG(STS$K_ERROR, "recvfrom() -> %d", errno);
@@ -326,13 +332,16 @@ struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 		else if ( !status )
 			continue;
 
-		$IFTRACE(trace, __TFAC__ "Received %u octets from %s:%d", status, inet_ntoa(remhost.sin_addr), ntohs(remhost.sin_port));
+		/* Skip too short packets	*/
+		if ( status < RQH$K_SZ )
+			continue;
 
 		//$DUMPHEX(buf, status);
 
-		$IFTRACE(trace, __TFAC__ "Request cid = %x:%08x, act = %08x, tid = %08x",
-			htonl(rqh->rqh$q_cid[0]), htonl(rqh->rqh$q_cid[1]), rqh->rqh$l_act, rqh->rqh$l_tid);
-
+		$IFTRACE(trace, __TFAC__ "------------------------------------------------------------------");
+		$IFTRACE(trace, __TFAC__ " <-- Got request: cid = %x:%08x, act = %08x, tid = %08x (%s:%d, %d octets) ",
+			htonl(rqh->rqh$q_cid[0]), htonl(rqh->rqh$q_cid[1]), ntohl(rqh->rqh$l_act), rqh->rqh$l_tid,
+			inet_ntoa(remhost.sin_addr), ntohs(remhost.sin_port), status);
 
 
 		switch ( ntohl(rqh->rqh$l_act) )
@@ -348,8 +357,8 @@ struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 
 
 		if ( !(1 & status) )
-			$LOG(status, "Error processing request %u from %s:%d", rqh->rqh$l_act,
-							inet_ntoa(remhost.sin_addr), ntohs(remhost.sin_port));
+			$LOG(status, "Error processing request %u from %s:%d", ntohl(rqh->rqh$l_act),
+						inet_ntoa(remhost.sin_addr), ntohs(remhost.sin_port));
 
 		} /* while ( !exit_flag ) */
 
@@ -360,7 +369,7 @@ struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 int	main	(int argc, char *argv[])
 {
 int	status, sd;
-pthread_t rtid, ptid;
+pthread_t rtid;
 struct sockaddr_in local;       /* server socket address structure  */
 int on = 1;
 
@@ -412,13 +421,13 @@ int on = 1;
 	if ( !(peers = calloc(maxpeers, sizeof(struct _peer))) )
 		return $LOG(STS$K_FATAL, "Cannot allocate a memory (%u octets) for %u peers, errno = %d", sizeof(struct _peer), maxpeers, errno);
 
-	peersfree = maxpeers/20;
+	peersfree = $MAX(1, maxpeers/20);
 	peersmvsz = sizeof(struct _peer) * (maxpeers - peersfree);
 
 	/*
 	 * Start UDP receiver
 	 */
-	 if ( status = pthread_create(&rtid, 0, receiver, &sd ))
+	 if ( status = pthread_create(&rtid, 0, receiver, sd ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 
@@ -440,8 +449,6 @@ int on = 1;
 	if ( status = pthread_join (rtid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	if ( status = pthread_join (ptid, NULL ))
-		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
 	return	STS$K_SUCCESS;
 }
