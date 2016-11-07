@@ -45,6 +45,7 @@ BEGIN
         MENUITEM "Stop NoxBit Service",         IDM_STOP
         MENUITEM "Check for Updates ...",       IDM_UPDATE
         MENUITEM SEPARATOR
+        MENUITEM "Clear Cache",                 ID_STMTRAYMENU_CLEARCACHE
         MENUITEM "Trace On",                    IDM_ENABLE
         MENUITEM "Trace Off",                   IDM_DISABLE
         MENUITEM SEPARATOR

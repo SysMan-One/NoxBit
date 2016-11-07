@@ -30,7 +30,11 @@
  *				redesign a logic to stop downloading CID;
  *	13-SEP-2016	RRL	Fixed bugs with referencing to the invalid iterators after .erase ('iterators') operation.
  *	07-OCT-2016	ARL	Fixed some diagnostic, added descripton to all functions, fixed return of status code in update_acc_info()\
- *	02-NOV-2016	RRL	Fixed incorrect scanf() of QI addr and port in qi_auth function
+ *	02-NOV-2016	RRL	Fixed incorrect scanf() of QI addr and port in qi_auth function;
+ *	 7-NOV-2016	RRL	Icreased the listen()'s 'backlog' value from 1 to 135 to resolve a problem with the dropping
+ *				TCP-connections request from browsers by AJAX;
+ *				added a global mutex to to help checking the process state from the STM-Tray utility
+ *				and prevent start of second instance.
  *				
  *
  * --
@@ -49,6 +53,9 @@
 #define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
 #include	"STM-QInfo.h"			/* Query TI module			*/
+
+
+#define		MAXCONNQLEN	135
 
 /*
  * Which registry key in HKLM should we get config info from?
@@ -182,6 +189,8 @@ int m3u8_len;
 /*
  * Global configuration parameters
  */
+const char	svc_name [] = "NoxBit STM-Hypervisor";
+
 int		port = 6689;			/* Port for accept local connections			*/
 						/* A host address for RPC communication			*/
 ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
@@ -191,7 +200,7 @@ ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
 time_t		keep = 240;			/* A time to keep torrent/*.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
-		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
+		port_max = 6900,		/* Top border of rang listen ports for libTorrent	*/
 		time_update = 5,		/* Interval for update torrent files on RPC		*/
 		delay = 3;			/* Delay in seconds before start streaming		*/
 
@@ -347,7 +356,7 @@ WSADATA WsaData;
 	/*
 	 * Switching socket to listening mode
 	 */
-	if( listen(*sock, 1) == -1 )
+	if( listen(*sock, MAXCONNQLEN) == -1 )
 		return $LOG(STS$K_FATAL, "listen(%d, 1) : %d", *sock, GetLastError());
 
 	return $LOG(STS$K_SUCCESS, "Passive socket %d has been initialized on port %d", *sock, port);
@@ -1172,7 +1181,8 @@ struct sockaddr_in remote;
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
 char	buf[1024], *tmp, type[24], user_agent[255];
 HANDLE	monitor_tid,						
-	hProc;
+	hProc,
+	hMutex;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
 
@@ -1188,6 +1198,15 @@ HKEY runp_key;
 	}
 
 #endif
+	
+	/* We are alone ?	*/
+	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
+		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
+		{
+		CloseHandle(hMutex);
+		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+		}
 
 	/*
 	 * Process command line arguments

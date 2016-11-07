@@ -251,7 +251,7 @@ struct _peer *p;
 	ans->aans$l_tid = req->areq$l_tid;
 	ans->aans$l_leechers = ans->aans$l_seeders = 0;
 	outlen = AANS$K_SZ;
-	nwant = (ntohl(req->areq$l_event) == EVT$TOR$_STOPPED) ? 0 : $MIN(64, ntohl(req->areq$l_num_want) );
+	nwant = ntohl(req->areq$l_event) == EVT$TOR$_STOPPED ? 0 : $MIN(64, ntohl(req->areq$l_num_want) );
 
 	for ( i = j = 0, p = peers; (i < peeridx) && (j < nwant); i++, p++ )
 		{

@@ -326,12 +326,12 @@ static	short tiprolen = 0;
 		/*
 		 * Comments ... - no comments
 		*/
-		retlen += sprintf(tibuf + retlen, "7:comment%u:%s", $ASCINI("http://www.starlet.spb.ru/") );
+		retlen += sprintf(tibuf + retlen, "7:comment%u:%s", $ASCINI("www.noxbit.com") );
 
 		/*
 		 * Hmm ... place for us ...
 		 */
-		retlen += sprintf(tibuf + retlen, "10:created by%u:%s", $ASCINI("StarLet Team P2P multimedia $treaming $ystem") );
+		retlen += sprintf(tibuf + retlen, "10:created by%u:%s", $ASCINI("NoxBit P2P Streaming System") );
 
 
 		/*

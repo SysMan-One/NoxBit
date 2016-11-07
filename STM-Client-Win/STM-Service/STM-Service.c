@@ -18,8 +18,10 @@
  *	19-APR-2016	RRL	Fixed logic bug with process termination due missing 'log_dir' key,
  *				replaced some macros with routines.     
  *      25-JUL-2016     RRL     Fixed a logic bug th in the ServiceStart();
-                                'log_dir' changed to 'log_fspec'
+ *                              'log_dir' changed to 'log_fspec'
  *	28-OCT-2018	RRL	Replaced "StarLet-TV" with "NoxBit"; removed unused code.
+ *	 7-NOV-2016	RRL	Added global mutex initialization to help STM-Tray define that service has been started
+ *				or ... not.
  *--
  */
 
@@ -60,6 +62,7 @@ char		command_line[MAX_PATH],
 		log_fspec[MAX_PATH];
 DWORD		port = 6689;
 char	exe_path[MAX_PATH] = "STM-Hypervisor";
+const char	svc_name [] = "NoxBit STM-Service";
 
 /*
  * Which registry key in HKLM should we get config info from?
@@ -101,7 +104,7 @@ int len = 0;
 #define SHOW_STR(var)			SHOW_PARM(var, (var ? var : "UNDEF(NULL)"), "'%s'")
 #define SHOW_INT(var)			SHOW_PARM(var, var, "%d") 
 
-int stms_snprintf(char *str, size_t size, const char *format, ...)
+int stms_snprintf(char *str, int size, const char *format, ...)
 {
 va_list arglist;
 int len = -1;
@@ -253,19 +256,30 @@ VOID ServiceStart (DWORD dwArgc, LPTSTR *lpszArgv)
 DWORD	len,status;
 char *	cp, buf[MAX_PATH];
 HKEY stms_key;
+HANDLE	hMutex;
+
+	/* We are alone ?	*/
+	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
+		log2evt(M_SYSERR, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
+		{
+		CloseHandle(hMutex);
+		log2evt(M_SYSERR, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+		goto	finish;
+		}
 
 	ResetError ();
 
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
 		log2evt(M_ERR, "ReportStatusToSCMgr #1 failed");
-		goto finish;
+		goto	finish;
 		}
 
 	if ( !ReportStatusToSCMgr(SERVICE_START_PENDING, NO_ERROR, 3000) )
 		{
 		log2evt(M_ERR, "ReportStatusToSCMgr #2 failed");
-		goto finish;
+		goto	finish;
 		}
 
 	/*
@@ -360,6 +374,7 @@ HKEY stms_key;
 
 finish:	
 	ServiceStop ();
+	CloseHandle(hMutex);
 }
 
 VOID ServiceStop()

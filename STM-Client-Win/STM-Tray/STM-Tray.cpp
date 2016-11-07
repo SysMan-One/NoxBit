@@ -11,6 +11,8 @@
 **  Modification history:
 **	31-OCT-2016	RRL	Stole code, some cleaning, changed according our needs.
 **	 1-NOV-2016	RRL	Replaced calling the "STM-Service -start, -stop" by using Win32 API services.
+**	 2-NOV-2016	RRL	Added a check to prevent muptiple instances of the processes;
+**				added 'Clear Cache' functionality to remove chunck's files.
 **--
 */
 
@@ -29,9 +31,9 @@
 HINSTANCE hInst;				// current instance
 NOTIFYICONDATA nidApp;
 HMENU hPopMenu;
-TCHAR szTitle[MAX_LOADSTRING];			// The title bar text
-TCHAR szWindowClass[MAX_LOADSTRING];		// the main window class name
-TCHAR szApplicationToolTip[MAX_LOADSTRING];	// the main window class name
+TCHAR	szTitle[MAX_LOADSTRING],		// The title bar text
+	szWindowClass[MAX_LOADSTRING],		// the main window class name
+	szApplicationToolTip[MAX_LOADSTRING];	// the main window class name
 BOOL bDisable = FALSE;				// keep application state
 
 // Forward declarations of functions included in this code module:
@@ -67,6 +69,59 @@ int	status;
 
 	return	SS$_NORMAL;
 }
+
+
+/*
+ *
+ *  DESCRIPTION:
+ *      Remove old *.dat/*.torrent files
+ *
+ *  INPUT:
+ *	NONE
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	NONE
+ *
+ */
+int	_do_clearcache	(void)
+{
+int	status;
+char	buf[MAX_PATH], FileMask[MAX_PATH] = "%TEMP%\\vcache\\*.*" ,
+	dir[MAX_PATH] = "vcache", *tmp;
+WIN32_FIND_DATAA fspec;
+HANDLE hFind;
+
+	/*
+	 * Get %TEMP%/%TMP% variable environment path if exist or create local folder
+	 */
+	if ( (tmp = getenv("TEMP")) || (tmp = getenv("TMP")) )
+		sprintf(dir, "%s" __PATH_SEPARATOR_S "vcache", tmp);
+
+	sprintf(FileMask, "%s" __PATH_SEPARATOR_S "*---*.*", dir);
+
+	if ( (hFind = FindFirstFile(FileMask, &fspec)) != INVALID_HANDLE_VALUE ) 
+		{
+		do	{
+			/*
+			 * Construct a full file specification
+			 */
+			sprintf(buf, "%s" __PATH_SEPARATOR_S "%s", dir, fspec.cFileName);
+
+			if ( !DeleteFile(buf) && (ERROR_SHARING_VIOLATION != (status = GetLastError())) )
+				$LOG (STS$K_ERROR, "DeleteFile('%s') : errno = %d", buf, status);
+			}
+		while ( FindNextFile(hFind, &fspec) );
+		}
+	else if ( GetLastError() != ERROR_FILE_NOT_FOUND) 
+		return $LOG(STS$K_ERROR, "FindFirstFile('%s') failure : %d", $ASCPTR(&dir), GetLastError());
+
+	FindClose(hFind);
+	return STS$K_SUCCESS;
+}
+
 
 
 int	_do_start	(void)
@@ -122,7 +177,19 @@ UNREFERENCED_PARAMETER(lpCmdLine);
 MSG msg;
 HACCEL hAccelTable;
 char	buf[MAX_PATH + 1], *cp;
+HANDLE	hMutex;
 int	status;
+
+
+	/* We are alone ?	*/
+	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
+		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
+		{
+		CloseHandle(hMutex);
+		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+		}
+
 
 	/* Get a path where we has been executed	*/
 	GetModuleFileName(0, buf, MAX_PATH);
@@ -131,11 +198,9 @@ int	status;
 		*cp = '\0';
 	else	buf[0] = '\0';
 
+
+#if _DEBUG
 	strcpy(buf, "C:\\Program Files\\NoxBit");
-
-	sprintf(srv_path, "%s\\%s", buf, "STM-Service.exe");
-	sprintf(update_path, "%s\\%s", buf, "noxbit-update.exe");
-
 
 	/* Log file ...					*/
 	if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
@@ -146,7 +211,11 @@ int	status;
 	else	strcpy(log_fspec, "%TEMP%\\STM-Tray.log");
 
 	status = __starlet$setlogfile(log_fspec);
+#endif
 
+
+	sprintf(srv_path, "%s\\%s", buf, "STM-Service.exe");
+	sprintf(update_path, "%s\\%s", buf, "noxbit-update.exe");
 
 	// Initialize global strings
 	LoadString(hInstance, IDS_APP_TITLE, szTitle, MAX_LOADSTRING);
@@ -294,13 +363,15 @@ POINT lpClickPoint;
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));				
 
+					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_CLEARCACHE, _T("Clear Cache"));
+
 					/*
 					if ( bDisable == TRUE )
 						InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ENABLE, _T("Set Trace=On"));									
 					else	InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_DISABLE, _T("Set Trace=Off"));				
-
-					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));
 					*/
+					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));
+					
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_EXIT, _T("Exit"));
 									
@@ -331,6 +402,11 @@ POINT lpClickPoint;
 
 				case IDM_UPDATE:
 					_do_exec(update_path, NULL);
+					break;
+
+				case IDM_CLEARCACHE:
+					_do_clearcache();
+					MessageBox(NULL, _T("Cache has been cleared"), _T("Clear Cache"), MB_OK);
 					break;
 
 				case IDM_DISABLE:
