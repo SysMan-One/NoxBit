@@ -38,7 +38,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__		/* Enable $TRACE facility macro				*/
+#define		__TRACE__		/* Enable $TRACE facility macro				*/
 #define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
 
 #define		__FAC__	"AGENT"		/* Enable empty FAC prefix				*/
@@ -47,7 +47,7 @@
 
 /* Global configuration parameters  */
 ASC	dir = {$ASCINI("/tmp/vcache")}; /* A directory to keep accumulated files	*/
-int	trace = 1,			/* Produce extensible diagnostic output		*/
+int	trace = 0,			/* Produce extensible diagnostic output		*/
 	chan = -1,			/* Descriptor of I/O network channel		*/
 	cid = 0,			/* A channel id, used internally		*/
 	delay = 0;			/* Delay in seconds before start streaming	*/
@@ -56,7 +56,7 @@ OPTS optstbl [] =
 {
 	{$ASCINI("cid"),	&cid,	0,			OPTS$K_INT},
 	{$ASCINI("dir"),	&dir,	sizeof(dir.sts),	OPTS$K_STR},
-	{$ASCINI("trace"),	&trace,	0,			OPTS$K_OPT},
+	{$ASCINI("trace"),	&trace,	0,			OPTS$K_INT},
 	{$ASCINI("chan"),	&chan,	0,			OPTS$K_INT},
 	{$ASCINI("delay"),	&delay,	0,			OPTS$K_INT},
 
@@ -95,7 +95,7 @@ int	exit_flag, 			/* Global 'stop working' flag			*/
 
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	1024		/* A total number of buffers			*/
-#define	IOTMO		1000		/* I/O timeout in milliseconds			*/
+#define	IOTMO		1		/* I/O timeout in milliseconds			*/
 #define	RETRYCOUNT	3
 #define	MAXDEVIATION	120		/* A maximum deviation of the sequence number	*/
 
@@ -238,9 +238,9 @@ struct _stm_buf	*sbuf = NULL;
 		if ( status = fseek(file, -sbuf->len, SEEK_CUR) )
 			$LOG(STS$K_ERROR, "CID=%d : fseek() -> %d, error -> %d", cid, status, errno);
 
-		$LOG(STS$K_WARN, "CID=%d : '%s' - waiting %d milliseconds ... (%d/%d)", cid, fname, IOTMO, misscnt, RETRYCOUNT);
+		$LOG(STS$K_WARN, "CID=%d : '%s' - waiting %d seconds ... (%d/%d)", cid, fname, IOTMO, misscnt, RETRYCOUNT);
 
-		sleep(IOTMO/1000); /* Sleep ... and wait that new data will be received and stored in the file ...*/
+		sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 	}
 	return status;
 }
@@ -341,7 +341,7 @@ unsigned fseq = 0;
 	 */
 	if ( fname2[0] && (file = fopen(fname2, "rb")) )
 	{
-		if ( 2 == sscanf(dent->d_name, "%d---%d.dat", &fseq, &fseq) )
+		if ( 2 == sscanf(fname[2], "%d---%d.dat", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
 
 		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid, fname, idle_flag);
@@ -569,6 +569,8 @@ int main (int argc, char *argv[])
 int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
+
+
 
 	/*
 	 * Parse arguments

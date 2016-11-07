@@ -29,7 +29,8 @@
  *	 9-SEP-2016	RRL	Correct 'struct _cid' definition and 'cid_sz';
  *				redesign a logic to stop downloading CID;
  *	13-SEP-2016	RRL	Fixed bugs with referencing to the invalid iterators after .erase ('iterators') operation.
- *	07-OCT-2016	ARL	Fixed some diagnostic, added descripton to all functions, fixed return of status code in update_acc_info()
+ *	07-OCT-2016	ARL	Fixed some diagnostic, added descripton to all functions, fixed return of status code in update_acc_info()\
+ *	02-NOV-2016	RRL	Fixed incorrect scanf() of QI addr and port in qi_auth function
  *				
  *
  * --
@@ -43,7 +44,7 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define	__TRACE__			/* Enable $TRACE facility macro		*/
+#define		__TRACE__			/* Enable $TRACE facility macro		*/
 #define		__FAC__	"HPVIS"			/* Faclitity prefix for the $LOG stuff	*/
 #define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
@@ -52,7 +53,7 @@
 /*
  * Which registry key in HKLM should we get config info from?
  */
-#define REG_KEY		"SOFTWARE\\StarLet-TV"
+#define REG_KEY		"SOFTWARE\\NoxBit"
 #define REG_UID		"UserName"
 #define REG_PWD		"Password"
 #define REG_VER		"Version"
@@ -80,7 +81,7 @@ struct _REQ_
 #define STREAM		4			/* Request content as TV stream		 		*/
 #define MOVIE		5			/* Request content as movie or TV archive		*/
 #define PLAYLIST	6			/* Request playlist					*/
-#define BAD		7			/* Bad request						*/
+#define BAD		7			/* Bad or unknown request				*/
 #define REQS_COUNT	8
 const ASC reqs[REQS_COUNT] =
 {	
@@ -91,7 +92,7 @@ const ASC reqs[REQS_COUNT] =
 	$ASCINI("stream"),
 	$ASCINI("movie"),
 	$ASCINI("playlist"),
-	$ASCINI("bad")
+	$ASCINI("bad/unknown")
 };
 
 /*
@@ -187,10 +188,10 @@ ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
 		dir = {0},			/* A directory root to keep accumulated files		*/			
 						/* A host address for RPC communication			*/
 		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
-time_t		keep = 120;			/* A time to keep torrent/*.dat files in seconds	*/
-unsigned int	trace = 1,			/* Produce extensible diagnostic output			*/
+time_t		keep = 240;			/* A time to keep torrent/*.dat files in seconds	*/
+unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
-		port_max = 16881,		/* Top border of rang listen ports for libTorrent	*/
+		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
 		time_update = 5,		/* Interval for update torrent files on RPC		*/
 		delay = 3;			/* Delay in seconds before start streaming		*/
 
@@ -226,8 +227,8 @@ const char _usage [] =
 	"		-trace		- additional tracing\n"
 	"		-time_update	- interval in seconds for update stream-files\n\n"
 //	"		-pipe_name	- for internal use\n"
-//	"		-port_min	- bottom border of range ports for download-engine\n"
-//	"		-port_max	- top border of range ports for download-engine\n"
+	"		-port_min	- bottom border of range ports for download-engine\n"
+	"		-port_max	- top border of range ports for download-engine\n"
 	"example:	-port=6689\n"
 	"		-keep=60 -port=6689 -trace=1\n"
 };
@@ -311,7 +312,7 @@ WSADATA WsaData;
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
 		return $LOG(STS$K_FATAL, "WSAStartup(2.2) :  %d", GetLastError());
 
-	$TRACE(__TFAC__ "WSAStartup(2.2) : SUCCESS");
+	$IFTRACE(trace, __TFAC__ "WSAStartup(2.2) : SUCCESS");
 
 	/*
 	 * Create an TCP socket and checking that creation is success,
@@ -381,9 +382,8 @@ int status = STS$K_SUCCESS, len;
 
 	if ( send(client_sock, http_ans[code], len, 0) != len )
 		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", client_sock, len, code, WSAGetLastError());
-	else {$TRACE(__TFAC__ "Answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
+	else {$IFTRACE(trace, __TFAC__ "Answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
 
-	$TRACE(__TFAC__ "chan = %d closed", client_sock);
 	closesocket(client_sock);
 
 	$LOG(STS$K_INFO,  "connection closed, chan = %d", client_sock);
@@ -415,6 +415,7 @@ int status;
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
 char dwnld_path[MAX_PATH];
+int len;
 
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
@@ -437,14 +438,19 @@ char dwnld_path[MAX_PATH];
 		== INVALID_HANDLE_VALUE )
 		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&pipe_name), GetLastError());
 
-	$TRACE(__TFAC__ "Named pipe '%.*s' is created", $ASC(&pipe_name));
+	$IFTRACE(trace, __TFAC__ "Named pipe '%.*s' is created", $ASC(&pipe_name));
 
 	/*
 	 * Prepare command line arguments
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", path);
-	sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -trace=%d -time_update=%d", $ASC(&dir), $ASC(&pipe_name), keep, trace, time_update);
-	$TRACE(__TFAC__ "Command Line for STM-Downloader: %s", args);	
+
+	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d", $ASC(&dir), $ASC(&pipe_name), keep, time_update);
+
+	if ( trace )
+		sprintf(&args[len], " -trace");
+
+	$IFTRACE(trace, __TFAC__ "Command Line for STM-Downloader: %s", args);	
 
 	/*
 	 * Start child process STM-Downloader
@@ -628,7 +634,7 @@ int i, dwld_rest_count = 0;
 				 */
 				if ( status && itc->agents.empty() )
 				{
-					$TRACE(__TFAC__ "chan = %d closed", itc->chan);
+					$IFTRACE(trace, __TFAC__ "chan = %d closed", itc->chan);
 					closesocket(itc->chan);
 					itc->chan = itc->state = 0;
 
@@ -690,6 +696,7 @@ int start_streamer_process(HANDLE *hProc, int client_sock, int cid, struct socka
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
 char agent_path[MAX_PATH];
+int len;
 
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
@@ -702,16 +709,22 @@ char agent_path[MAX_PATH];
 	{
 		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
 		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
-		sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, cid, $ASC(&dir), delay);
+		len = sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, cid, $ASC(&dir), delay);
+
+		if ( trace )
+			sprintf(&args[len], " -trace");
 	}
 	else /* agent_type == MOVIE */
 	{
 		//sprintf(agent_path, "%s\\STM-Movie.exe", "..\\..\\STM-Movie\\x64\\Debug");
 		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Movie.exe", path);
-		sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", client_sock, cid, start_pos, $ASC(&dir));
+		len = sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", client_sock, cid, start_pos, $ASC(&dir));
+
+		if ( trace )
+			sprintf(&args[len], " -trace");
 	}
 	
-	$TRACE(__TFAC__ "Command Line for %s: %s", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), args);
+	$IFTRACE(trace, __TFAC__ "Command Line for %s: %s", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), args);
 
 	/*
 	 * Start child process
@@ -719,7 +732,7 @@ char agent_path[MAX_PATH];
 	if ( !CreateProcess((LPTSTR)agent_path, (LPTSTR)&args[0], NULL, NULL, TRUE, NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi) )
 		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
 
-	$TRACE(__TFAC__ "chan = %d closed", client_sock);
+	$IFTRACE(trace, __TFAC__ "chan = %d closed", client_sock);
 
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
@@ -756,7 +769,7 @@ int	status = 0;
 char	tmp[255];
 DWORD key_len;
 
-	$TRACE(__TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
+	//$IFTRACE(trace, __TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
 
 	/*
 	 * Open Registry key for set UID and password 
@@ -945,7 +958,7 @@ int qi_auth (int *pchan, ASC *qi_ip)
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128];
+char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128], sport[32] = {0};
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
@@ -965,11 +978,12 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
-		if ( ! (status = sscanf(qi, "%s:%d", addr, &port)) )
+		if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
 			continue;
 		if ( !addr[0] )
 			continue;
 
+		port = atoi(sport);
 		port = port ? port : STMQR$K_PORT;
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
@@ -996,7 +1010,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	status = _stmqr$pdu2ile(&pdu, in_items);
 
-#ifdef __TRACE__
+#if trace
 	$IFTRACE(trace, __TFAC__ "Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
 	$IFTRACE(trace, __TFAC__ "NoOnce %u octets", nonlen);
 
@@ -1254,7 +1268,7 @@ HKEY runp_key;
 		if ( (status = GetLastError()) != ERROR_ALREADY_EXISTS ) 
 			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&dir), GetLastError());
 
-	$TRACE(__TFAC__ "Directory %.*s was created", $ASC(&dir));
+	$IFTRACE(trace, __TFAC__ "Directory %.*s was created", $ASC(&dir));
 	
 	/*
 	 * Start downloader process
@@ -1321,7 +1335,7 @@ HKEY runp_key;
 			continue;
 		}
 
-		$TRACE(__TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
+		$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
 		/*
 		 * Parse URL request
