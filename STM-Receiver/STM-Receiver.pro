@@ -4,24 +4,21 @@ CONFIG -= app_bundle
 CONFIG -= qt
 
 CONFIG(release, debug|release)	{
-		LIBS	+= -static -static-libgcc
+#		LIBS	+= -static -static-libgcc
 }
 
 
 LIBS	+= -lpthread -lcrypto
 
 INCLUDEPATH	+= ../
-INCLUDEPATH	+= ../STM-QInfo/
+INCLUDEPATH	+= ../STM-QInfo2/
 
 SOURCES += \
     STM-Receiver.c \
      ../StarLet.c \
-	../STM-QInfo/STM-QInfo.c
+	../STM-QInfo2/STM-QInfo.c
 
 HEADERS += \
     ../ssdef.h \
-    ../libdef.h \
     ../StarLet.h \
-    ../ipdef.h \
-    ../tordef.h \
 	STM-QInfo.h

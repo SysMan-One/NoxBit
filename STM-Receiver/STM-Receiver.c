@@ -1,3 +1,6 @@
+#define	__MODULE__	"STM-Receiver"
+
+
 /*
 *++
 *
@@ -86,6 +89,11 @@
 *				changed make_torrinfo () to reduce remaking statical part of TI.
 *	28-JUL-2016	RRL	Changed regcomm() to prevent connection to the QI-node in case of empty TI.
 *	20-SEP-2016	RRL	Some changes to prevent potential socket descriptors leaking, other diagnostic cleanuping.
+*	13-OCT-2016	RRL	Changed forming 'seq' in the _stream2file() to prevent file duplication has been formed on different hosts;
+*				resolved a trouble has been introduced by using CLOCK_MONOTONIC_COARSE.
+*	18-OCT-2016	RRL	Redesigned open_http_stream () to handle redirection (HTTP/1.1 302 Moved Temporarily).
+*	19-OCT-2016	RRL	Replaced gethostbyname () with getaddrinfo ().
+*	20-OCT-2016	RRL	Disable static linking due unresolved problem with getaddrinfo ().
 *
 *
 *--
@@ -115,6 +123,23 @@
 	#include	<poll.h>
 	#include	<signal.h>
 #endif
+
+
+#ifndef	_POSIX_MONOTONIC_CLOCK
+	#error	"No MONOTONIC_CLOCK has been implemented!!!!"
+#endif
+
+
+
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#pragma GCC diagnostic ignored  "-Wformat"
+#pragma GCC diagnostic ignored  "-Wpointer-sign"
+#pragma GCC diagnostic ignored  "-Wsign-compare"
+
+#endif
+
 
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
@@ -149,7 +174,7 @@ ASC		logfile = {0},		/* STDOUT is the default output device		*/
 					/* Log file name				*/
 
 		spool = {$ASCINI("/tmp")},	/* A directory root to keep accumulated files	*/
-		source = {$ASCINI("StarLet")};	/* An URI of source of videostream		*/
+		source = {$ASCINI("<proto>://<host>:port/<path>")};	/* An URI of source of videostream		*/
 
 unsigned	bitrate = 512000,	/* A stream bitrate and chunk size in bytes	*/
 		chunksz,
@@ -163,11 +188,9 @@ time_t		keep = STMS$K_MINDELTA * 2,/* A time to keep stream			*/
 					/* by another words a number of pieces in the	*/
 					/* single  file.				*/
 		filedt = STMS$K_MINDELTA*5;/* A stream duration keed in the single file	*/
-char		hostname[128] = {0};	/* A host name/addr and TCP-port number of the HTTP*/
+char		hostname[256] = {0};	/* A host name/addr and TCP-port number of the HTTP*/
 					/* stream source				*/
-unsigned short	port = 80;
-
-ASC		uri = {$ASCINI("StarLet.SPb.RU")},/* A server side URI			*/
+ASC		uri = {$ASCINI("/")},	/* A server side URI			*/
 
 		reghost = {$ASCINI("127.0.0.1:3564")}, /* Host & port of the Registry host;
 					   username and password to login on the registry*/
@@ -175,9 +198,9 @@ ASC		uri = {$ASCINI("StarLet.SPb.RU")},/* A server side URI			*/
 unsigned	cid,			/* Channel Id					*/
 		uid;			/* User Id					*/
 
-					/* Local Torrent Trecker to be as first announcer*/
-ASC		ltt = {$ASCINI("http://217.12.199.132:2710/announce")},
-		ttlist = {0};
+					/* Local Torrent Tracker to be as first announcer*/
+ASC		ltt = {$ASCINI("udp://127.0.0.1:2710")},
+		ttlist = {$ASCINI("udp://127.0.0.1:2710")};
 
 time_t		rtt = 13;		/* ReTry Time - an interval in second to reconnect*/
 					/* to the 'source' after drop of connection	*/
@@ -210,7 +233,7 @@ OPTS	optstbl [] = {
 	OPTS_NULL
 };
 
-struct timeval	tmo = {13, 0}; /* Global network I/O timeout	*/
+int	iotmo = 13 * 1000;		/* Global network I/O timeout, msec	*/
 
 unsigned hashidx;
 char	hash[STMS$K_MAXCHUNKS + 5] [SHA_DIGEST_LENGTH],	/* Piece hashes	*/
@@ -320,8 +343,6 @@ static	short tiprolen = 0;
 		}
 	else	memcpy(tibuf, tiprolog, retlen = tiprolen);
 
-
-
 	/*
 	 * bitrate, chunkdt, filedt ...
 	 */
@@ -408,7 +429,8 @@ static	short tiprolen = 0;
  */
 int	chkparams	(void)
 {
-char	buf[512];
+char	buf[512] = {0}, host[256];
+int	port = 0;
 
 	/*
 	 * Stream URL cannot be empty!
@@ -422,18 +444,25 @@ char	buf[512];
 	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
 	 *	udp://235.11.0.33:1234
 	 */
-	if ( !sscanf($ASCPTR(&source), "udp://%[^:]:%[^/]/%[^\n]", hostname, buf) )
+	if ( !sscanf($ASCPTR(&source), "udp://%[^:\n]:%[^/\n]/%[^\n]", host, buf) )
 		{
-		 if ( !sscanf($ASCPTR(&source), "http://%[^:]:%[^/]/%[^\n]", hostname, buf, $ASCPTR(&uri)) )
-			return	$LOG(STS$K_ERROR, "Cannot extract host & port parts fro the URL='%.*s'", $ASC(&source) );
-		 else	stype = STMS$K_SRCHTTP;
+		if ( 3 != sscanf($ASCPTR(&source), "http://%[^:/\n]:%[^/\n]/%[^\n]", host, buf, $ASCPTR(&uri)) )
+			if ( 2 != sscanf($ASCPTR(&source), "http://%[^/\n]/%[^\n]", host, $ASCPTR(&uri)) )
+				if ( 2 != sscanf($ASCPTR(&source), "http://%[^:\n]:%[^/\n]", host, buf) )
+					return	$LOG(STS$K_ERROR, "Cannot parse <proto>://host:port/<path>  parts from the URL='%.*s'", $ASC(&source) );
+
+		stype = STMS$K_SRCHTTP;
 		}
 	else stype = STMS$K_SRCMCAST;
 
 	$ASCLEN(&uri) = strlen($ASCPTR(&uri));
 
-	if ( !(port = atoi(buf)) )
-		return	$LOG(STS$K_ERROR, "Error conversion '%s' to binary rpresentative", buf);
+	port = atoi(buf);
+
+	if ( stype == STMS$K_SRCHTTP)
+		port = port ? port : 80;
+	else if ( !port)
+		return	$LOG(STS$K_ERROR, "Error conversion port number '%s' to binary representative", buf);
 
 	/*
 	 *
@@ -492,7 +521,8 @@ void	outparams	(void)
 {
 	$LOG(STS$K_INFO, "spool[0:%u]\t= '%.*s'", $ASCLEN(&spool), $ASC(&spool));
 	$LOG(STS$K_INFO, "cid\t= %d", cid);
-	$LOG(STS$K_INFO, "source[0:%u]\t= '%.*s'", $ASCLEN(&source), $ASC(&source));
+	$LOG(STS$K_INFO, "source[0:%u]\t= '%.*s', type = %s", $ASCLEN(&source), $ASC(&source),
+		stype == 0 ? "HTTP" : "Multicast");
 
 	$LOG(STS$K_INFO, "reghost[0:%u]\t= '%.*s'", $ASCLEN(&reghost), $ASC(&reghost));
 	$LOG(STS$K_INFO, "uid\t= %d", uid);
@@ -512,14 +542,172 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "trace\t= %u", 1 == trace);
 
 
-	$LOG(STS$K_INFO, "hostname\t= %s:%u, source = %s", hostname, port,
-		stype == 0 ? "HTTP" : "Multicast");
-
 	$LOG(STS$K_INFO, "URI[0:%u]\t='%.*s'", $ASCLEN(&uri), $ASC(&uri));
 	$LOG(STS$K_INFO, "LTT[0:%u]\t='%.*s'", $ASCLEN(&ltt), $ASC(&ltt));
 	$LOG(STS$K_INFO, "TTLIST[0:%u]\t='%.*s'", $ASCLEN(&ttlist), $ASC(&ttlist));
 	$LOG(STS$K_INFO, "RTT\t= %u secs", rtt);
 }
+
+
+
+
+
+
+
+
+
+
+static inline int	__setsockflag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( !(status & flag) )
+		if ( 0 > (status = fcntl(sd, F_SETFL, status | flag)) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status | flag);
+
+	return	STS$K_SUCCESS;
+}
+
+
+static inline int	__clrsockflag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( (status & flag) )
+		if ( 0 > (status = fcntl(sd, F_SETFL, status  & (~flag))) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status  & (~flag) );
+
+	return	STS$K_SUCCESS;
+}
+
+
+static void *	__get_in_addr(struct sockaddr *sa)
+{
+	if (sa->sa_family == AF_INET)
+		return &(((struct sockaddr_in*)sa)->sin_addr);
+
+	return &(((struct sockaddr_in6*)sa)->sin6_addr);
+}
+
+
+static	int	__connect	(
+			int *	chan,
+	struct sockaddr_in *	rsock,
+		char	*	host,
+		unsigned	port,
+		unsigned	portend
+			)
+{
+int	status, i;
+struct pollfd pfd = {0, POLLIN | POLLOUT | POLLPRI, 0};
+struct addrinfo hints, *adilist, *adip;
+char	buf[512], service[32];
+
+	/*
+	 * If there is a port range has been defined by 'portend'
+	 * try to connect() in loop ...
+	 */
+	if ( portend )
+		{
+		for ( i = $MIN(port, portend); i < $MAX(port, portend); i++ )
+			if ( 1 & (status = __connect(chan, rsock, host, i, 0)) )
+				return	status;
+		}
+
+	/*
+	 * Initialize socket structure
+	 */
+	memset(&hints, 0, sizeof hints);
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	sprintf(service, "%d", port);
+
+	if ( status = getaddrinfo(host, service, &hints, &adilist) )
+		return	$LOG(STS$K_ERROR, "Cannot resolve %s:%u, %s", host, port, gai_strerror(status));
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (pfd.fd = socket(AF_INET, SOCK_STREAM, 0)) )
+		return	$LOG(STS$K_FATAL, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
+
+	if ( !( 1 & __setsockflag (pfd.fd, O_NONBLOCK)) )
+		{
+		close (pfd.fd);
+		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
+		}
+
+
+	/*
+	 * Try to connect a remote host
+	 */
+	for(adip = adilist; adip; adip = adip->ai_next)
+		{
+		memcpy(rsock, adip->ai_addr, adip->ai_addrlen);
+		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
+
+		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, buf, port);
+
+		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
+			&& (errno != EINPROGRESS) && (errno !=EALREADY) )
+			$LOG(STS$K_ERROR, "connect(%s:%u) -> status = %d, %d", buf , port, status, errno);
+		else	{
+			/* Start waiting for establishing TCP-connection ... */
+			if( 0 >  (status = poll(&pfd, 1, iotmo)) )
+				$LOG(STS$K_ERROR, "poll(%d, POLLIN | POLLOUT | POLLPRI) -> status = %d, %d", pfd.fd, status, errno);
+			else if ( (status == 1) && (pfd.revents == POLLOUT) )
+				{
+				//$TRACE("status = %d, errno = %d, pfd.revents = %08x, POOLIN = %08x", status, errno, pfd.revents, POLLOUT);
+				status = 0;
+				break;
+				}
+			else	{
+				status = $LOG(STS$K_ERROR, "Connection request to %s (%s:%u) timeout.", host, buf, port);
+				errno = ETIMEDOUT;
+				}
+			}
+		}
+
+	freeaddrinfo(adilist);
+
+	/*
+	 * Check result of establishing of TCP-connection
+	 */
+	if ( !status )
+		$LOG(STS$K_INFO, "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
+	else	{
+		close(pfd.fd);
+		return STS$K_ERROR;
+		}
+
+
+	*chan = pfd.fd;
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+
+
+
+
+
+
+
+
 
 /*
  *
@@ -536,13 +724,13 @@ void	outparams	(void)
  *
  */
 int	open_http_stream(
-			int *	sock
+		int *	iosd,
+		char *	src
 			)
 {
-int	status, i;
-struct hostent hpbuf = {0}, *hp = NULL;
+int	status, i, port = 0;
 struct sockaddr_in rsock;
-char	buf[1024] = {0, 0, 0, 0} , *ptail = buf;
+char	buf[1024] = {0, 0, 0, 0} , *cp = buf, host[256], path[256] = "/";
 const char getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 			"Host: %s:%u\r\n"\
 			"Range: bytes=0-\r\n"\
@@ -550,63 +738,33 @@ const char getfmt [] = {"GET /%s HTTP/1.1\r\n"\
 			"User-Agent: STM-Receiver X-01\r\n\r\n"};
 struct pollfd pfd = {0, POLLIN, 0};
 
-	/*
-	 * Initialize socket structure
-	 */
-	memset( &rsock, 0, sizeof(rsock) );
-	rsock.sin_family = AF_INET;
-	rsock.sin_port   = htons(port);
+	/* Sanity check ...	*/
+	if ( !src )
+		return	STS$K_ERROR;
+	else if ( ! (*src) )
+		return	STS$K_ERROR;
 
-#ifndef	WIN32
-	if ( -1 !=  (status = inet_addr(hostname)) )
-		rsock.sin_addr.s_addr = status;
-	else if ( !gethostbyname_r(hostname, &hpbuf, buf, sizeof(buf), &hp, &status) )
-		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, status = %d, errno = %d", hostname, status, errno);
-#else
-	if ( -1 !=  (status = inet_addr(host)) )
-		rsock.sin_addr.s_addr = status;
-	else if ( hp = gethostbyname(host) )
-		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d", hostname, errno);
-#endif
+
+	for ( ;*src && isspace(*src); src++ );
 
 
 	/*
-	 * Create handle of socket
+	 * Extract host and port from the URL, server's URI, we expect to see something like:
+	 *	http://<host:port>/<URI>
+	 *	http://185.74.221.226:3500/udp/235.0.0.160:1234
+	 *	udp://235.11.0.33:1234
 	 */
-	if ( 0 > (pfd.fd = *sock = socket(AF_INET, SOCK_STREAM, 0)) )
-		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
+	if ( 3 != sscanf(src, "http://%[^:/\n]:%[^/\n]/%[^\n]", host, buf, path) )
+		if ( 2 != sscanf(src, "http://%[^/\n]/%[^\n]", host, path) )
+			if ( 2 != sscanf(src, "http://%[^:\n]:%[^/\n]", host, buf) )
+				return	$LOG(STS$K_ERROR, "Cannot parse <proto>://<host>:<port>/<path>  parts from the URL='%s'", src);
 
-	/*
-	 * Try to connect a remote host
-	 */
-	for (i = 1; i < 13; i++)
-		{
-		$LOG(STS$K_INFO, "Connecting sd=%d to %s:%u", *sock, inet_ntoa(rsock.sin_addr), port);
+	port = atoi(buf);
+	port = port ? port : 80;
 
-		if ( !(status = connect( *sock,(struct sockaddr *) &rsock, sizeof(struct sockaddr_in))) )
-			break;
+	if ( !(1 & (status = __connect (&pfd.fd, &rsock, host, port, 0))) )
+		return	status;
 
-		$LOG(STS$K_ERROR, "connect(%d) -> %d", *sock, errno);
-
-		if ( !hp )
-			break;
-		else if ( !hp->h_addr_list[i] )
-			break;
-		else if ( !(rsock.sin_addr.s_addr = *((int *)hp->h_addr_list[i])) )
-			break;
-		}
-
-	/*
-	 * Check result of establishing of TCP-connection
-	 */
-	if ( !status )
-		$LOG(STS$K_INFO, "Connected sd=%d to %s:%u", *sock, inet_ntoa(rsock.sin_addr), port);
-	else	{
-		close(*sock);
-		return STS$K_ERROR;
-		}
 
 	/*
 	 * So, we has established TCP-connection,
@@ -625,35 +783,32 @@ struct pollfd pfd = {0, POLLIN, 0};
 		Server: udpxy 1.0-23.9 (prod) standard [Linux 3.13.11-ckt13-ses x86_64]
 		Content-Type:application/octet-stream
 	*/
-	i = snprintf(buf, sizeof(buf), getfmt, $ASCPTR(&uri), inet_ntoa(rsock.sin_addr), port);
-	if ( i != (status = send(*sock, buf, i, 0)) )
-		{
-		close(*sock);
-		return	$LOG(STS$K_ERROR, "send(%d) -> %d", *sock, errno);
-		}
+	i = snprintf(buf, sizeof(buf), getfmt, path, host, port);
 
-	$LOG(STS$K_INFO, "Sent: '%.*s'", i, buf);
+	$LOG(STS$K_INFO, "Sending: '%.*s'", i, buf);
 
-	/*
-	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
-	 */
-	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
+
+	__clrsockflag(pfd.fd, O_NONBLOCK);
+
+	if ( i != (status = send(pfd.fd, buf, i, 0)) )
 		{
-		close(*sock);
-		return	$LOG(STS$K_FATAL, "fcntl(%d, O_NONBLOCK) -> %d", *sock, errno);
+		close(*iosd);
+		return	$LOG(STS$K_ERROR, "send(%d) -> %d", *iosd, errno);
 		}
 
 	/*
 	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 	 */
-	for (i = sizeof(buf), ptail = buf; (!exit_flag) && i; i-- )
+	__setsockflag(pfd.fd, O_NONBLOCK);
+
+	for (i = sizeof(buf), cp = buf; (!exit_flag) && i; i-- )
 		{
 		/*
 		 * Wait for incoming data ...
 		 */
-		if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, iotmo)) )
 			{
-			close(*sock);
+			close(pfd.fd);
 			return	$LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
 			}
 		else if ( !pfd.revents )
@@ -667,10 +822,10 @@ struct pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * Get a next byte from the network buffer
 		 */
-		if ( 0 > (status = recv(*sock, ptail, 1, 0)) )
+		if ( 0 > (status = recv(pfd.fd, cp, 1, 0)) )
 			{
-			close(*sock);
-			return	$LOG(STS$K_ERROR, "recv(%d) -> %d", *sock, errno);
+			close(pfd.fd);
+			return	$LOG(STS$K_ERROR, "recv(%d) -> %d", pfd.fd, errno);
 			}
 		else if ( !status )
 			continue;
@@ -679,20 +834,49 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * <CR><LF><CR><LF> ?
 		 */
 		if ( (i >= sizeof(CRLFCRLF))
-			&& (status = ((*((int *) (ptail - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+			&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
 			break;
 		else	status = STS$K_FATAL;
 
-		ptail++;
+		cp++;
 		}
 
 	if ( !(status & 1) )
 		{
-		close(*sock);
+		close(pfd.fd);
 		return	status;
 		}
 
-	return	$LOG(STS$K_INFO, "Recvd: '%.*s'", ptail - buf, buf);
+	*cp = '\0';
+
+	$LOG(STS$K_INFO, "Recvd: '%.*s'", cp - buf, buf);
+
+	if ( 2 != sscanf( buf, "%s %d", path,  &status) )
+		status = $LOG(STS$K_ERROR, "Error parsing string '%.*s'", 15, buf);
+
+	/* 200 !!!	*/
+	if ( (status/100) == 2 )
+		{
+		*iosd = pfd.fd;
+		return	SS$_NORMAL;
+		}
+
+	close(pfd.fd);
+
+	/* 302 ...	*/
+	if ( (status/100) == 3 )
+		{
+		char tag [] = "Location:", nsrc[1024];
+
+		if ( ! (cp = strstr(buf, tag)) )
+			return	STS$K_ERROR;
+
+		if ( sscanf(cp + sizeof(tag) - 1, "%[^\n\r]", nsrc) )
+			return	open_http_stream (iosd, nsrc);
+		}
+
+
+	return	STS$K_ERROR;
 }
 
 
@@ -714,9 +898,15 @@ int	open_mcast_stream(
 			int *	sock
 			)
 {
-int	status, on = 1;
+int	status, on = 1, port = 0;
 struct sockaddr_in maddr;
 struct ip_mreq	mreq;
+char	host[256] = {0}, buf[256] = {0};
+
+	if ( 2 != sscanf($ASCPTR(&source), "udp://%[^:\n]:%[^/\n]/%[^\n]", host, buf) )
+			return	STS$K_FATAL;
+
+	port = atoi(buf);
 
 	/*
 	 * Initialize socket structure
@@ -727,9 +917,9 @@ struct ip_mreq	mreq;
 
 	mreq.imr_interface.s_addr = mreq.imr_multiaddr.s_addr = maddr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-	if ( -1 !=  (status = inet_addr(hostname)) )
+	if ( -1 !=  (status = inet_addr(host)) )
 		maddr.sin_addr.s_addr = mreq.imr_multiaddr.s_addr = status;
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", hostname);
+	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative", host);
 
 	/*
 	 * Create handle of socket
@@ -755,12 +945,6 @@ struct ip_mreq	mreq;
 		close(*sock);
 		return	$LOG(STS$K_ERROR, "setsockopt(%d) -> %d", *sock, errno);
 		}
-
-	/*
-	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
-	 */
-//	if ( 0 > fcntl(*sock, F_SETFL, O_NONBLOCK) )
-//		return	$LOG(STS$K_FATAL, "fcntl(O_NONBLOCK) -> %d", errno);
 
 	return	$LOG(STS$K_INFO, "Linked with multicast group  %s", inet_ntoa(mreq.imr_multiaddr));
 }
@@ -844,32 +1028,24 @@ int	stream2file	(
 			)
 {
 static	int fout = 0;
-static unsigned filelen = 0, chunklen = 0, seq = 0;
+static unsigned filelen = 0, chunklen = 0;
 static	struct timespec stime = {0,0}, etime = {0,0};
 unsigned restbytes = 0, status;
 static	SHA_CTX sha1;
 char	sfspec[256];
 
-	/*
-	 * Initialize file's sequence numbering ...
-	 */
-	if ( !seq )
-		{
-		clock_gettime(CLOCK_MONOTONIC_RAW, &stime);
-		seq = stime.tv_sec;
-		}
-
-
 	if ( !fout )
 		{
+		/*
+		 * Save a timestamp of begining recording ...
+		 */
+		clock_gettime(CLOCK_MONOTONIC_RAW, &stime);
+
 		/*
 		 * Construct file name, open file, reset byte writtent counter
 		 */
 		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
 					/* and byte counter of the current piece	*/
-
-					/* Save a start time of mediastream capturing	*/
-		clock_gettime(CLOCK_MONOTONIC, &stime);
 
 		sprintf(sfspec, "%.*s%d---%010u.dat", $ASC(&spool), cid, stime.tv_sec);
 		sprintf(tfspec, "%.*s%d---%010u.torrent", $ASC(&spool), cid, stime.tv_sec);
@@ -880,7 +1056,6 @@ char	sfspec[256];
 		sprintf(sfname, "%d---%010u.dat", cid, stime.tv_sec);
 
 		hashidx = 0;
-		seq++;
 
 		/*
 		 * Create file ...
@@ -963,7 +1138,7 @@ char	sfspec[256];
 	 */
 	if ( hashidx < STMS$K_MAXCHUNKS )
 		{
-		clock_gettime(CLOCK_MONOTONIC_COARSE, &etime);
+		clock_gettime(CLOCK_MONOTONIC_RAW, &etime);
 		if ( (etime.tv_sec - stime.tv_sec) < filedt )
 			return	STS$K_SUCCESS;
 		}
@@ -1004,7 +1179,7 @@ char	sfspec[256];
  *	runparams:	configuration vector
  *
  */
-void *	receiver	(void)
+int	receiver	(void)
 {
 int	status, idleloops;
 char	buf[8192];
@@ -1020,7 +1195,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		$IFTRACE(trace, __TFAC__ "Try to connect ...");
 
 		status = stype == STMS$K_SRCHTTP ?
-			open_http_stream(&pfd.fd) : open_mcast_stream(&pfd.fd);
+			open_http_stream(&pfd.fd, $ASCPTR(&source)) : open_mcast_stream(&pfd.fd);
 
 		if ( !(1 & status) )
 			{
@@ -1061,7 +1236,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			 */
 			idleloops++;
 
-			if( 0 >  (status = poll(&pfd, 1, tmo.tv_sec * 1000)) )
+			if( 0 >  (status = poll(&pfd, 1, iotmo)) )
 				{
 				$LOG(STS$K_ERROR, "poll(%d) -> %d", pfd.fd, errno);
 				break;
@@ -1110,9 +1285,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		} /* while ( !exit_flag ) */
 
 
-	$LOG(STS$K_INFO, "Stop receiver thread, status = %d, exit_flag = %d", status, exit_flag);
-
-	return	NULL;
+	return	$LOG(STS$K_INFO, "Stop receiver thread, status = %d, exit_flag = %d", status, exit_flag);
 }
 
 
@@ -1242,7 +1415,7 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 }
 
 
-void	*	regcomm	(char * reghost)
+int	regcomm	(char * reghost)
 {
 int	status, chan = 0, _tmo = 3, port = STMQR$K_PORT;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {_tmo, 0};
@@ -1369,7 +1542,7 @@ unsigned	__tiseq = 0;
 
 	_stmqr$shut(chan);
 
-	$LOG(STS$K_INFO, "Stop Registry communication thread, exit_flag = %d", exit_flag);
+	return	$LOG(STS$K_INFO, "Stop Registry communication thread, exit_flag = %d", exit_flag);
 
 }
 
@@ -1428,7 +1601,6 @@ pthread_t rcvtid, regtid;
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
-
 
 	/*
 	 * Start HTTP/TCP stream receiver receiver thread

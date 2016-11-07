@@ -1211,7 +1211,7 @@ KWDENT *	k = ktbl;
 		status = (flags & STARLET$K_LOOKUP_NCASE) ?
 #ifdef	WIN32
 
-			strnicmp
+			_strnicmp
 #else
 			strncasecmp
 #endif

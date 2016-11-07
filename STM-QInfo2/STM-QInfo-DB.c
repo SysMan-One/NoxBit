@@ -39,8 +39,16 @@
 #include	<mysql.h>
 #include	"my_dbug.h"
 
-
 #include	<time.h>
+
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#pragma GCC diagnostic ignored  "-Wformat"
+#pragma GCC diagnostic ignored  "-Wpointer-sign"
+#pragma GCC diagnostic ignored  "-Wsign-compare"
+#pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
+#endif
 
 #define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
 #define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
@@ -233,7 +241,7 @@ unsigned status, on = 1, i, i2, opts = CLIENT_COMPRESS | CLIENT_SSL;
  */
 int	__db_shut	(void)
 {
-unsigned 	i, i2, status;
+unsigned 	i, i2;
 
 	/* Close DB-connection	*/
 	for ( i = 0; i < dbctx_num; i++)
@@ -243,7 +251,7 @@ unsigned 	i, i2, status;
 //			$TRACE("#%d/%d , dbctx:%08X, mysql:%08X, stmt = %08X, '%.*s'", i, i2, &dbctx_arr[i],
 //					dbctx_arr[i].mysql, dbctx_arr[i].stmt[i2], $ASC(&stmts[i2]));
 
-			status = mysql_stmt_close(dbctx_arr[i].stmt[i2]);
+			mysql_stmt_close(dbctx_arr[i].stmt[i2]);
 			}
 
 
@@ -275,7 +283,7 @@ int	__db_chkauth	(
 {
 unsigned status = SS$_NORMAL, rc = SS$_ABORT;
 DB_CTX *	dbctx;
-MYSQL_BIND	in[3] = {0}, out = {0};
+MYSQL_BIND	in[3], out;
 MYSQL_RES *	res;
 MYSQL_STMT *	stmt;
 char		snonce[128], sdigest[128];
@@ -289,6 +297,9 @@ char		snonce[128], sdigest[128];
 	//$TRACE("nonce[0:20] = '%.*s', digest[0:20] = '%.*s'", nonlen, snonce, diglen, sdigest);
 
 	/* Declare input & output parameters ... */
+	memset(&in, 0, sizeof(in));
+	memset(&out, 0, sizeof(out));
+
 	in[0].buffer_type =	MYSQL_TYPE_LONG;
 	in[0].buffer =		&uid;
 	in[0].is_unsigned	= 1;
@@ -379,12 +390,15 @@ int	__db_getstream	(
 {
 unsigned status = SS$_NORMAL, count = 0, is_null = 0, is_error = 0;
 DB_CTX *	dbctx;
-MYSQL_BIND	in[2] = {0}, out = {0};
+MYSQL_BIND	in[2], out;
 MYSQL_RES *	res;
 MYSQL_STMT *	stmt;
 char url [ 512 ];
 
-/* Declare input & output parameters ... */
+	/* Declare input & output parameters ... */
+	memset(&in, 0, sizeof(in));
+	memset(&out, 0, sizeof(out));
+
 	in[0].buffer_type =	in[1].buffer_type = MYSQL_TYPE_LONG;
 	in[0].buffer = &uid;	in[1].buffer = &cid;
 	in[0].is_unsigned =	in[1].is_unsigned = 1;
@@ -481,11 +495,15 @@ int	__db_signreq	(
 {
 unsigned status = SS$_NORMAL, count = 0, is_null = 0, is_error = 0;
 DB_CTX *	dbctx = NULL;
-MYSQL_BIND	in[2] = {0}, out = {0};
+MYSQL_BIND	in[2], out;
 MYSQL_RES *	res;
 MYSQL_STMT *	stmt;
 
 	/* Declare input & output parameters ... */
+	memset(&in, 0, sizeof(in));
+	memset(&out, 0, sizeof(out));
+
+
 	in[0].buffer_type =	MYSQL_TYPE_LONG;
 	in[0].buffer = &uid;
 	in[0].is_unsigned = 1;
@@ -573,11 +591,14 @@ int	__db_accntg	(
 {
 unsigned status = SS$_NORMAL, count;
 DB_CTX *	dbctx;
-MYSQL_BIND	in[4] = {0}, out = {0};
+MYSQL_BIND	in[4], out;
 MYSQL_RES *	res;
 MYSQL_STMT *	stmt;
 
 	/* Declare input & output parameters ... */
+	memset(&in, 0, sizeof(in));
+	memset(&out, 0, sizeof(out));
+
 	in[0].buffer_type =	in[1].buffer_type = MYSQL_TYPE_LONG;
 	in[0].buffer = &uid;	in[1].buffer = &cid;
 	in[0].is_unsigned =	in[1].is_unsigned = 1;

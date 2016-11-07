@@ -52,6 +52,17 @@
 #include	<poll.h>
 #include	<signal.h>
 
+
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#pragma GCC diagnostic ignored  "-Wformat"
+#pragma GCC diagnostic ignored  "-Wpointer-sign"
+#pragma GCC diagnostic ignored  "-Wsign-compare"
+#pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
+#endif
+
+
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #define		__FAC__	"STM-Spreading"
@@ -791,7 +802,6 @@ struct sockaddr_in rsock;
 		}
 
 	close (finp);
-
 
 	__setsockflag(sd, O_NONBLOCK);
 

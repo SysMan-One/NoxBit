@@ -25,6 +25,8 @@ CONFIG(debug, debug|release) {
 	CONFIG		+= -static
 	LIBS		+= -static -static-libgcc -pthread
 
+	LIBS		+= -pthread
+
 	INCLUDEPATH += $$SYSLIB
 	DEPENDPATH += $$SYSLIB
 

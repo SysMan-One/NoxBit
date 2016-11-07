@@ -67,6 +67,17 @@
 
 #include	<openssl/sha.h>
 
+
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#pragma GCC diagnostic ignored  "-Wformat"
+#pragma GCC diagnostic ignored  "-Wpointer-sign"
+#pragma GCC diagnostic ignored  "-Wsign-compare"
+#pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
+#endif
+
+
 #define		__FAC__	"STMQR"		/* Enable empty FAC prefix	*/
 #define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Trace and logging utils	*/

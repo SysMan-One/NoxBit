@@ -19,13 +19,16 @@
  *				replaced some macros with routines.     
  *      25-JUL-2016     RRL     Fixed a logic bug th in the ServiceStart();
                                 'log_dir' changed to 'log_fspec'
+ *	28-OCT-2018	RRL	Replaced "StarLet-TV" with "NoxBit"; removed unused code.
  *--
  */
+
 #include	<windows.h>
 #include	<stdlib.h>
 #include	<stdio.h>
 #include	<stdarg.h>
 #include	<process.h>
+
 #include	"service.h"
 
 #define		_CRT_SECURE_NO_WARNINGS		1
@@ -61,7 +64,7 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
 /*
  * Which registry key in HKLM should we get config info from?
  */
-#define REG_KEY "SOFTWARE\\StarLet-TV"
+#define REG_KEY "SOFTWARE\\NoxBit"
 
 /* clear an object */
 #define CLEAR(x) memset(&(x), 0, sizeof(x))
@@ -72,17 +75,6 @@ char	exe_path[MAX_PATH] = "STM-Hypervisor";
 #define M_INFO    (0)                                  /* informational */
 #define M_SYSERR  (MSG_FLAGS_ERROR|MSG_FLAGS_SYS_CODE) /* error + system code */
 #define M_ERR     (MSG_FLAGS_ERROR)                    /* error */
-
-#if 0
-/* write error to event log */
-#define MSG(flags, ...) \
-        { \
-           char x_msg[256]; \
-           stms_snprintf (x_msg, sizeof(x_msg), __VA_ARGS__);      \
-           AddToMessageLog ((flags), x_msg); \
-        }
-#endif
-
 
 /* write error to event log */
 void	log2evt (
@@ -104,37 +96,6 @@ int len = 0;
 	AddToMessageLog (flags, x_msg);
 }
 
-#if 0
-/* get a registry string */
-#define QUERY_REG_STRING(name, data) \
-	{ \
-	len = sizeof (data); \
-	status = RegQueryValueEx(stms_key, name, NULL, &type, data, &len); \
-	if (status != ERROR_SUCCESS || type != REG_SZ) \
-		{ \
-		SetLastError (status); \
-		log2evt(M_SYSERR, error_format_str, name); \
-		RegCloseKey (stms_key); \
-		goto finish; \
-		} \
-	}
-
-
-
-/* get a registry string */
-#define QUERY_REG_DWORD(name, data) \
-	{ \
-	len = sizeof (DWORD); \
-	status = RegQueryValueEx(stms_key, name, NULL, &type, (LPBYTE)&data, &len); \
-	if (status != ERROR_SUCCESS || type != REG_DWORD || len != sizeof (DWORD)) \
-		{ \
-		SetLastError (status); \
-		log2evt(M_SYSERR, error_format_dword, name); \
-		RegCloseKey (stms_key); \
-		goto finish; \
-		} \
-	}
-#endif
 
 #define SHOW_PARM(name, value, format)	log2evt(M_INFO, "[%s\\%u]  " #name " = " format, __FUNCTION__, __LINE__, (value))
 #define SHOW_STR(var)			SHOW_PARM(var, (var ? var : "UNDEF(NULL)"), "'%s'")
@@ -235,7 +196,7 @@ DWORD	exit_code = 0;
 			if ( exit_code == STILL_ACTIVE )
 				return	1;
 
-			log2evt(M_SYSERR, "StarLet-TV instance has stoped, exe='%s', cmdline='%s', exit_code=0x%x(%d)",
+			log2evt(M_SYSERR, "NoxBit instance has stoped, exe='%s', cmdline='%s', exit_code=0x%x(%d)",
 					exe_path, command_line, exit_code, exit_code);
 			}
 		else	{
@@ -246,7 +207,7 @@ DWORD	exit_code = 0;
 			}
 		}
 
-	log2evt(M_INFO, "Starting StarLet-TV instance process , exe='%s', cmdline='%s'", exe_path, command_line);
+	log2evt(M_INFO, "Starting NoxBit instance process , exe='%s', cmdline='%s'", exe_path, command_line);
 		
 	/* Open logfile as stdout/stderr for soon-to-be-spawned subprocess */
 	if ( log_fspec[0] )
@@ -313,7 +274,7 @@ HKEY stms_key;
 	if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
 		{
 		strcpy(log_fspec, cp);
-		strcat(log_fspec, "\\STMS-Service.log");
+		strcat(log_fspec, "\\STM-Service.log");
 		}
 	else	strcpy(log_fspec, "%TEMP%\\STM-Service.log");
 

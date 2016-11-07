@@ -51,6 +51,7 @@
 *	21-JUN-2016	RRL	Adeed CLI option 'logsize', rename 'log' to 'logfile'.
 *	26-JUL-2016	RRL	Added purge() routine to performs old files deletion.
 *	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode.
+*	24-OCT-2016	RRL	Added configurable options for TCP/UDP ports range: portmin, portmax.
 *
 *--
 */
@@ -84,6 +85,16 @@
 #include	"libtorrent/peer_info.hpp"
 
 
+#ifndef	WIN32
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored  "-Wparentheses"
+#pragma GCC diagnostic ignored  "-Wformat"
+#pragma GCC diagnostic ignored  "-Wpointer-sign"
+#pragma GCC diagnostic ignored  "-Wsign-compare"
+#pragma GCC diagnostic ignored  "-Wwrite-strings"
+#endif
+
+
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 #define		__FAC__	"STMPUSH"
@@ -96,15 +107,17 @@
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
 #define	STMS$K_PORTMIN	6881	/* A port range is supposed to be used as main port of the	*/
-#define	STMS$K_PORTMAX	16881	/* STM-Pusher							*/
+#define	STMS$K_PORTMAX	6900	/* STM-Pusher							*/
 
-ASC		flog = {0},	/* Log file name				*/
+ASC		flog = {$ASCINI("")},	/* Log file name				*/
 				/* A directory root to keep accumulated files	*/
 		spool = {$ASCINI("/tmp/")};
 
 unsigned	trace = 0,	/* Produce extensible diagnostic output		*/
-		logsize = 0,	/* A limit log file size in octets		*/
-		seeder = 1;	/* Start in seeder mode				*/
+		portmin = STMS$K_PORTMIN,
+		portmax = STMS$K_PORTMAX,
+		logsize = 0;	/* A limit log file size in octets		*/
+
 time_t		rescan = 13,	/* An interval to rescan .torrent files		*/
 		keep = 120;	/* Remove files oldest than <keep> seconds	*/
 
@@ -120,6 +133,9 @@ OPTS	optstbl [] = {
 		{$ASCINI("spool"),	&spool, 0,		OPTS$K_STR},
 		{$ASCINI("trace"),	&trace, 0,		OPTS$K_OPT},
 		{$ASCINI("rescan"),	&rescan, 0,		OPTS$K_INT},
+
+		{$ASCINI("portmin"),	&portmin, 0,		OPTS$K_INT},
+		{$ASCINI("portmax"),	&portmax, 0,		OPTS$K_INT},
 
 		{$ASCINI("keep"),	&keep, 0,		OPTS$K_INT},
 
@@ -280,7 +296,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 				//tp.flags = add_torrent_params::flag_update_subscribe | add_torrent_params::flag_auto_managed;
 				//tp.flags |= add_torrent_params::flag_auto_managed;
-				tp.flags != add_torrent_params::flag_seed_mode;
+				tp.flags |= add_torrent_params::flag_seed_mode;
 				//tp.flags |= add_torrent_params::flag_super_seeding;
 				tp.flags |= add_torrent_params::flag_upload_mode;
 				//tp.flags |= add_torrent_params::flag_duplicate_is_error;
@@ -490,6 +506,13 @@ int	chkparams	(void)
 		spool.sts[spool.len]	= '\0';
 		}
 
+	portmin = $MAX(0, portmin);
+	portmax = $MAX(0, portmax);
+
+	portmin = $MIN(portmin, portmax);
+	portmax = $MAX(portmin, portmax);
+
+
 	return	STS$K_SUCCESS;
 }
 
@@ -521,8 +544,8 @@ std::deque<alert*> alerts;
 	$LOG(STS$K_INFO, "Starting ... (built at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
-	 * Process command line arguments
-	 */
+	* Process command line arguments
+	*/
 	if ( ! (1 & (status = __starlet$getparams(argc, argv, optstbl))) )
 		return	status;
 
@@ -533,11 +556,11 @@ std::deque<alert*> alerts;
 		__starlet$setlogfile($ASCPTR(&flog));
 
 	/*
-	 * Initalize BitTorrent session
-	 */
+	* Initalize BitTorrent session
+	*/
 	s.set_alert_mask (alert::error_notification
 		| alert::peer_notification
-		//| alert::port_mapping_notification
+		| alert::port_mapping_notification
 		| alert::storage_notification
 		| alert::tracker_notification
 		| alert::debug_notification
@@ -549,14 +572,18 @@ std::deque<alert*> alerts;
 		//| alert::stats_notification
 		);
 
-	s.stop_dht ();	/* Stop unused features to reduce resources usage	*/
-	s.stop_lsd ();
+	s.stop_natpmp ();
+	s.stop_upnp ();
+
+	//s.stop_dht ();	/* Stop unused features to reduce resources usage	*/
+	//s.stop_lsd ();
+
 
 	/* Initalize and start network listener	*/
-	s.listen_on(std::make_pair(STMS$K_PORTMIN, STMS$K_PORTMAX), ec);
+	s.listen_on(std::make_pair(portmin, portmax), ec);
 	if (ec)
 		return $LOG(STS$K_FATAL, "Failed to open listen socket (in %u-%u range): %s\n",
-			STMS$K_PORTMIN, STMS$K_PORTMAX, ec.message().c_str());
+			portmin, portmax, ec.message().c_str());
 	else	$LOG(STS$K_SUCCESS, "Start listening on port = %u", s.listen_port ());
 
 	s.set_max_uploads (8192);
@@ -572,23 +599,25 @@ std::deque<alert*> alerts;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = 0;
 	settings.listen_queue_size = 512;
-	settings.seeding_outgoing_connections = false;
+	//settings.seeding_outgoing_connections = false;
+	settings.upnp_ignore_nonrouters = true;
 	settings.smooth_connects = false;
 	settings.connection_speed = 0;
+	settings.announce_double_nat = true;
+	settings.local_service_announce_interval = 13;
+	settings.dht_announce_interval = 13;
 
 	settings.always_send_user_agent = true;
 	settings.user_agent = "StarLet TV Pusher/X.01/built at " __DATE__ " " __TIME__ ;
 
-
 	//settings.active_downloads = -1;
 	settings.active_seeds = -1;
 
-#if 0
-	settings.enable_outgoing_utp = false;
-	settings.enable_incoming_utp = false;
-	settings.enable_outgoing_tcp = false;
-	settings.enable_incoming_tcp = false;
-#endif
+	//settings.enable_outgoing_utp = false;
+	//settings.enable_incoming_utp = false;
+	//settings.enable_outgoing_tcp = false;
+	//settings.enable_incoming_tcp = false;
+
 	s.set_settings(settings);
 
 	{
@@ -598,6 +627,9 @@ std::deque<alert*> alerts;
 	peer_id	pid (spid);
 	s.set_peer_id (pid);
 	}
+
+	s.start_natpmp ();
+	s.start_upnp ();
 
 	/*
 	 * Establishning a signals handler
@@ -614,25 +646,26 @@ std::deque<alert*> alerts;
 	/*
 	 * Start
 	 */
-	 if ( status = pthread_create(&stid, 0, loader, 0 ))
+	if ( status = pthread_create(&stid, 0, loader, 0 ))
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
-	 /*
-	  * Eat, sleep, ...
-	  */
+	/*
+	* Eat, sleep, ...
+	*/
 	while ( !exit_flag )
 		{
-		for (status = rescan + 3; status = ::sleep(status); );
-
 		/* Rewind logfile ... */
 		__starlet$rewindlogfile(logsize);
 
 		if ( trace )
 			{
 			/*
-			* Display alerts ...
-			*/
+			 * Display alerts ...
+			 */
+			alerts.clear();
+			s.wait_for_alert(libtorrent::time_duration(7000));
 			s.pop_alerts(&alerts);
+
 
 			for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
 				switch( (*a)->type() )
@@ -646,6 +679,10 @@ std::deque<alert*> alerts;
 						$IFTRACE(trace, __TFAC__ "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
 					}
 			}
+		else	{
+			for (status = rescan + 3; status = ::sleep(status); );
+			}
+
 
 		/* Purge/unload has been expiried torrents, dump some statistics */
 		if (keep)
