@@ -35,6 +35,7 @@
  *				TCP-connections request from browsers by AJAX;
  *				added a global mutex to to help checking the process state from the STM-Tray utility
  *				and prevent start of second instance.
+ *	 8-NOV-2016	RRL	Correct diagnostic message.
  *				
  *
  * --
@@ -357,7 +358,7 @@ WSADATA WsaData;
 	 * Switching socket to listening mode
 	 */
 	if( listen(*sock, MAXCONNQLEN) == -1 )
-		return $LOG(STS$K_FATAL, "listen(%d, 1) : %d", *sock, GetLastError());
+		return $LOG(STS$K_FATAL, "listen(%d, %d) : %d", *sock, MAXCONNQLEN, GetLastError());
 
 	return $LOG(STS$K_SUCCESS, "Passive socket %d has been initialized on port %d", *sock, port);
 }
@@ -395,7 +396,7 @@ int status = STS$K_SUCCESS, len;
 
 	closesocket(client_sock);
 
-	$LOG(STS$K_INFO,  "connection closed, chan = %d", client_sock);
+	$IFTRACE(trace, __TFAC__ "connection closed, chan = %d", client_sock);
 	return status;
 }
 
@@ -721,7 +722,7 @@ int len;
 		len = sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d", client_sock, cid, $ASC(&dir), delay);
 
 		if ( trace )
-			sprintf(&args[len], " -trace");
+			strcat(args, " -trace");
 	}
 	else /* agent_type == MOVIE */
 	{
@@ -730,7 +731,7 @@ int len;
 		len = sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", client_sock, cid, start_pos, $ASC(&dir));
 
 		if ( trace )
-			sprintf(&args[len], " -trace");
+			strcat(args, " -trace");
 	}
 	
 	$IFTRACE(trace, __TFAC__ "Command Line for %s: %s", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), args);
@@ -738,7 +739,7 @@ int len;
 	/*
 	 * Start child process
 	 */
-	if ( !CreateProcess((LPTSTR)agent_path, (LPTSTR)&args[0], NULL, NULL, TRUE, NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi) )
+	if ( !CreateProcess((LPTSTR)agent_path, (LPTSTR)args, NULL, NULL, TRUE, NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi) )
 		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
 
 	$IFTRACE(trace, __TFAC__ "chan = %d closed", client_sock);
@@ -1382,7 +1383,7 @@ HKEY runp_key;
 					
 			if ( qi_req(chan, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata) != STS$K_SUCCESS )
 			{
-				$LOG(STS$K_INFO, "Error Link UID %d", req.cid);
+				$LOG(STS$K_ERROR, "Error Link UID %d", req.cid);
 				send_ans(client_sock, HTTP_500);
 				closesocket(chan);
 				continue;
@@ -1406,7 +1407,7 @@ HKEY runp_key;
 		 * If field Range is not found - it is not error, its maybe Flash Player
 		 */
 		if ( tmp = strstr(buf, "Range: bytes=") ) 
-			sscanf(tmp, "Range: bytes=%d[^-]", &req.start_pos);
+			sscanf(tmp, "Range: bytes=%d[^-\n]", &req.start_pos);
 
 		/*
 		 * Start STM-Agent process

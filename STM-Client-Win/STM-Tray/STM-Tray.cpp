@@ -13,10 +13,11 @@
 **	 1-NOV-2016	RRL	Replaced calling the "STM-Service -start, -stop" by using Win32 API services.
 **	 2-NOV-2016	RRL	Added a check to prevent muptiple instances of the processes;
 **				added 'Clear Cache' functionality to remove chunck's files.
+**	 8-NOV-2016	RRL	Added checking for running STM-Service.exe and disallow "Start" option in this case;
+**				retreive a version information from registry.
+**
 **--
 */
-
-
 
 #include	"stdafx.h"
 #include	"STM-Tray.h"
@@ -46,12 +47,37 @@ char	srv_path[MAX_PATH] = "STM-Service.exe", 	/* To keep a full path name to the
 	update_path [MAX_PATH] = "noxbit-update.exe", 
 	log_fspec[MAX_PATH];
 
-const char	svc_name [] = "NoxBitService";
+const char	svc_name [] = "NoxBitService",
+		mtx_name [] = "Global\\STM-Tray.exe",
+		svc_mtx_name [] = "Global\\NoxBit STM-Service",
+		trace_mtx_name [] = "Global\\NoxBit Trace=ON";
 
 
 HANDLE	log_handle = NULL;
 
 #define	TIMEOUT	(7 * 1000)
+
+/*
+ * Which registry key in HKLM should we get config info from?
+ */
+#define REG_KEY "SOFTWARE\\NoxBit"
+
+/*
+**
+*/
+int	getreg_string (HKEY  key, LPCSTR name, LPBYTE out, LPDWORD outlen)
+{
+DWORD	type = 0,
+	status = RegQueryValueEx(key, name, NULL, &type, out, outlen);
+
+	if ( status != ERROR_SUCCESS || (type != REG_SZ) )
+		{
+		SetLastError (status);
+		$LOG(STS$K_ERROR, "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s", name);
+		}
+
+	return	status;
+}
 
 int	_do_exec	(char *prog, char *arg)
 {
@@ -69,7 +95,6 @@ int	status;
 
 	return	SS$_NORMAL;
 }
-
 
 /*
  *
@@ -123,7 +148,6 @@ HANDLE hFind;
 }
 
 
-
 int	_do_start	(void)
 {
 SC_HANDLE SCManager, Service;
@@ -158,7 +182,6 @@ SERVICE_STATUS service_status;
 	if ( !ControlService(Service, SERVICE_CONTROL_STOP, &service_status) )
 		$LOG(STS$K_FATAL, "ControlService(SERVICE_CONTROL_STOP, %s) -> %d", svc_name, GetLastError());
 
-
 	CloseServiceHandle(Service);
 	CloseServiceHandle(SCManager);
 
@@ -174,20 +197,20 @@ int APIENTRY _tWinMain	(
 {
 UNREFERENCED_PARAMETER(hPrevInstance);
 UNREFERENCED_PARAMETER(lpCmdLine);
-MSG msg;
-HACCEL hAccelTable;
+MSG	msg;
+HACCEL	hAccelTable;
 char	buf[MAX_PATH + 1], *cp;
 HANDLE	hMutex;
 int	status;
 
 
 	/* We are alone ?	*/
-	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
-		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+	if ( !(hMutex = CreateMutex (NULL, TRUE, mtx_name)) )
+		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", mtx_name, GetLastError());
 	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
 		{
 		CloseHandle(hMutex);
-		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", svc_name, GetLastError());
+		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", mtx_name, GetLastError());
 		}
 
 
@@ -197,7 +220,6 @@ int	status;
 	if ( cp = strrchr(buf, '\\') )
 		*cp = '\0';
 	else	buf[0] = '\0';
-
 
 #if _DEBUG
 	strcpy(buf, "C:\\Program Files\\NoxBit");
@@ -212,7 +234,6 @@ int	status;
 
 	status = __starlet$setlogfile(log_fspec);
 #endif
-
 
 	sprintf(srv_path, "%s\\%s", buf, "STM-Service.exe");
 	sprintf(update_path, "%s\\%s", buf, "noxbit-update.exe");
@@ -326,6 +347,25 @@ void Init()
 {
 	// user defined message that will be sent as the notification message to the Window Procedure 
 }
+
+
+void	__About()
+{
+char	sts[32] = {0}, buf[255];
+DWORD	len = sizeof(sts);
+HKEY	stms_key;
+
+	if ( !RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
+		{
+		getreg_string(stms_key, "Version", (LPBYTE) sts, (LPDWORD) &len);
+		RegCloseKey (stms_key);
+		}
+
+	sprintf(buf, "NoxBit Peer Agent, Version: %.*s", len, sts);
+
+	MessageBox(NULL, _T(buf), _T("About"), MB_OK);
+}
+
 //
 //  FUNCTION: WndProc(HWND, UINT, WPARAM, LPARAM)
 //
@@ -336,10 +376,17 @@ void Init()
 //  WM_DESTROY	- post a quit message and return
 //
 //
+
+
+
+
+HANDLE	hMutex_trc = NULL;
+
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
-int wmId, wmEvent;
+int wmId, wmEvent, running = FALSE, status;
 POINT lpClickPoint;
+HANDLE	hMutex = NULL;
 
 	switch (message)
 		{
@@ -350,28 +397,43 @@ POINT lpClickPoint;
 				case WM_RBUTTONDOWN: 
 					UINT uFlag = MF_BYPOSITION|MF_STRING;
 
+					/* Is the STM-Service.exe has been started ?	*/
+					if ( hMutex = CreateMutex (NULL, TRUE, svc_mtx_name) )
+						{
+						if ( (status = GetLastError()) == ERROR_ALREADY_EXISTS ) 
+							running = TRUE;
+						}
+					
+					if ( (status = GetLastError()) == ERROR_ACCESS_DENIED )
+						running = TRUE;
+
+					CloseHandle(hMutex);
+
+
 					GetCursorPos(&lpClickPoint);
 					hPopMenu = CreatePopupMenu();
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ABOUT, _T("About"));
 
+					/*
 					if ( bDisable == TRUE )
 						uFlag |= MF_GRAYED;
+					*/
 
-					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_START, _T("Start"));
-					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_STOP, _T("Stop"));
+					if ( !running )	/* Don't display "Start" option in case of STM-Service.exe running */
+						InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_START, _T("Start"));
+					else	InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_STOP,  _T("Stop"));
+
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_UPDATE, _T("Check for Updates"));
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));				
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_CLEARCACHE, _T("Clear Cache"));
 
-					/*
-					if ( bDisable == TRUE )
-						InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ENABLE, _T("Set Trace=On"));									
-					else	InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_DISABLE, _T("Set Trace=Off"));				
-					*/
-					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));
-					
+					if ( !hMutex_trc )
+						InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ENABLE, _T("Set /TRACE=ON"));									
+					else	InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_DISABLE, _T("Set /TRACE=OFF"));				
+
+					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));	
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_EXIT, _T("Exit"));
 									
@@ -388,7 +450,9 @@ POINT lpClickPoint;
 			switch (wmId)
 				{
 				case IDM_ABOUT:
-					DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
+					
+					__About();
+					//DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
 					break;
 
 				case IDM_START:
@@ -409,11 +473,21 @@ POINT lpClickPoint;
 					MessageBox(NULL, _T("Cache has been cleared"), _T("Clear Cache"), MB_OK);
 					break;
 
-				case IDM_DISABLE:
-					bDisable = TRUE;
+				case IDM_DISABLE:	/* Set /TRACE=OFF	*/
+					CloseHandle(hMutex_trc);
+					hMutex_trc = NULL;
+
+					MessageBox(NULL, _T("Please STOP/START NoxBit Service"), _T("Set /TRACE=OFF"), MB_OK);
 					break;
-				case IDM_ENABLE:
-					bDisable = FALSE;
+
+				case IDM_ENABLE:	/* Set /TRACE=ON	*/
+					if ( !(hMutex_trc = CreateMutex (NULL, TRUE, trace_mtx_name)) )
+						{
+						char sts[255];
+						sprintf(sts, "Error: %d", GetLastError());
+						MessageBox(NULL, _T(sts), _T("Error SET /TRACE=ON"), MB_OK);
+						}
+					else	MessageBox(NULL, _T("Please STOP/START NoxBit Service"), _T("Set /TRACE=ON"), MB_OK);
 					break;
 
 				case IDM_EXIT:
@@ -440,10 +514,22 @@ POINT lpClickPoint;
 	return 0;
 }
 
+
+
+
 // Message handler for about box.
 INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
 UNREFERENCED_PARAMETER(lParam);
+char	sts[255] = {0};
+DWORD	len = sizeof(sts);
+HKEY	stms_key;
+
+	if ( !RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
+		{
+		getreg_string(stms_key, "Version", (LPBYTE) sts, (LPDWORD) &len);
+		RegCloseKey (stms_key);
+		}
 
 	switch (message)
 		{

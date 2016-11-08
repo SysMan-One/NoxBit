@@ -22,6 +22,9 @@
  *	28-OCT-2018	RRL	Replaced "StarLet-TV" with "NoxBit"; removed unused code.
  *	 7-NOV-2016	RRL	Added global mutex initialization to help STM-Tray define that service has been started
  *				or ... not.
+ *	 8-NOV-2016	RRL	Changed area scope for the mutex 'svc_name' to "Global\\NoxBit STM-Service";
+ *				added a logic to start STM-Hypervisor with 'trace' option depending
+ *				on "Global\\NoxBit Trace=ON";
  *--
  */
 
@@ -60,9 +63,10 @@ STARTUPINFO	si;
 PROCESS_INFORMATION	pi;
 char		command_line[MAX_PATH],
 		log_fspec[MAX_PATH];
-DWORD		port = 6689;
+DWORD		port = 6689, gtrace = 0;
 char	exe_path[MAX_PATH] = "STM-Hypervisor";
-const char	svc_name [] = "NoxBit STM-Service";
+const char	svc_name [] = "Global\\NoxBit STM-Service",
+		trace_mtx_name [] = "Global\\NoxBit Trace=ON";
 
 /*
  * Which registry key in HKLM should we get config info from?
@@ -98,7 +102,6 @@ int len = 0;
 
 	AddToMessageLog (flags, x_msg);
 }
-
 
 #define SHOW_PARM(name, value, format)	log2evt(M_INFO, "[%s\\%u]  " #name " = " format, __FUNCTION__, __LINE__, (value))
 #define SHOW_STR(var)			SHOW_PARM(var, (var ? var : "UNDEF(NULL)"), "'%s'")
@@ -200,7 +203,7 @@ DWORD	exit_code = 0;
 				return	1;
 
 			log2evt(M_SYSERR, "NoxBit instance has stoped, exe='%s', cmdline='%s', exit_code=0x%x(%d)",
-					exe_path, command_line, exit_code, exit_code);
+				exe_path, command_line, exit_code, exit_code);
 			}
 		else	{
 			log2evt(M_SYSERR, "Non-exist process, exe='%s', cmdline='%s', pid=0x%x (%d), tid=0x%x(%d)",
@@ -213,23 +216,22 @@ DWORD	exit_code = 0;
 	log2evt(M_INFO, "Starting NoxBit instance process , exe='%s', cmdline='%s'", exe_path, command_line);
 		
 	/* Open logfile as stdout/stderr for soon-to-be-spawned subprocess */
-	if ( log_fspec[0] )
+	if ( gtrace && log_fspec[0] )
 		{
-		log_handle = CreateFile (log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &sa.sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		strcat(command_line, " -trace ");
+
+		log_handle = CreateFile (log_fspec, GENERIC_WRITE, FILE_SHARE_READ, &sa.sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
 		if ( log_handle == INVALID_HANDLE_VALUE )
 			log2evt(M_SYSERR, "Cannot open logfile '%s'", log_fspec); 
+		else		/* Update SYS$OUPUT/SYS$ERROR ... */
+			si.hStdOutput = si.hStdError = log_handle;
 
-		/* Append to logfile - set file pointer to EOF */
-		if ( SetFilePointer (log_handle, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER )
-			{
-			log2evt(M_SYSERR, "Cannot seek to end of logfile: %s", log_fspec);
-			CloseHandle (log_handle);
-			}
 		}
 
-	/* Update SYS$OUPUT/SYS$ERROR ... */
-	si.hStdOutput = si.hStdError = log_handle;
+
+
+
 
 	/*
 	** Create an StarLet Streaming-system instance process
@@ -253,10 +255,10 @@ DWORD	exit_code = 0;
 
 VOID ServiceStart (DWORD dwArgc, LPTSTR *lpszArgv)
 {
-DWORD	len,status;
+DWORD	len, status;
 char *	cp, buf[MAX_PATH];
 HKEY stms_key;
-HANDLE	hMutex;
+HANDLE	hMutex, hMutex_trc;
 
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
@@ -267,6 +269,19 @@ HANDLE	hMutex;
 		log2evt(M_SYSERR, "CreateMutex (%s) -> %d", svc_name, GetLastError());
 		goto	finish;
 		}
+
+	/* Set /TRACE=ON ?	*/
+	if ( !(hMutex_trc = CreateMutex (NULL, TRUE, trace_mtx_name)) )
+		gtrace = FALSE;
+	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
+		gtrace = TRUE;
+
+	if ( (status = GetLastError()) == ERROR_ACCESS_DENIED )
+		gtrace = TRUE;
+
+	CloseHandle(hMutex_trc);
+
+
 
 	ResetError ();
 
@@ -282,15 +297,6 @@ HANDLE	hMutex;
 		goto	finish;
 		}
 
-	/*
-	* Preinitialize a log file specification
-	*/
-	if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
-		{
-		strcpy(log_fspec, cp);
-		strcat(log_fspec, "\\STM-Service.log");
-		}
-	else	strcpy(log_fspec, "%TEMP%\\STM-Service.log");
 
 	GetModuleFileName(0, buf, MAX_PATH);
 	log2evt(M_INFO, "GetModuleFileName() -> %s", buf);
@@ -314,8 +320,16 @@ HANDLE	hMutex;
 		len = sizeof(log_fspec);
 
 		if ( status = getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
-			log_fspec [ 0 ] = '\0';
-
+			{
+			/*
+			* Get %TEMP%/%TMP% variable environment path if exist or create local folder
+			*/
+			if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
+				sprintf(log_fspec, "%s\\STM-Service.log", cp);
+			else	log_fspec[0] = '\0';
+			}
+		else	log_fspec[len] = '\0';
+				
 		status = getreg_dword (stms_key, "port", &port);
 
 		RegCloseKey (stms_key);
