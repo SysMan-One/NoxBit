@@ -32,7 +32,9 @@
 *	27-APR-2016	RRL	Fixed a bug with using non-reenterant gethostbyname () in the _stmqr$connect ().
 *	 5-MAY-2016	RRL	Fixed compilation problem in the _stmqr$connect () under Windoze.
 *	 2-AUG-2016	RRL	Some cosmetic changes to prevent warning compilation under Win32;
-*					fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
+*				fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
+*	15-NOV-2016	RRL	Changed POSIX-branch stmqr$connect () to using I/O connect's timeout and replacing gethostbyname() shit
+*				with getaddrinfo() shit.
 *
 *--
 */
@@ -84,7 +86,170 @@
 #include	"STM-QInfo.h"
 
 
-static const int on	= 1;
+static const int on	= 1,
+		iotmo	= 5;		/* I/O timeout = 5 seconds	*/
+
+
+
+
+
+#ifndef		WIN32
+
+static inline int	__setsockflag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( !(status & flag) )
+		if ( 0 > (status = fcntl(sd, F_SETFL, status | flag)) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status | flag);
+
+	return	STS$K_SUCCESS;
+}
+
+
+static inline int	__clrsockflag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( (status & flag) )
+		if ( 0 > (status = fcntl(sd, F_SETFL, status  & (~flag))) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status  & (~flag) );
+
+	return	STS$K_SUCCESS;
+}
+
+
+static void *	__get_in_addr(struct sockaddr *sa)
+{
+	if (sa->sa_family == AF_INET)
+		return &(((struct sockaddr_in*)sa)->sin_addr);
+
+	return &(((struct sockaddr_in6*)sa)->sin6_addr);
+}
+
+
+
+
+/**
+ * @brief _stmqr$connect - Initialize a context for network service, establish a connection
+ *	to specified remote  address and port. If there is a 'portend' parameter is take place:
+ *	then connect(host:port), connect(host:port+1) .... connect(host:portend).
+ *
+ * @param ctx	-	a created context , supposed to be used in all sequentive calls
+ * @param host	-	A remote host IP address or name
+ * @param port	-	A TCP port number
+ * @param portend -	A highest TCP port number to try
+ *
+ * @return
+ *	Condition code, see STS$K_* constants.
+ */
+
+int	_stmqr$connect	(
+			int *	sd,
+		char	*	host,
+		unsigned	port,
+		unsigned	portend
+			)
+{
+int	status, i;
+struct pollfd pfd = {0, POLLIN | POLLOUT | POLLPRI, 0};
+struct addrinfo hints, *adilist, *adip;
+char	buf[512], service[32];
+
+	/*
+	 * If there is a port range has been defined by 'portend'
+	 * try to connect() in loop ...
+	 */
+	if ( portend )
+		{
+		for ( i = $MIN(port, portend); i < $MAX(port, portend); i++ )
+			if ( 1 & (status = __connect(sd, host, i, 0)) )
+				return	status;
+		}
+
+	/*
+	 * Initialize socket structure
+	 */
+	memset(&hints, 0, sizeof hints);
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	sprintf(service, "%d", port);
+
+	if ( status = getaddrinfo(host, service, &hints, &adilist) )
+		return	$LOG(STS$K_ERROR, "Cannot resolve %s:%u, %s", host, port, gai_strerror(status));
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (pfd.fd = socket(AF_INET, SOCK_STREAM, 0)) )
+		return	$LOG(STS$K_FATAL, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
+
+	if ( !( 1 & __setsockflag (pfd.fd, O_NONBLOCK)) )
+		{
+		close (pfd.fd);
+		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
+		}
+
+
+	/*
+	 * Try to connect a remote host
+	 */
+	for(adip = adilist; adip; adip = adip->ai_next)
+		{
+		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
+
+		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, buf, port);
+
+		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
+			&& (errno != EINPROGRESS) && (errno !=EALREADY) )
+			$LOG(STS$K_ERROR, "connect(%s:%u) -> status = %d, %d", buf , port, status, errno);
+		else	{
+			/* Start waiting for establishing TCP-connection ... */
+			if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
+				$LOG(STS$K_ERROR, "poll(%d, POLLIN | POLLOUT | POLLPRI) -> status = %d, %d", pfd.fd, status, errno);
+			else if ( (status == 1) && (pfd.revents == POLLOUT) )
+				{
+				//$TRACE("status = %d, errno = %d, pfd.revents = %08x, POOLIN = %08x", status, errno, pfd.revents, POLLOUT);
+				status = 0;
+				break;
+				}
+			else	{
+				status = $LOG(STS$K_ERROR, "Connection request to %s (%s:%u) timeout.", host, buf, port);
+				errno = ETIMEDOUT;
+				}
+			}
+		}
+
+	freeaddrinfo(adilist);
+
+	/*
+	 * Check result of establishing of TCP-connection
+	 */
+	if ( !status )
+		$LOG(STS$K_INFO, "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
+	else	{
+		close(pfd.fd);
+		return STS$K_ERROR;
+		}
+
+	*sd = pfd.fd;
+
+	return	STS$K_SUCCESS;
+}
+#else		/* if WIN32	*/
+
 
 
 /**
@@ -222,6 +387,7 @@ WSADATA WsaData;
 
 	return	STS$K_SUCCESS;
 }
+#endif
 
 /**
  * @brief _stmqr$init_svc - Initialize a context for network service, create listening socket with

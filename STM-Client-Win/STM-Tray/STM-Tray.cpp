@@ -15,6 +15,8 @@
 **				added 'Clear Cache' functionality to remove chunck's files.
 **	 8-NOV-2016	RRL	Added checking for running STM-Service.exe and disallow "Start" option in this case;
 **				retreive a version information from registry.
+**	17-NOV-2016	RRL	Added a dialog box to change UID and Password;
+**				added Restart as Stop/Start actine there is need;
 **
 **--
 */
@@ -22,6 +24,7 @@
 #include	"stdafx.h"
 #include	"STM-Tray.h"
 #include	<stdio.h>
+#include	<openssl/sha.h> 
 
 #include	"StarLet.h"
 
@@ -47,6 +50,8 @@ char	srv_path[MAX_PATH] = "STM-Service.exe", 	/* To keep a full path name to the
 	update_path [MAX_PATH] = "noxbit-update.exe", 
 	log_fspec[MAX_PATH];
 
+int	restart = 0;		/* Global restart flag	*/
+
 const char	svc_name [] = "NoxBitService",
 		mtx_name [] = "Global\\STM-Tray.exe",
 		svc_mtx_name [] = "Global\\NoxBit STM-Service",
@@ -61,6 +66,9 @@ HANDLE	log_handle = NULL;
  * Which registry key in HKLM should we get config info from?
  */
 #define REG_KEY "SOFTWARE\\NoxBit"
+#define	REG_UID	"UserName"
+#define	REG_PWD	"Password"
+
 
 /*
 **
@@ -366,6 +374,161 @@ HKEY	stms_key;
 	MessageBox(NULL, _T(buf), _T("About"), MB_OK);
 }
 
+
+
+/*
+ *++
+ *
+ *  DESCRIPTION:
+ *      Update Account information in Registry
+ *
+ *  INPUT:
+ *      uid[in]	- UID of user
+ *	pwd[in] - SHA1(uid + password)
+ *
+ *  OUTPUT:
+ *	NONE
+ *
+ *  RETURN VALUE:
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *
+ *--
+ */
+int update_acc_info(int uid, char* pwd)
+{
+HKEY stms_key;
+int	status = 0;
+DWORD key_len;
+
+	/*
+	 * Open Registry key for set UID and password 
+	 */
+	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
+	
+	/*
+	 * Set UID
+	 */
+	key_len = sizeof(uid); 
+	if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
+	{ 	
+		RegCloseKey(stms_key);	
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+	}
+
+	/*
+	 * Set PWD
+	 */
+	key_len = SHA_DIGEST_LENGTH*2+1; 
+	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)pwd, key_len)) != ERROR_SUCCESS )			
+	{ 	
+		RegCloseKey(stms_key);	
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
+	}
+
+	RegCloseKey(stms_key);
+
+	return STS$K_SUCCESS;	
+}
+ 
+
+// Message handler for about box.
+INT_PTR CALLBACK ModLogin(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+UNREFERENCED_PARAMETER(lParam);
+int	status, uid = 0, ulen = 0, plen = 0;
+static int olduid = 0;
+char	buf[128], pass[128];
+static char oldpass[128];
+HKEY	stms_key;
+SHA_CTX	sha;
+
+	switch (message)
+		{
+		case WM_INITDIALOG:
+			/* Retreive a current UID from registry		*/
+			if ( !RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
+				{
+				status = sizeof(olduid);
+				getreg_string(stms_key, "UserName", (LPBYTE) &olduid, (LPDWORD) &status);
+				RegCloseKey (stms_key);
+				}
+
+			/* Show the has been retreived UID		*/
+			status = sprintf(buf, "%u", olduid);
+			if ( SetDlgItemText(hDlg, IDC_UID, buf) )
+				status = GetLastError();
+
+
+			/* Retreive a current Password from registry	*/
+			if ( !RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
+				{
+				status = sizeof(oldpass);
+				getreg_string(stms_key, "Password", (LPBYTE) &oldpass, (LPDWORD) &status);
+				RegCloseKey (stms_key);
+				}
+
+			/* 'Show' first 8 characters of the the has been retreived Password		*/
+			oldpass[8] = '\0';
+			if ( SetDlgItemText(hDlg, IDC_PASSWORD, oldpass) )
+				status = GetLastError();
+
+			return (INT_PTR)TRUE;
+
+		case WM_COMMAND:
+			if (LOWORD(wParam) == IDCANCEL)
+				{
+				EndDialog(hDlg, LOWORD(wParam));
+				return (INT_PTR)TRUE;
+				}
+
+			if ( LOWORD(wParam) == IDOK )
+				{
+				if ( !(ulen = GetDlgItemText(hDlg, IDC_UID, buf, sizeof(buf))) )
+					break;
+
+				buf[ulen] = '\0';
+
+				/* Sanity check for zero length and 999=Red Devil account	*/
+				if ( !(uid = atoi(buf)) )
+					break;
+
+				if ( uid == 999 )
+					break;
+
+				if ( !(plen = GetDlgItemText(hDlg, IDC_PASSWORD, pass, sizeof(pass))) )
+					break;
+
+				pass[plen] = '\0';
+
+				/* SHA1(UID + pwd), convert binary hash in to hex ASCI string	*/
+				SHA1_Init(&sha);
+				SHA1_Update(&sha, buf, ulen);
+				SHA1_Update(&sha, pass, plen);
+				SHA1_Final((unsigned char*)pass, &sha);
+
+				__starlet$bin2hex(pass, buf, SHA_DIGEST_LENGTH); 
+
+				if ( (olduid != uid) || (status = memcmp(oldpass, buf, 8)) )
+					{
+					/* Update registry data with new UID, Password			*/
+					status = update_acc_info(uid, buf);
+					restart = 1;
+					}
+
+				EndDialog(hDlg, LOWORD(wParam));
+				return (INT_PTR)TRUE;
+				}
+
+			
+
+  			break;
+		}
+
+	return (INT_PTR)FALSE;
+}
+
+
 //
 //  FUNCTION: WndProc(HWND, UINT, WPARAM, LPARAM)
 //
@@ -376,9 +539,6 @@ HKEY	stms_key;
 //  WM_DESTROY	- post a quit message and return
 //
 //
-
-
-
 
 HANDLE	hMutex_trc = NULL;
 
@@ -424,14 +584,15 @@ HANDLE	hMutex = NULL;
 					else	InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_STOP,  _T("Stop"));
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_UPDATE, _T("Check for Updates"));
+					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_MODLOGIN, _T("Set UID, Password"));
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));				
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_CLEARCACHE, _T("Clear Cache"));
 
 					if ( !hMutex_trc )
-						InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ENABLE, _T("Set /TRACE=ON"));									
-					else	InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_DISABLE, _T("Set /TRACE=OFF"));				
+						InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ENABLE, _T("Trace On"));									
+					else	InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_DISABLE, _T("Trace Off"));				
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));	
 
@@ -450,10 +611,24 @@ HANDLE	hMutex = NULL;
 			switch (wmId)
 				{
 				case IDM_ABOUT:
-					
 					__About();
 					//DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
 					break;
+
+				case IDM_MODLOGIN:
+					restart = 0;
+					if ( IDOK == DialogBox(hInst, MAKEINTRESOURCE(IDD_MODLOGIN), hWnd, ModLogin) 
+						&& restart )
+						{
+						_do_stop();
+						_do_start();
+
+						MessageBox(NULL, _T("NoxBit Service has been restarted"), _T("Set UID, Password"), MB_OK);
+
+						restart	= 0;
+						}
+					break;
+
 
 				case IDM_START:
 					_do_start();
@@ -477,7 +652,10 @@ HANDLE	hMutex = NULL;
 					CloseHandle(hMutex_trc);
 					hMutex_trc = NULL;
 
-					MessageBox(NULL, _T("Please STOP/START NoxBit Service"), _T("Set /TRACE=OFF"), MB_OK);
+					_do_stop();
+					_do_start();
+
+					MessageBox(NULL, _T("NoxBit Service has been restarted"), _T("Trace Off"), MB_OK);
 					break;
 
 				case IDM_ENABLE:	/* Set /TRACE=ON	*/
@@ -485,9 +663,14 @@ HANDLE	hMutex = NULL;
 						{
 						char sts[255];
 						sprintf(sts, "Error: %d", GetLastError());
-						MessageBox(NULL, _T(sts), _T("Error SET /TRACE=ON"), MB_OK);
+						MessageBox(NULL, _T(sts), _T("Error Trace On"), MB_OK);
 						}
-					else	MessageBox(NULL, _T("Please STOP/START NoxBit Service"), _T("Set /TRACE=ON"), MB_OK);
+					else	{
+						_do_stop();
+						_do_start();
+
+						MessageBox(NULL, _T("NoxBit Service has been restarted"), _T("Trace On"), MB_OK);
+						}
 					break;
 
 				case IDM_EXIT:
@@ -498,12 +681,14 @@ HANDLE	hMutex = NULL;
 					return DefWindowProc(hWnd, message, wParam, lParam);
 				}
 			break;
+
 			/*
 		case WM_PAINT:
 			hdc = BeginPaint(hWnd, &ps);
 			// TODO: Add any drawing code here...
 			EndPaint(hWnd, &ps);
 			break;*/
+
 		case WM_DESTROY:
 			PostQuitMessage(0);
 			break;
@@ -547,3 +732,5 @@ HKEY	stms_key;
 
 	return (INT_PTR)FALSE;
 }
+
+

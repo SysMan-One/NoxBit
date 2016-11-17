@@ -55,6 +55,11 @@
 *	 9-AUG-2016	RRL	Correct diagnostic messages.
 *	 6-SEP-2016	RRL	Fixed a bug in the shutdown_session ().
 *	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode
+*	10-NOV-2016	RRL	Improved diagnostic message around of mutex lock/unlock.
+*	14-NOV-2016	RRL	Added explicit initialization/destroing of sctx' mutexes in fight with EBUSY trouble.
+*	15-NOV-2016	RRL	Disabled a generation of the SIGPIPE signal - all I/O errors has been handled bi implemented logic;
+*				increased default 'maxstreams' from 512 to 1024;
+*				added some code to performs more cleanuping actions at process' stopping time;
 *
 *
 *--
@@ -126,7 +131,7 @@ ASC	logfile = {$ASCINI("")},			/* Log file name				*/
 
 unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
 	logsize = 0,			/* A limit log file size in octets		*/
-	maxstreams = 512,		/* A maximum served streams count		*/
+	maxstreams = 1024,		/* A maximum served streams count		*/
 	maxworkers = 3,			/* A maximum number of worker's threads		*/
 	maxevents = 256,		/* A maximum I/O events to be returned by epoll_wait() */
 	dbport = 0,
@@ -269,7 +274,6 @@ struct sockaddr_in *	rsock
 int	status, port = 80, chan = 0, diglen = 0;
 char	proto[32] = {"http"}, host[255] = {0}, sport[32] ={0}, path[32] = "/", urlreq [ 1024 ], tmp[1024],
 	dig[128] = {0};
-struct sockaddr_in lsock;
 ASC	emptyudata = {0};
 
 	if ( !udata )
@@ -294,7 +298,7 @@ ASC	emptyudata = {0};
 	port = port ? port : 80;
 
 
-	if ( !(1 & (status = _stmqr$connect(&chan, &lsock, host, port, 0))) )
+	if ( !(1 & (status = _stmqr$connect(&chan, host, port, 0))) )
 		return	$LOG(STS$K_ERROR, "Cannot connect to %s:%d", host, port);
 
 #if	0
@@ -787,13 +791,12 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 			{
 			sctx->pdu.len = 0;
 			sctx->pdu.code = $LOG(STS$K_FATAL, "[#%d] Authorization check error, UID=%d, CID=%d", sctx->sd, sctx->uid, cid);
-#if 0
-			if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
-				$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+
+			if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
+				$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
 
 			return	status;
-#endif
 			}
 		}
 
@@ -952,7 +955,7 @@ int	status = SS$_NORMAL;
 
 int	session_close	(
 	struct __sessctx *sctx
-		)
+			)
 {
 int	status;
 
@@ -976,6 +979,13 @@ int	status;
 	$LOG(STS$K_INFO, "[#%d] Stop session, sctx = %08x.", sctx->sd, sctx);
 
 	_stmqr$shut(sctx->sd);
+
+	if ( status = pthread_mutex_unlock (&sctx->lock) )
+		$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+
+	if ( status = pthread_mutex_destroy (&sctx->lock) )
+		$LOG(STS$K_FATAL, "pthread_mutex_destroy() -> %d, errno = %d", status, errno);
+
 	free(sctx);
 
 	return	SS$_NORMAL;
@@ -1225,7 +1235,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 	__starlet$add_time (&stime, &delta, &etime);
 
 	if ( status = pthread_mutex_timedlock(&sctx->lock, &etime) )
-		return	$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+		return	$LOG(STS$K_FATAL, "pthread_mutex_timedlock() -> %d, errno = %d", status, errno);
 
 	if ( !(1 & (status = io_proc(sctx))) )
 		{
@@ -1285,7 +1295,7 @@ struct __sessctx * sctx = NULL;
 		/*
 		 * Has got events, try to get an Session Context from a queue
 		 */
-		while ( 1 & $REMQHEAD(&iolist, &sctx, &status) )
+		while ( !exit_flag && (1 & $REMQHEAD(&iolist, &sctx, &status)) )
 			{
 			//$IFTRACE(trace, "sctx = %08x, .events = %08x", sctx, sctx->events);
 
@@ -1379,11 +1389,25 @@ struct __sessctx *sctx;
 			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
 			close(sd);
+
+			continue;
 			}
 
 		/*
 		 * Prepare new session for EPOLL-ing
 		 */
+		if ( status = pthread_mutex_init (&sctx->lock, NULL) )
+			{
+			$LOG(STS$K_FATAL, "pthread_mutex_init() -> %d, errno = %d", status, errno);
+
+			free(sctx);
+
+			close (sd);
+
+			continue;
+			}
+
+
 		sctx->rsock = rsock;
 		ev.data.ptr = sctx;
 		sctx->sd = sd;
@@ -1407,13 +1431,22 @@ struct __sessctx *sctx;
 		sctxlist = sctx;
 
 		if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
+			{
 			exit_flag = $LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+
+			free(sctx);
+			close(sd);
+
+			continue;
+			}
+
 
 		if ( 0 > epoll_ctl(epollfd, EPOLL_CTL_ADD, sd, &ev) )
 			{
 			$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_ADD, %d, ... ), errno = %d", epollfd, sd, errno);
 			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
+			free(sctx);
 			close(sd);
 
 			continue;
@@ -1568,14 +1601,13 @@ ILE3	in_items [] = {
 void	simpleclient		(void)
 {
 int	status, chan;
-struct sockaddr_in lsock = {0};
 
 	while ( !exit_flag )
 		{
 		/*
 		 * Connect to remote server
 		 */
-		status = _stmqr$connect(&chan, &lsock, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
+		status = _stmqr$connect(&chan, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
 		_simpleclient(chan);
 		status = _stmqr$shut(chan);
 		}
@@ -1710,14 +1742,13 @@ ILE3	in_items [] = {
 void	simplestreamer		(void)
 {
 int	status, chan;
-struct sockaddr_in lsock = {0};
 
 	while ( !exit_flag  )
 		{
 		/*
 		 * Connect to remote server
 		 */
-		status = _stmqr$connect(&chan, &lsock, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
+		status = _stmqr$connect(&chan, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
 		_simplestreamer(chan);
 		status = _stmqr$shut(chan);
 		}
@@ -1727,9 +1758,6 @@ struct sockaddr_in lsock = {0};
 void	sig_handler (int signo)
 {
 static	unsigned signalcounts = 0;
-
-
-	$TRACE("signo = %d/%x", signo, signo);
 
 	if ( signo == SIGUSR1 )
 		{
@@ -1774,9 +1802,9 @@ time_t	curtime;
 			/*
 			 * Try to lock context
 			 */
-			if ( pthread_mutex_trylock(&sctx->lock) )
+			if ( status = pthread_mutex_trylock(&sctx->lock) )
 				{
-				$LOG(STS$K_FATAL, "pthread_mutex_trylock() -> %d, errno = %d", status, errno);
+				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_trylock() -> %d, errno = %d", sctx->sd, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1787,7 +1815,8 @@ time_t	curtime;
 			if ( (!(sctx->iostate & IO_CLOSED))
 				&& ((sctx->lastio > curtime) || (sctx->bcast)) )
 				{
-				pthread_mutex_unlock(&sctx->lock);
+				if ( status = pthread_mutex_unlock(&sctx->lock) )
+					$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1802,9 +1831,10 @@ time_t	curtime;
 			 */
 			if ( status = pthread_mutex_lock(&sctxlist_mtx) )
 				{
-				$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_lock() -> %d, errno = %d", sctx->sd, status, errno);
 
-				pthread_mutex_unlock(&sctx->lock);
+				if ( status = pthread_mutex_unlock(&sctx->lock) )
+					$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1824,7 +1854,7 @@ time_t	curtime;
 				}
 
 			if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
-				$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
 
 			/*
 			 * Try to close I/O channel, it will generate a EPOLL's event ...
@@ -1847,6 +1877,10 @@ void	shutdown_session	(void)
 {
 int	status, allcount, stopcount;
 struct __sessctx *sctx = sctxlist, *sctx2kill;
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
+
+
+
 
 
 	$LOG(STS$K_INFO, "Start shutting down sessions ...");
@@ -1855,19 +1889,32 @@ struct __sessctx *sctx = sctxlist, *sctx2kill;
 		$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 
 
-	for ( allcount = stopcount = 0, sctx = sctxlist; sctx; sctx = sctx->next, allcount++ )
+	for ( allcount = stopcount = 0, sctx = sctxlist; sctx; allcount++ )
 		{
+		if ( status = clock_gettime(CLOCK_REALTIME, &stime) )
+			$LOG(STS$K_ERROR, "clock_gettime -> %d", status);
+
+		__starlet$add_time (&stime, &delta, &etime);
+
+
 		/*
 		 * Try to lock context
 		 */
-		if ( pthread_mutex_trylock(&sctx->lock) )
+		if ( status = pthread_mutex_timedlock(&sctx->lock, &etime) )
+			{
+			$LOG(STS$K_FATAL, "[#%d] pthread_mutex_timedlock() -> %d, errno = %d", sctx->sd, status, errno);
+
+			sctx = sctx->next;
+
 			continue;
+			}
 
 		/*
 		 * Try to close I/O channel, it will generate a EPOLL's event ...
 		 */
 		sctx2kill = sctx;
-		//sctx = sctx->next;
+		sctx = sctx->next;
+
 		session_close(sctx2kill);
 
 		stopcount++;
@@ -1914,6 +1961,20 @@ struct epoll_event *eventp;
 	if ( !(1 & (status = __db_init($ASCPTR(&dbuser), $ASCPTR(&dbpass), $ASCPTR(&dbaddr), dbport, $ASCPTR(&dbname), dbthreads))) )
 		return	status;
 
+
+	/*
+	 *
+	 **/
+#if	0
+	while ( 1 ){
+
+	ASC	auth = {0};
+	status = __db_getstream(316, 68, &auth);
+
+	//status = __db_getstream3(52249673, 89, &auth);
+	sleep(2);
+	}
+#endif
 	/*
 	** Initialize EPOLL stuff ...
 	*/
@@ -1953,8 +2014,10 @@ struct epoll_event *eventp;
 		return	$LOG(STS$K_FATAL, "Error initialization.");
 
 	/*
-	 * Establishning a signals handler
+	 * Establishing signals handlers
 	 */
+	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+
 	if ( (status = signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (status = signal(SIGINT, sig_handler)) == SIG_ERR )
@@ -2042,15 +2105,31 @@ struct epoll_event *eventp;
 
 	$LOG(STS$K_INFO, "exit_flag = %d, stopping...", exit_flag);
 
-	close(epollfd);
-
+	/* Stop accepting new sessions ...			*/
 	_stmqr$shut(lsd);
 
-	/* Wait for exiting threads ... */
-//	if ( ltid && (status = pthread_join (ltid, NULL)) )
-//		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+	/* Signaling to workers that exit (by exit_flag set)	*/
+	if ( status = pthread_mutex_lock (&__mtx) )
+		$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+	else	{
+		if ( status = pthread_cond_broadcast (&signevents) )
+			$LOG(STS$K_FATAL, "pthread_cond_broadcast() -> %d, errno = %d", status, errno);
+
+		if ( status = pthread_mutex_unlock(&__mtx) )
+			$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+		}
+
 
 	shutdown_session ();
+
+
+	close(epollfd);
+	free(events);
+
+
+	for (i = 0; i < firstfreecid; i++)
+		free(cids[i].stm);
+	free(cids);
 
 	__db_shut();
 

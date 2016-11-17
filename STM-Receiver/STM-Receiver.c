@@ -94,6 +94,8 @@
 *	18-OCT-2016	RRL	Redesigned open_http_stream () to handle redirection (HTTP/1.1 302 Moved Temporarily).
 *	19-OCT-2016	RRL	Replaced gethostbyname () with getaddrinfo ().
 *	20-OCT-2016	RRL	Disable static linking due unresolved problem with getaddrinfo ().
+*	 9-NOV-2016	RRL	Added option /DETACH to start process in detached mode.
+*	11-NOV-2016	RRL	Changed some messages from 'log' to 'trace' status.
 *
 *
 *--
@@ -196,7 +198,8 @@ ASC		uri = {$ASCINI("/")},	/* A server side URI			*/
 					   username and password to login on the registry*/
 		pass = {0};
 unsigned	cid,			/* Channel Id					*/
-		uid;			/* User Id					*/
+		uid,			/* User Id					*/
+		detach = 0;		/* A flag to start process as detachecd		*/
 
 					/* Local Torrent Tracker to be as first announcer*/
 ASC		ltt = {$ASCINI("udp://127.0.0.1:2710")},
@@ -229,6 +232,8 @@ OPTS	optstbl [] = {
 	{$ASCINI("uid"),	&uid,		0,			OPTS$K_INT},
 	{$ASCINI("pass"),	&pass,		sizeof(pass.sts),	OPTS$K_STR},
 	{$ASCINI("ttlist"),	&ttlist,	sizeof(ttlist.sts),	OPTS$K_STR},
+
+	{$ASCINI("detach"),	&detach,	0,			OPTS$K_OPT},
 
 	OPTS_NULL
 };
@@ -785,7 +790,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	*/
 	i = snprintf(buf, sizeof(buf), getfmt, path, host, port);
 
-	$LOG(STS$K_INFO, "Sending: '%.*s'", i, buf);
+	$IFTRACE(trace, __TFAC__ "Sending: '%.*s'", i, buf);
 
 
 	__clrsockflag(pfd.fd, O_NONBLOCK);
@@ -849,7 +854,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 	*cp = '\0';
 
-	$LOG(STS$K_INFO, "Recvd: '%.*s'", cp - buf, buf);
+	$IFTRACE(trace, __TFAC__ "Recvd: '%.*s'", cp - buf, buf);
 
 	if ( 2 != sscanf( buf, "%s %d", path,  &status) )
 		status = $LOG(STS$K_ERROR, "Error parsing string '%.*s'", 15, buf);
@@ -1192,7 +1197,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * Initate an HTTP session with source of the multimedia stream
 		 */
-		$IFTRACE(trace, __TFAC__ "Try to connect ...");
+		$IFTRACE(trace, __TFAC__ "Try to connect to network stream ...");
 
 		status = stype == STMS$K_SRCHTTP ?
 			open_http_stream(&pfd.fd, $ASCPTR(&source)) : open_mcast_stream(&pfd.fd);
@@ -1208,6 +1213,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 			}
 
+
 		{
 		int	val;
 		socklen_t len = sizeof (val);
@@ -1217,6 +1223,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 		$IFTRACE(trace, __TFAC__ "Socket Receive buffer %d bytes", val);
 
+#if	0
 		status = 1024 * 2048;
 		if ( val < status )
 			{
@@ -1224,6 +1231,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_RCVBUF, %d) ->", pfd.fd, errno);
 			else	$IFTRACE(trace, __TFAC__ "Socket Receive buffer %d ->%d bytes", val, status);
 			}
+#endif
 		}
 
 		/*
@@ -1513,7 +1521,7 @@ unsigned	__tiseq = 0;
 
 		if ( status && (status != ETIMEDOUT) )
 			{
-			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
+			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d, errno = %d", status, errno);
 			continue;
 			}
 
@@ -1567,6 +1575,7 @@ int	main	(int argc, char *argv[])
 {
 int	status;
 pthread_t rcvtid, regtid;
+pid_t pid = 0, sid = 0;
 
 	/*
 	 * Is there a minimum arguments?
@@ -1592,12 +1601,40 @@ pthread_t rcvtid, regtid;
 		return	status;
 	else	outparams ();
 
+
+	if ( detach )
+		{
+		/*
+		 * Detach current process ...
+		 */
+		if ( 0 > (pid = fork()) )
+			return	status = $LOG(STS$K_FATAL, "fork() -> %d", errno);
+		else	if ( pid )
+			return	status = $LOG(STS$K_SUCCESS, "Process created with PID=%d.", pid);
+
+
+		umask(0);
+
+		if ( 0 > (sid = setsid()) )
+			$LOG(STS$K_FATAL, "setsid() -> %d", errno);
+
+		// Close stdin. stdout and stderr
+		close(STDIN_FILENO);
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+
+		$LOG(STS$K_SUCCESS, "Started in detached mode SID=%d.", sid);
+		}
+
+
 	/*
 	 * Establishning a signals handler
 	 */
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);

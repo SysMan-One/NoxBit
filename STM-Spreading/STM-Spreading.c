@@ -26,6 +26,11 @@
 *				resolved an existen file overwritting.
 *	21-SEP-2016	RRL	Improving error handling, added some more diagnostic messages, reduced logging (replaced by tracing).
 *	22-SEP-2016	RRL	Cleanuping from unused stuff, fixed a logic bug with overriding has been set exit_flag.
+*	11-NOV-2016	RRL	Fixed bug with send errno = 115 has been caused by incorrect state of the socket (is in NONBLOCK).
+*	14-NOV-2016	RRL	Chage a logic to allow COLLECTOR and EMITER works simultaneously;
+*				removed unused /RETRY CLI option;
+*				added handling SIGPIPE
+*
 *
 *--
 */
@@ -118,13 +123,13 @@ int	usage	(void)
 /*
  * Global configuration parameters
  */
-ASC		source = {$ASCINI("/var/cache/noxbit/*---*.*")},
+ASC		source = {$ASCINI("/var/cache/noxbit/*---*.torrent")},
 		target = {$ASCINI("tcp://127.0.0.1:8889")},
-		locbind = {$ASCINI("127.0.0.1:8889")},
+		locbind = {$ASCINI("0.0.0.0:8889")},
 		dest = {$ASCINI("/var/cache/noxbit/")},
 		logfile = {0};
 
-unsigned	trace = 0, emiter = 0, collector = 0, retry = 3, iotmo = 5,
+unsigned	trace = 0, emiter = 0, collector = 0, iotmo = 5,
 		keep = 12, detach = 0, logsize = 0;
 
 OPTS	optstbl [] = {
@@ -136,7 +141,6 @@ OPTS	optstbl [] = {
 
 	{$ASCINI("source"),	&source,	sizeof(source.sts),	OPTS$K_STR},
 	{$ASCINI("target"),	&target,	sizeof(target.sts),	OPTS$K_STR},
-	{$ASCINI("retry"),	&retry,		0,			OPTS$K_INT},
 
 	{$ASCINI("collector"),	&collector,	0,			OPTS$K_OPT},
 	{$ASCINI("bind"),	&locbind,	sizeof(locbind.sts),	OPTS$K_STR},
@@ -206,10 +210,7 @@ int	chkparams	(void)
 char	buf[512], *cp;
 
 	if ( !(emiter || collector) )
-		return	$LOG(STS$K_ERROR, "Select STM-Spreading mode with /EMITER or /COLLECTOR!");
-
-	if ( (emiter + collector) > 1 )
-		return	$LOG(STS$K_ERROR, "/EMITER and /COLLECTOR are mutually exclusive!");
+		return	$LOG(STS$K_ERROR, "Select STM-Spreading mode with /EMITER or/and /COLLECTOR!");
 
 	if ( emiter )
 		{
@@ -229,10 +230,8 @@ char	buf[512], *cp;
 			}
 
 		/* tcp://172.16.1.24:8889 , udt4://172.16.1.24:8889 */
-		if ( 3 > sscanf($ASCPTR(&target), "%[^:\n]://%[^:]:%[^/]/%[^\n]", buf, buf, buf, buf) )
+		if ( 3 > sscanf($ASCPTR(&target), "%[^:\n]://%[^:\n]:%[^/\n]/%[^\n]", buf, buf, buf, buf) )
 			return	$LOG(STS$K_ERROR, "Illformed /TARGET='%.*s' option!", $ASC(&target));
-
-		retry	= $RANGE(retry, 1, 3);
 		}
 
 	iotmo	= 1000 * $RANGE(iotmo, 1, 5);
@@ -243,7 +242,7 @@ char	buf[512], *cp;
 			return	$LOG(STS$K_ERROR, "Check /BIND option!");
 
 		/* 172.16.1.24:8889 */
-		if ( 2 != sscanf($ASCPTR(&target), "%[^:]:%[^\n]", buf, buf) )
+		if ( 2 != sscanf($ASCPTR(&target), "%[^:\n]:%[^\n]", buf, buf) )
 			return	$LOG(STS$K_ERROR, "Illformed /BIND='%.*s' option!", $ASC(&locbind));
 
 		if ( !$ASCLEN(&dest) )
@@ -491,13 +490,13 @@ struct pollfd pfd = {sd, POLLIN, 0};
 #pragma	pack	(push)
 #pragma	pack	(1)
 
-struct	__sot {	/* Start-Of-Transfer	*/
+struct	__sot {		/* Start-Of-Transfer	*/
 	unsigned short	len;
 	size_t		flen;
 	unsigned char	namelen, name[MAXNAMLEN + 1];
 };
 
-struct	__eot { /* End-Of-Transfer	*/
+struct	__eot {		/* End-Of-Transfer	*/
 	unsigned short	len;
 	int	status,
 		csum;
@@ -637,7 +636,7 @@ pthread_attr_t tattr;
 
 	$LOG(STS$K_INFO, "Running collector listener thread ...");
 
-	if ( 2 != sscanf($ASCPTR(&locbind), "%[^:]:%[^\n]", locip, port) )
+	if ( 2 != sscanf($ASCPTR(&locbind), "%[^:\n]:%[^\n]", locip, port) )
 		return	$LOG(STS$K_ERROR, "Illformed /BIND='%.*s' option!", $ASC(&locbind));
 
 	lsock.sin_family = AF_INET;
@@ -699,13 +698,14 @@ pthread_attr_t tattr;
 
 struct	wrk_emiter_arg	{
 	char	srcpath[MAXNAMLEN + 1],
-		srcfile[MAXNAMLEN + 1];};
+		srcfile[MAXNAMLEN + 1];
+};
 
 int	wrk_emiter	(struct wrk_emiter_arg *args)
 {
 int	status, len = 0, finp, i, sd;
 unsigned int	csum = 0;
-char	srcfspec[MAXNAMLEN], buf[8192], proto[32], hostname[128], port[32], subdir[128], *cp;
+char	srcfspec[MAXNAMLEN], buf[8192], proto[32] = {0}, hostname[128] = {0}, port[32] = {0}, subdir[128] = {0}, *cp;
 struct __sot	sot = {0};
 struct __eot	eot = {0};
 struct stat sb;
@@ -720,7 +720,7 @@ struct sockaddr_in rsock;
 		struct wrk_emiter_arg * args_dat;
 
 		if ( !(args_dat = calloc(1, sizeof(struct wrk_emiter_arg))))
-			return $LOG(STS$K_FATAL, "Cannot allocate a memory for Emiter argument block.");
+			return $LOG(STS$K_FATAL, "Cannot allocate a memory for Emiter argument block, errno = %d.", errno);
 
 		memcpy(args_dat->srcpath, args->srcpath, sizeof(args->srcpath));
 		len = cp - args->srcfile;
@@ -729,7 +729,10 @@ struct sockaddr_in rsock;
 		strcat(args_dat->srcfile, ".dat");
 
 		if ( !(1 & (status = wrk_emiter (args_dat))) )
+			{
+			free(args);
 			return	status;
+			}
 		}
 
 	sprintf(srcfspec, "%s" __PATH_SEPARATOR_S "%s", args->srcpath, args->srcfile);
@@ -744,7 +747,7 @@ struct sockaddr_in rsock;
 			args->srcpath, args->srcfile, $ASC(&target), args->srcfile, sb.st_size);
 
 	/* tcp://172.16.1.24:8889/ , udt4://172.16.1.24:8889/spool/  */
-	if ( 3 > sscanf($ASCPTR(&target), "%[^:\n]://%[^:]:%[^/]/%[^\n]", proto, hostname, port, subdir) )
+	if ( 3 > sscanf($ASCPTR(&target), "%[^:\n]://%[^:\n]:%[^/\n]/%[^\n]", proto, hostname, port, subdir) )
 		{
 		free(args);
 		return	$LOG(STS$K_ERROR, "Illformed /TARGET='%.*s' option!", $ASC(&target));
@@ -764,6 +767,13 @@ struct sockaddr_in rsock;
 		return	$LOG(STS$K_ERROR, "open('%s') -> %d", srcfspec, errno);
 		}
 
+
+
+	/*
+	 * Set socket mode to BLOCKED mode
+	 */
+	if ( !( 1 & __clrsockflag (sd, O_NONBLOCK)) )
+		$LOG(STS$K_ERROR, "[#%d] fcntl(%d, O_NONBLOCK) -> %d", sd, errno);
 
 	/*
 	 * Form and send a prolog Start-Of-Transfer block
@@ -785,7 +795,7 @@ struct sockaddr_in rsock;
 		if ( sizeof(buf) != read(finp, buf, sizeof(buf)) )
 			status = $LOG(STS$K_ERROR, "[#%d] read('%s') -> %d, errno = %d", sd, srcfspec, status, errno);
 		else if ( sizeof(buf) !=  (status = send(sd, buf, sizeof(buf), 0 )) )
-			status = $LOG(STS$K_ERROR, "[#%d] send(%d octets) -> %d, errno = %d", sd, sizeof(buf), errno);
+			status = $LOG(STS$K_ERROR, "[#%d] send(%d octets) -> %d, errno = %d", sd, sizeof(buf), status, errno);
 		else	status = SS$_NORMAL;
 
 		csum = __starlet$crc32c (csum, buf, sizeof(buf));
@@ -803,7 +813,9 @@ struct sockaddr_in rsock;
 
 	close (finp);
 
-	__setsockflag(sd, O_NONBLOCK);
+	/* Set socket mode to non-BLOCKED mode to performs a timeout handling */
+	if ( !( 1 & __setsockflag (sd, O_NONBLOCK)) )
+		$LOG(STS$K_ERROR, "fcntl(%d, O_NONBLOCK) -> %d", sd, errno);
 
 	/* Waiting for final End-Of-Transfer from remote site */
 	if ( !(1 & (status = ___read_n_bytes (sd, iotmo, &eot, sizeof(eot.len)))) )
@@ -812,9 +824,9 @@ struct sockaddr_in rsock;
 		eot.len = ntohs(eot.len);
 
 		if ( !(1 & (status = ___read_n_bytes (sd, iotmo, &eot.status, eot.len))) )
-			status = $LOG(STS$K_ERROR, "[#%d] EOT, read(%d octets) -> %d", sd, sizeof(status), errno);
+			status = $LOG(STS$K_ERROR, "[#%d] EOT, read(%d octets) -> %d, errno = %d", sd, sizeof(status), status, errno);
 		else if ( ! (1 & (ntohl(eot.status))) )
-			status = $LOG(STS$K_ERROR, "[#%d] Collector site reported error condition = 0x%08x", sd, eot.status);
+			status = $LOG(STS$K_ERROR, "[#%d] Collector site reported error condition = 0x%08x", sd, ntohl(eot.status));
 		else if ( ntohl(eot.csum) != csum )
 			status = $LOG(STS$K_ERROR, "[#%d] CRC32C Check error, local = 0x%08x != remote 0x%08x", sd, csum, ntohl(eot.csum));
 		}
@@ -846,6 +858,7 @@ pthread_attr_t tattr;
 
 	status = pthread_attr_init (&tattr);
 	status = pthread_attr_setdetachstate (&tattr, PTHREAD_CREATE_DETACHED);
+	//pthread_attr_setstacksize(&tattr, 64000);
 
 	/*
 	 * Split 'source' to directory and file parts
@@ -887,7 +900,6 @@ pthread_attr_t tattr;
 			continue;
 			}
 
-//		$IFTRACE(trace, __TFAC__  "pfd.fd = %d, pfd.events = %0x, pfd.revents = %0x", pfd.fd, pfd.events, pfd.revents);
 
 		if( !(pfd.revents & POLLIN) )
 			continue;
@@ -899,9 +911,6 @@ pthread_attr_t tattr;
 			{
 			event = (struct inotify_event *) &buf;
 
-//			$IFTRACE(trace, __TFAC__  "read(pfd.fd) -> %d octets, event.name[0:%u] = %.*s",
-//					status, event->len, event->len, event->name);
-
 			if ( status != (event->len + sizeof(struct inotify_event)) )
 				$IFTRACE(trace, __TFAC__  "read(pfd.fd) -> %d octets, event.len = %d", status, event->len);
 
@@ -909,21 +918,17 @@ pthread_attr_t tattr;
 				(char *) event < (buf + status);
 				event = (struct inotify_event *) (((char *) event) + event->len + sizeof(struct inotify_event)), i++ )
 				{
-				//$IFTRACE(trace, __TFAC__  "[%u] event.name[0:%u] = '%.*s'", i, event->len, event->len, event->name);
-
 				if ( !__starlet$pattern_match (event->name, fspec) )
 					continue;
 
-				//$IFTRACE(trace, __TFAC__  "New/Updated file in '%s' is  '%.*s'", subdir, event->len, event->name);
-
 				if ( !(args = calloc(1, sizeof(struct wrk_emiter_arg))))
-					exit_flag = $LOG(STS$K_FATAL, "Cannot allocate a memory for Emiter argument block.");
+					exit_flag = $LOG(STS$K_FATAL, "Cannot allocate a memory for Emiter's' argument block, errno = %d.", errno);
 				else	{
 					memcpy(args->srcfile, event->name, $MIN(MAXNAMLEN, event->len));
 					memcpy(args->srcpath, subdir, subdirlen);
 
 					if ( status = pthread_create(&wetid, &tattr, wrk_emiter, args ))
-						exit_flag = $LOG(STS$K_FATAL, "pthread_create(%s) -> %d", "wrk_emiter", status);
+						exit_flag = $LOG(STS$K_FATAL, "pthread_create(%s) -> %d, errno = %d", "wrk_emiter", status, errno);
 					}
 				}
 			}
@@ -946,7 +951,7 @@ static	unsigned signalcounts = 0;
 		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
 		return;
 		}
-	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) || (signo == SIGPIPE) )
 		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 
@@ -1008,10 +1013,11 @@ pid_t pid = 0, sid = 0;
 		$LOG(STS$K_SUCCESS, "Started in detached mode SID=%d.", sid);
 		}
 
-
 	/*
-	 * Establishning a signals handler
+	 * Establishing signals handlers
 	 */
+	if ( (signal(SIGPIPE, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( ( signal(SIGINT, sig_handler)) == SIG_ERR )
