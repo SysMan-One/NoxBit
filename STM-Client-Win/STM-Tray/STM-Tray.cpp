@@ -69,7 +69,6 @@ HANDLE	log_handle = NULL;
 #define	REG_UID	"UserName"
 #define	REG_PWD	"Password"
 
-
 /*
 **
 */
@@ -468,7 +467,7 @@ SHA_CTX	sha;
 				RegCloseKey (stms_key);
 				}
 
-			/* 'Show' first 8 characters of the the has been retreived Password		*/
+			/* 'Show' first 8 characters of the the has been retreived 'Password'		*/
 			oldpass[8] = '\0';
 			if ( SetDlgItemText(hDlg, IDC_PASSWORD, oldpass) )
 				status = GetLastError();
@@ -492,8 +491,7 @@ SHA_CTX	sha;
 				/* Sanity check for zero length and 999=Red Devil account	*/
 				if ( !(uid = atoi(buf)) )
 					break;
-
-				if ( uid == 999 )
+				else if ( uid == 999 )
 					break;
 
 				if ( !(plen = GetDlgItemText(hDlg, IDC_PASSWORD, pass, sizeof(pass))) )
@@ -501,20 +499,20 @@ SHA_CTX	sha;
 
 				pass[plen] = '\0';
 
+				if ( (uid == olduid) && (!memcmp(oldpass, pass, 8)) )
+					break;
+
 				/* SHA1(UID + pwd), convert binary hash in to hex ASCI string	*/
 				SHA1_Init(&sha);
 				SHA1_Update(&sha, buf, ulen);
 				SHA1_Update(&sha, pass, plen);
 				SHA1_Final((unsigned char*)pass, &sha);
 
-				__starlet$bin2hex(pass, buf, SHA_DIGEST_LENGTH); 
-
-				if ( (olduid != uid) || (status = memcmp(oldpass, buf, 8)) )
-					{
-					/* Update registry data with new UID, Password			*/
-					status = update_acc_info(uid, buf);
-					restart = 1;
-					}
+				__starlet$bin2hex(pass, buf, SHA_DIGEST_LENGTH);
+				buf[SHA_DIGEST_LENGTH * 2] = '\0';
+				/* Update registry data with new UID, Password			*/
+				status = update_acc_info(uid, buf);
+				restart = 1;
 
 				EndDialog(hDlg, LOWORD(wParam));
 				return (INT_PTR)TRUE;
