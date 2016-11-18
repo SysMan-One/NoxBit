@@ -331,7 +331,6 @@ HANDLE	hMutex, hMutex_trc;
 	}
 #endif
 
-
 	exe_path[sprintf(exe_path, "%s\\%s", buf, "STM-Hypervisor.exe")] = '\0';
 	log2evt(M_INFO, "Executable filespec: '%s'", exe_path);
 
@@ -343,7 +342,7 @@ HANDLE	hMutex, hMutex_trc;
 	else	{
 		len = sizeof(log_fspec);
 
-		if ( status = getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
+		if ( getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
 			{
 			/*
 			* Get %TEMP%/%TMP% variable environment path if exist or create local folder

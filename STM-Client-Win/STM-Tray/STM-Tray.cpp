@@ -17,6 +17,7 @@
 **				retreive a version information from registry.
 **	17-NOV-2016	RRL	Added a dialog box to change UID and Password;
 **				added Restart as Stop/Start actine there is need;
+**	18-NOV-2016	RRL	Fixed a problem during Stop/Sart (1056 and 1062) by adding delay between start and stop.
 **
 **--
 */
@@ -166,7 +167,7 @@ SC_HANDLE SCManager, Service;
 		$LOG(STS$K_FATAL, "OpenSCManager(%s) -> %d", svc_name, GetLastError());
 
 	if ( !StartService(Service, 0, 0) )
-		$LOG(STS$K_FATAL, "StartService(Service, 0, 0) -> %d", svc_name, GetLastError());
+		$LOG(STS$K_FATAL, "StartService(%s, 0, 0) -> %d", svc_name, GetLastError());
 
 	CloseServiceHandle(Service);
 	CloseServiceHandle(SCManager);
@@ -194,6 +195,34 @@ SERVICE_STATUS service_status;
 
 	return	SS$_NORMAL;
 }
+
+int	_do_restart	(void)
+{
+SC_HANDLE SCManager, Service;
+SERVICE_STATUS service_status;
+
+	if ( !(SCManager = OpenSCManager(NULL, NULL, SC_MANAGER_ALL_ACCESS)) )
+		return	$LOG(STS$K_FATAL, "OpenSCManager() -> %d", GetLastError());
+
+	if ( !(Service = OpenService(SCManager, svc_name, SERVICE_ALL_ACCESS)) )
+		$LOG(STS$K_FATAL, "OpenSCManager(%s) -> %d", svc_name, GetLastError());
+
+	if ( !ControlService(Service, SERVICE_CONTROL_STOP, &service_status) )
+		$LOG(STS$K_FATAL, "ControlService(SERVICE_CONTROL_STOP, %s) -> %d", svc_name, GetLastError());
+
+
+	Sleep(3 * 1000);
+
+
+	if ( !StartService(Service, 0, 0) )
+		$LOG(STS$K_FATAL, "StartService(%s, 0, 0) -> %d", svc_name, GetLastError());
+
+	CloseServiceHandle(Service);
+	CloseServiceHandle(SCManager);
+
+	return	SS$_NORMAL;
+}
+
 
 int APIENTRY _tWinMain	(
 		HINSTANCE hInstance, 
@@ -618,10 +647,9 @@ HANDLE	hMutex = NULL;
 					if ( IDOK == DialogBox(hInst, MAKEINTRESOURCE(IDD_MODLOGIN), hWnd, ModLogin) 
 						&& restart )
 						{
-						_do_stop();
-						_do_start();
+						_do_restart();
 
-						MessageBox(NULL, _T("NoxBit Service has been restarted"), _T("Set UID, Password"), MB_OK);
+						MessageBox(NULL, _T("UID, Password hass been updated."), _T("Set UID, Password"), MB_OK);
 
 						restart	= 0;
 						}
@@ -650,10 +678,9 @@ HANDLE	hMutex = NULL;
 					CloseHandle(hMutex_trc);
 					hMutex_trc = NULL;
 
-					_do_stop();
-					_do_start();
+					_do_restart();
 
-					MessageBox(NULL, _T("NoxBit Service has been restarted"), _T("Trace Off"), MB_OK);
+					MessageBox(NULL, _T("Tracing has been switched off"), _T("Trace Off"), MB_OK);
 					break;
 
 				case IDM_ENABLE:	/* Set /TRACE=ON	*/
@@ -664,10 +691,9 @@ HANDLE	hMutex = NULL;
 						MessageBox(NULL, _T(sts), _T("Error Trace On"), MB_OK);
 						}
 					else	{
-						_do_stop();
-						_do_start();
+						_do_restart();
 
-						MessageBox(NULL, _T("NoxBit Service has been restarted"), _T("Trace On"), MB_OK);
+						MessageBox(NULL, _T("Tracing has been switched on"), _T("Trace On"), MB_OK);
 						}
 					break;
 
