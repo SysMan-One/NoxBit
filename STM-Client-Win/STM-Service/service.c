@@ -390,7 +390,9 @@ int ret = 0;
                                 TEXT(SZSERVICENAME),		// name of service
                                 TEXT(SZSERVICEDISPLAYNAME),	// name to display
                                 SERVICE_QUERY_STATUS,		// desired access
-                                SERVICE_WIN32_OWN_PROCESS,	// service type
+
+                                SERVICE_WIN32_OWN_PROCESS	// service type
+				| SERVICE_INTERACTIVE_PROCESS,
 
 				SERVICE_AUTO_START, 
 				//SERVICE_DEMAND_START,		// start type -- alternative: SERVICE_AUTO_START

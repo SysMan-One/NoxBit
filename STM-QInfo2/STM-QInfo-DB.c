@@ -20,6 +20,7 @@
 *
 *	26-JUL-2016	RRL	Set exit_flag in case of SQL execution error.
 *	 6-SEP-2016	RRL	Fixed SIGSEGV in the __db_shut	().
+*	15-NOV-2016	RRL	Removed unused diagnostic.
 *
 *--
 */
@@ -59,7 +60,7 @@
 
 extern int	exit_flag;
 
-enum	{QR_CHKAUTH, QR_GETSTREAM, QR_SIGNREQ, QR_ACCTNG};
+enum	{QR_CHKAUTH, QR_GETSTREAM, QR_SIGNREQ, QR_ACCTNG, QR_GETSTREAM3};
 
 #define	PREPARED_SQL_STATEMENT	1
 //#undef	PREPARED_SQL_STATEMENT
@@ -71,9 +72,14 @@ ASC	stmts [] = {
 	{$ASCINI("SELECT uai_signreq(?, ?)")},
 	{$ASCINI("SELECT uai_acctng(?, ?, ?, ?)")},	/* rc = (uid, cid, sid, <type>);
 							 type = 1: Start, 2: Stop;		*/
-};
-#define	QR_ENDOFLIST $ARRSZ(stmts)
+	{$ASCINI("CALL uai_getstream3(?, ?, ?, ?)")},
 
+};
+#define	QR_ENDOFLIST ($ARRSZ(stmts))
+
+/*
+ * DataBase session context structure
+ */
 typedef	struct _db_ctx
 	{
 	ENTRY	entry;			/**< Entry header		*/
@@ -83,7 +89,7 @@ typedef	struct _db_ctx
 	MYSQL_STMT * stmt[QR_ENDOFLIST];/* An array of pointer to prepared SQL statments area */
 }	DB_CTX;
 
-int	dbctx_num = 0;
+int	dbctx_num = 0;			/* A number of has been initialized DB contexts		*/
 DB_CTX	dbctx_arr [MAXDBTHREADS];
 QUEUE	dbctx_list = QUEUE_INITIALIZER;
 
@@ -91,9 +97,11 @@ pthread_cond_t	dbcond= PTHREAD_COND_INITIALIZER;
 pthread_mutex_t	dbmtx = PTHREAD_MUTEX_INITIALIZER;
 
 /**
- * @brief __db_getctx
- * @param dbctx
- * @return
+ * @brief __db_getctx - Allocate a DB context from the has been initialized pool.
+ *
+ * @param dbctx	- An address of has been allocated DB, by reference
+ *
+ * @return	- A condition code, sees STS$K_* constants;
  */
 int	__db_getctx	(DB_CTX **dbctx)
 {
@@ -129,8 +137,8 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 			}
 		}
 
-	if ( pthread_mutex_unlock(&dbmtx) )
-		$LOG( STS$K_ERROR, "pthread_mutex_unlock(), errno = %d", errno);
+	if ( status = pthread_mutex_unlock(&dbmtx) )
+		$LOG( STS$K_ERROR, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
 
 	return	status;
 }
@@ -138,9 +146,12 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 
 
 /**
- * @brief __db_retctx
- * @param dbctx
- * @return
+ * @brief __db_retctx	- Release has been allocated DB context and put it into the pool.
+ *
+ *
+ * @param dbctx	- An address of DB context to be returned to pool
+ *
+ * @return	- A condition code, sees STS$K_* constants;
  */
 int	__db_retctx	(DB_CTX * dbctx)
 {
@@ -160,12 +171,14 @@ int	status, count;
 
 /**
  * @brief db_init - Initialize a pool of DB-connections context pool
+ *
  * @param user	- DB user name
  * @param pass	- DB user's password
  * @param addr	- RDBMS host address
  * @param port	- RDBMS IP port number
  * @param dbname- A DB name
  * @param threads - a number of DB-connections to be open
+ *
  * @return
  */
 
@@ -176,12 +189,11 @@ int	__db_init	(
 	unsigned	 port,
 		char	*dbname,
 	unsigned	threads
-		)
+			)
 {
 unsigned status, on = 1, i, i2, opts = CLIENT_COMPRESS | CLIENT_SSL;
 
-	$LOG(STS$K_INFO, "Client version: %s, thread safe = %d",
-		mysql_get_client_info(), mysql_thread_safe ());
+	$LOG(STS$K_INFO, "Client version: %s, thread safe = %d", mysql_get_client_info(), mysql_thread_safe ());
 
 	/* Validate size of the DB-connections pool	*/
 	threads = $RANGE(threads, 1, MAXDBTHREADS);
@@ -266,11 +278,13 @@ unsigned 	i, i2;
 
 /**
  * @brief __db_chkauth - Authenticate a user by calling SP with uid, nonce, digest.
+ *
  * @param uid	- UID, longword unsigned
  * @param nonce	- NoOnce, character string
  * @param nonlen- NoOne lengths
  * @param digest- Digest, character string
  * @param diglen- Digest length
+ *
  * @return - condition code: SS$_NORMAL - on successful checking of the credentials
  */
 int	__db_chkauth	(
@@ -309,7 +323,7 @@ char		snonce[128], sdigest[128];
 	in[1].buffer_length =	nonlen;
 
 	in[2].buffer_type =	MYSQL_TYPE_VARCHAR;
-	in[2].buffer =		sdigest;
+	in[2].buffer	=	sdigest;
 	in[2].buffer_length =	diglen;
 
 	out.buffer_type =	MYSQL_TYPE_LONG;
@@ -377,9 +391,11 @@ char		snonce[128], sdigest[128];
 
 /**
  * @brief __db_getstream - Retreive an information for the stream with a given UID and CID;
+ *
  * @param uid	- UID string, longword unsigned
  * @param cid	- Content ID, longword unsigned
  * @param auth	- Authorization URL template, counted string
+ *
  * @return - condition code: SS$_NORMAL - on successful checking of the credentials
  */
 int	__db_getstream	(
@@ -449,8 +465,6 @@ char url [ 512 ];
 		if ( mysql_stmt_fetch(stmt) )
 			status = $LOG(STS$K_ERROR, "fetch(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 		else	{
-			//$TRACE("url[0:%u] = '%.*s'", count, count, url);
-
 			status = SS$_NORMAL;
 			memcpy($ASCPTR(auth), url, $ASCLEN(auth) = (unsigned char) count );
 			}
@@ -472,6 +486,127 @@ char url [ 512 ];
 
 	return	status;
 }
+
+
+
+/**
+ * @brief __db_getstream - Retreive an information for the stream with a given UID and CID;
+ *
+ * @param uid	- UID string, longword unsigned
+ * @param cid	- Content ID, longword unsigned
+ * @param auth	- Authorization URL template, counted string
+ *
+ * @return - condition code: SS$_NORMAL - on successful checking of the credentials
+ */
+int	__db_getstream3	(
+		unsigned	uid,
+		unsigned	cid,
+		ASC	*	auth
+			)
+{
+unsigned status = SS$_NORMAL, count = 0, is_null = 0, is_error = 0, p_status;
+DB_CTX *	dbctx;
+MYSQL_BIND	in[4], out[2];
+MYSQL_RES *	res;
+MYSQL_STMT *	stmt;
+MYSQL_FIELD *	fields;
+
+char url [ 512 ];
+
+	/* Declare input & output parameters ... */
+	memset(&in, 0, sizeof(in));
+	memset(&out, 0, sizeof(out));
+
+	in[0].buffer_type =	in[1].buffer_type = MYSQL_TYPE_LONG;
+	in[0].buffer = &uid;	in[1].buffer = &cid;
+	in[0].is_unsigned =	in[1].is_unsigned = 1;
+
+
+	out[0].buffer_type = MYSQL_TYPE_LONG;
+	out[0].buffer = &p_status;
+	out[0].is_unsigned = 1;
+
+	out[1].buffer_type = MYSQL_TYPE_STRING;
+	out[1].buffer_length = sizeof(url);
+	out[1].buffer = url;
+	out[1].length = &count;
+
+	out[1].is_null= &is_null;
+	out[1].error = &is_error;
+
+	/* Allocate DB context		*/
+	if ( !(1 & __db_getctx(&dbctx)) )
+		return	$LOG(STS$K_ERROR, "No free DB context!");
+
+#if	PREPARED_SQL_STATEMENT
+	stmt = dbctx->stmt[QR_GETSTREAM3];
+#else
+	if ( !(stmt = mysql_stmt_init(dbctx->mysql)) )
+		return	$LOG(STS$K_ERROR, "stmt_init() : %s", mysql_error(dbctx->mysql));
+
+	if ( mysql_stmt_prepare(stmt, $ASCPTR(&stmts[QR_GETSTREAM3]), $ASCLEN(&stmts[QR_GETSTREAM3])) )
+		return	$LOG(STS$K_ERROR, "stmt_prepare('%.*s') : %s", $ASC(&stmts[QR_GETSTREAM3]), mysql_error(dbctx->mysql));
+#endif
+	//$TRACE("dbctx:%08X, mysql:%08X, stmt:%08X, UID = %d, CID = %d", dbctx, dbctx->mysql, stmt, uid, cid);
+
+	/*
+	 * Bind local variable to input argument of the SQL' routine
+	 */
+	if ( mysql_stmt_bind_param(stmt, in) )
+		status = $LOG(STS$K_ERROR, "dbctx:%08X : %s", dbctx, mysql_stmt_error (stmt));
+
+	/*
+	 * Execute preparsed SQL statement, check condition
+	 */
+	if ( mysql_stmt_execute(stmt) )
+		status = $LOG(STS$K_ERROR, "execute(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+	else if ( res = mysql_stmt_result_metadata(stmt) )
+		{
+
+		fields = mysql_fetch_fields(res);
+		status = mysql_stmt_field_count(stmt);
+
+		/*
+		 * We got some result - performs a binding OUTput parameters
+		 * to local variables and fetch it
+		 */
+		if ( mysql_stmt_bind_result(stmt, &out) )
+			status = $LOG(STS$K_ERROR, "bind_result(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+		if ( mysql_stmt_fetch(stmt) )
+			status = $LOG(STS$K_ERROR, "fetch(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+		else	{
+			$TRACE("url[0:%u] = '%.*s'", count, count, url);
+
+			status = SS$_NORMAL;
+			memcpy($ASCPTR(auth), url, $ASCLEN(auth) = (unsigned char) count );
+			}
+
+		mysql_free_result(res);
+
+
+		status = mysql_stmt_next_result(stmt);
+		$TRACE("status = %d, %s", status, mysql_stmt_error (stmt));
+
+
+		}
+	else	status = $LOG(STS$K_ERROR, "No data is returned for UID=%d, execute(dbctx:%08X, stmt:%08X)", uid, dbctx, stmt);
+
+#if	PREPARED_SQL_STATEMENT
+	if ( mysql_stmt_reset(stmt) )
+#else
+	if ( mysql_stmt_close(stmt) )
+#endif
+		exit_flag = $LOG(STS$K_FATAL, "stmt_reset/close(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+	/* Release DB context		*/
+	if ( !(1 & __db_retctx(dbctx)) )
+		return	$LOG(STS$K_FATAL, "dbctx:%08X : Cannot release!", dbctx);
+
+	return	status;
+}
+
+
 
 
 /**
@@ -512,10 +647,10 @@ MYSQL_STMT *	stmt;
 	in[1].buffer = inbuf;
 	in[1].buffer_length = inlen;
 
-	out.buffer_type = MYSQL_TYPE_STRING;
+	out.buffer_type =	MYSQL_TYPE_STRING;
 	out.buffer_length = *outlen;
-	out.buffer = outbuf;
-	out.length = &count;
+	out.buffer	= outbuf;
+	out.length	= &count;
 
 	out.is_null= &is_null;
 	out.error = &is_error;

@@ -1,4 +1,5 @@
-#define	__MODULE__	"STM-HYPER"
+#define	__MODULE__	"STM-HYPERVISOR"
+
 /*
  * ++
  *
@@ -14,7 +15,6 @@
  * CREATION DATE: 31-AUG-2015
  *
  * MODIFICATION HISTORY:
- *
  *	27-OCT-2015	RRL	Some cosmetic changes.
  *	30-OCT-2015	RRL	Added kee-alive checking for VT-client TCP-connection.
  *	18-NOV-2015	ARL	Added closing client socket after receiving signal form STM-agent
@@ -25,58 +25,62 @@
  *
  * --
  */
-#include <stdio.h>
-#include <string.h>
-#include <dirent.h>
-#include <stddef.h>
-#include <stdlib.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <sys/stat.h>
-#include <sys/prctl.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <pthread.h>
-#include <openssl/sha.h>
+#include	<stdio.h>
+#include	<string.h>
+#include	<dirent.h>
+#include	<stddef.h>
+#include	<stdlib.h>
+#include	<errno.h>
+#include	<fcntl.h>
+#include	<sys/wait.h>
+#include	<sys/stat.h>
+#include	<sys/prctl.h>
+#include	<unistd.h>
+#include	<arpa/inet.h>
+#include	<pthread.h>
+#include	<openssl/sha.h>
+#include	<poll.h>
+#include	<spawn.h>
 
-#include <list>
+#include	<list>
 
 
 /*
  * Defines and includes for enable extend trace and logging
  */
 #define		__TRACE__			/* Enable $TRACE facility macro		*/
-#define		__FAC__	"HPVIS"			/* Faclitity prefix for the $LOG stuff	*/
-#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
+#define		_DEBUG
+#define		__FAC__	"VISOR"			/* Faclitity prefix for the $LOG stuff	*/
+#define		__TFAC__ "VISOR : "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
 #include	"STM-QInfo.h"			/* Query TI module			*/
 
 #define		MAXCONNQLEN	135
 
-struct _REQ_
-{
-	int	req_type,
-		cid,
-		start_pos;
-	ASC	qi_ip,
-		udata,
-		vtid;
-	// Add here future params;
-} req;
-
 /*
  * Names of HTTP request params
  */
-#define VERIFY		0			/* Check available of PeerAgent				*/
-#define CROSSDOMAIN	1			/* Flash Player request crossdomain before start	*/
-#define LINK		2			/* Link user NoxBit UID with user Broadcaster UID	*/
-#define STREAM		3			/* Request content as TV stream		 		*/
-#define MOVIE		4			/* Request content as movie or TV archive		*/
-#define PLAYLIST	5			/* Request playlist					*/
-#define BAD		6			/* Bad request						*/
-#define REQS_COUNT	7
-const ASC reqs[REQS_COUNT] =
+#define REQ$K_VERIFY		0	/* Check available of PeerAgent			*/
+#define REQ$K_CROSSDOMAIN	1	/* Flash Player request crossdomain before start*/
+#define REQ$K_LINK		2	/* Link user NoxBit UID with user Broadcaster UID*/
+#define REQ$K_STREAM		3	/* Request content as TV stream			*/
+#define REQ$K_MOVIE		4	/* Request content as movie or TV archive	*/
+#define REQ$K_PLAYLIST		5	/* Request playlist				*/
+#define REQ$K_MAX		6
+
+struct __req
+{
+	int	req_type,		/* REQ$K_* constants				*/
+		cid,			/* CID - Content Id				*/
+		start_pos;		/* A stream start position			*/
+	ASC	qi_ip,			/* QI-servers IPs list				*/
+		udata,			/* User data					*/
+		vtid;			/* VideoTerminal Id string: UA and so on ...	*/
+	// Add here future params;
+} req;
+
+
+const ASC reqs[REQ$K_MAX] =
 {
 	$ASCINI("verify"),
 	$ASCINI("crossdomain.xml"),
@@ -84,18 +88,21 @@ const ASC reqs[REQS_COUNT] =
 	$ASCINI("stream"),
 	$ASCINI("movie"),
 	$ASCINI("playlist"),
-	$ASCINI("bad/unknown")
 };
 
 /*
  * Names of URL params
  */
-#define PARAMS_COUNT	3
-OPTS params[PARAMS_COUNT] = 
+#define REQ$K_UID		0
+#define REQ$K_PWD		1
+#define REQ$K_QI		2
+#define REQ$K_UDATA		3
+
+#define PARAMS_COUNT	2
+OPTS params[PARAMS_COUNT] =
 {
-	{$ASCINI("cid"),	&req.cid,	0,			OPTS$K_INT},
-	{$ASCINI("qi"),		&req.qi_ip,	sizeof(req.qi_ip.sts),	OPTS$K_STR},	
-	{$ASCINI("udata"),	&req.udata,	sizeof(req.udata.sts),	OPTS$K_STR}
+	{$ASCINI("qi"),		&req.qi_ip, sizeof(req.qi_ip.sts),	OPTS$K_STR},
+	{$ASCINI("udata"),	&req.udata, sizeof(req.udata.sts),	OPTS$K_STR}
 };
 
 /*
@@ -161,72 +168,60 @@ const char http_ans [8][512] = {
 "</cross-domain-policy>"}};
 
 const size_t http_ans_sz = $ARRSZ(http_ans);
-char m3u8_ans[1024];
-int m3u8_len;
+char	m3u8_ans[1024];
+int	m3u8_len;
 
 #define RSTCOUNT        13		/* Count of trying of restarting Downloader		*/
+#define BUFSIZE		1024		/* Size of buffer in Named Pipe				*/
 
 /*
  * Global configuration parameters
  */
 int		port = 6689,		/* Port for accept local connections			*/
-		uid = 999;		/* Default anonymous UID for authentication		*/
-		/* A host address for communication with QI	*/
-ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
-		/* A directory root to keep accumulated files	*/
-		dir = {$ASCINI("/tmp/vcache")},
-		/* Default password for anonymous UID		*/
-		pwd = {$ASCINI("KuC1w0n")},
-		/* Path to config file				*/
-		config = {0};
+		iotmo = 3;		/* An I/O timout of network operations			*/
 
+					/* A host address for RPC communication			*/
+ASC		qiaddrs = {$ASCINI("50.7.141.10,185.74.220.78")},
+		dir = {0},		/* A directory root to keep accumulated files		*/
+		pass = {$ASCINI("KuC1w0n")};
+					/* A host address for RPC communication			*/
+//		pipe_name = {$ASCINI("/tmp/dwnldr-pipe")};
 time_t		keep = 120;		/* A time to keep torrent/*.dat files in seconds	*/
 unsigned int	trace = 0,		/* Produce extensible diagnostic output			*/
 		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
-		port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
+		port_max = 6900,	/* Top border of rang listen ports for libTorrent	*/
 		time_update = 7,	/* Interval for update torrent files on RPC		*/
-		delay = 3;		/* Delay in seconds before start streaming		*/
+		delay = 3,		/* Delay in seconds before start streaming		*/
+		uid = 999;
+
 OPTS optstbl [] =
 {
-		{$ASCINI("config"),	&config,	sizeof(config.sts),	OPTS$K_CONF},
-		{$ASCINI("uid"),	&uid,		0,			OPTS$K_INT},
-		{$ASCINI("pwd"),	&pwd,		sizeof(pwd.sts),	OPTS$K_STR},
-		{$ASCINI("port"),	&port,		0,			OPTS$K_INT},
-		{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&dir,		sizeof(dir.sts),	OPTS$K_STR},
-		{$ASCINI("keep"),	&keep,		0,			OPTS$K_INT},
-		{$ASCINI("trace"),	&trace,		0,			OPTS$K_OPT},
-		{$ASCINI("min_port"),	&port_min,	0,			OPTS$K_INT},
-		{$ASCINI("max_port"),	&port_max,	0,			OPTS$K_INT},
-		{$ASCINI("time_update"),&time_update,	0,			OPTS$K_INT},
-		{$ASCINI("delay"),	&delay,		0,			OPTS$K_INT},		
+		{$ASCINI("config"),	NULL,	0,				OPTS$K_CONF},
+		{$ASCINI("uid"),	&uid, 0,				OPTS$K_INT},
+		{$ASCINI("pass"),	&pass, sizeof(pass.sts),		OPTS$K_STR},
+
+
+		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
+		{$ASCINI("host"),	&qiaddrs, sizeof(qiaddrs.sts),		OPTS$K_STR},
+		{$ASCINI("dir"),	&dir, sizeof(dir.sts),			OPTS$K_STR},
+//		{$ASCINI("pipe_name"),	&pipe_name, sizeof(pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
+		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
+		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
+		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
+		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
+		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
 
 		OPTS_NULL		/* Options list terminator				*/
 };
 
 /*
- * Path to module
+ * Array for send params to child processes
  */
-char path[NAME_MAX];
-
-const char _usage [] =
-{
-	"STM-Hypervisor	<options list>\n"
-	"  options:	-config		- use config file\n"
-	"	or use:\n"
-	"		-port		- local port for accept connections\n"
-	"		-uid		- user identificator\n"
-	"		-pwd		- user password\n"
-	"		-host		- address of host for update chunks\n"
-	"		-dir		- cache directory\n"
-	"		-keep		- time to keep chunks before delete\n"
-	"		-trace		- enable additional tracing\n"
-	"		-min_port	- bottom border of port range for NoxBit engine\n"
-	"		-max_port	- top border of port range for NoxBit engine\n"
-	"		-time_update	- interval in seconds for update chunks\n\n"
-	"example:	./STM-Hypervisor -port=6689\n"
-	"		./STM-Hypervisor -keep=60 -port=6689 -trace\n"
-};
+const char	stm_agnt [] = "STM-Agent",
+		stm_dldr [] = "STM-Downloader";
+char	args[NAME_MAX],			/* Arguments list string				*/
+	exe_path[NAME_MAX] = "./";	/* A path to executables STM-*.exe			*/
 
 
 #pragma	pack(push)
@@ -246,31 +241,22 @@ typedef struct _cid
 
 const int cid_sz = offsetof(CID, agents);	/* A length of the data to be send over pipe to Downloader	*/
 
+
 std::list<CID> cids;				/* Contains list of content_ids and associated Agents processes	*/
 
 /*
  * Contains information about STM-Downloader process
  */
-struct DWNLD
+struct __downloader
 {
 	pid_t	pid;				/* Pid of process						*/
-	int	hPipe;				/* Unix Domain Socket descriptor				*/
+	int	hPipe;				/* Named Pipe Handle						*/
 } downloader;
 
-pthread_cond_t rest_dloader_sign;
-pthread_mutex_t rest_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t	rest_dloader_sign = PTHREAD_COND_INITIALIZER;
+pthread_mutex_t	rest_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-int exit_flag = 0;				/* Global working flag						*/
-
-
-/*
- * Output usage syntax
- */
-int usage ()
-{
-	puts(_usage);
-	return STS$K_WARN;
-}
+int exit_flag = 0;				/* Global exit flag						*/
 
 
 /*
@@ -279,9 +265,6 @@ int usage ()
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 int status = 0;
-
-	if ( exit_flag )
-		return;
 
 	$LOG(STS$K_INFO, "Processing signal %d from  PID=%d, si_code = %d, si_errno = %d, si_signo = %d",
 			sig, siginfo->si_pid, siginfo->si_code, siginfo->si_errno, siginfo->si_signo);
@@ -304,14 +287,13 @@ int status = 0;
 
 	}
 	else /* One of STM-Agents processes finished */
-	{		
+	{
 		$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped with PID = %d", siginfo->si_pid);
 
 		/*
 		 * Destroy zombi process
 		 */
 		waitpid(siginfo->si_pid, &status, WNOHANG);
-
 
 		/*
 		 * Find process with specific Handle in list of cids and delete
@@ -333,10 +315,12 @@ int status = 0;
 			if ( status && itc->agents.empty() )
 			{
 				$IFTRACE(trace, __TFAC__ "chan = %d closed", itc->chan);
+
 				close(itc->chan);
 				itc->chan = itc->state = 0;
 
 				$LOG(STS$K_INFO, "Sent 'stop downloading' CID %d (%d bytes)", itc->cid, cid_sz);
+
 				if ( (status = write(downloader.hPipe, &(*itc), cid_sz)) != cid_sz )
 				{
 					exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", itc->cid, status, errno);
@@ -389,16 +373,12 @@ int on = 1;
 	if ( ( *sock = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
 		return $LOG(STS$K_FATAL, "socket() -> ", errno);
 
-	$IFTRACE(trace, __TFAC__ "TCP Socket %d was created", *sock);
-
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) -> %d", *sock, errno);
-	else $IFTRACE(trace, __TFAC__ "setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sock);
 
 #ifdef SO_REUSEPORT
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on)) == -1 )
 		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEPORT) -> %d", *sock, errno);
-	else $IFTRACE(trace, __TFAC__  "setsockopt(%d, SO_REUSEPORT) :  SUCCESS", *sock);
 #endif
 
 	/*
@@ -414,17 +394,21 @@ int on = 1;
 	 *	if bind fails - save error code and return bad status
 	 */
 	if ( bind(*sock, (sockaddr*)&local, sizeof(local)) == -1 )
+		{
+		close(*sock);
 		return $LOG(STS$K_FATAL,"bind(%d, port = %d) -> %d", *sock, port , errno);
-
-	$IFTRACE(trace, __TFAC__ "Socket %d was bound to port %d, start listening ...", *sock, port);
+		}
 
 	/*
 	 * Switching socket to listening mode
 	 */
 	if( listen(*sock, MAXCONNQLEN) == -1 )
+		{
+		close(*sock);
 		return $LOG(STS$K_FATAL, "listen(%d, %d) -> %d", *sock, MAXCONNQLEN, errno);
+		}
 
-	return $LOG(STS$K_SUCCESS, "Passive socket %d has been initialized on port %d", *sock, port);
+	return $LOG(STS$K_SUCCESS, "Start listening sd = %d, port %d", *sock, port);
 }
 
 
@@ -439,14 +423,13 @@ int on = 1;
  *	code[in]	-	code type
  *
  *  OUTPUT:
- *	NONE
  *
  *  RETURN VALUE:
  *	Status code (See StarLet.h -> Logging facility (STS$K codes)
  *
  *--
  */
-int send_ans(int client_sock, int code)
+int send_ans(int sd, int code)
 {
 int status = STS$K_SUCCESS, len;
 
@@ -455,83 +438,22 @@ int status = STS$K_SUCCESS, len;
 
 	len = strnlen(http_ans[code], sizeof(http_ans[0]) - 1);
 
-	if ( send(client_sock, http_ans[code], len, 0) != len )
-		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", client_sock, len, code, errno);
-	else {$IFTRACE(trace, __TFAC__ "Answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
+	if ( send(sd, http_ans[code], len, 0) != len )
+		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", sd, len, code, errno);
+	else {$IFTRACE(trace, __TFAC__ "Answer[0:%d] = \n'%.*s'", len, len, http_ans[code]);}
 
-	$IFTRACE(trace, __TFAC__ "chan = %d closed", client_sock);
-	close(client_sock);
+	shutdown(sd, SHUT_RDWR);
+	close(sd);
+
 	return status;
 }
-
 
 /*
  *++
  *
  *  DESCRIPTION:
- *	Send cid_info structure to STM-Downloader via Unix Domain Socket
- *
- *  INPUT:
- *      cid_info[in]	- pointer to cid_info structure
- *
- *  OUTPUT:
- *	NONE
- *
- *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *
- *--
- */
-int write_cid(CID *cid_info)
-{
-int status = STS$K_SUCCESS;
-struct iovec vector;        /* some data to pass with the fd */
-struct msghdr msg;          /* the complete message */
-struct cmsghdr *cmsg;       /* the control message, which will include the fd */
-
-	/*
-	 * Send the full CID information
-	 */
-	vector.iov_base = cid_info;
-	vector.iov_len = cid_sz;
-
-	/*
-	 * Put together the first part of the message.
-	 */
-	msg.msg_name = NULL;
-	msg.msg_namelen = 0;
-	msg.msg_iov = &vector;
-	msg.msg_iovlen = 1;
-
-	/*
-	 * Now for the control message. We have to allocate mem for the file descriptor.
-	 */
-	cmsg = (struct cmsghdr*) malloc(sizeof(struct cmsghdr) + sizeof(cid_info->chan));
-	cmsg->cmsg_len = sizeof(struct cmsghdr) + sizeof(cid_info->chan);
-	cmsg->cmsg_level = SOL_SOCKET;
-	cmsg->cmsg_type = SCM_RIGHTS;
-
-	/*
-	 * Copy the file descriptor onto the end of the control message
-	 */
-	memcpy(CMSG_DATA(cmsg), &cid_info->chan, sizeof(cid_info->chan));
-
-	msg.msg_control = cmsg;
-	msg.msg_controllen = cmsg->cmsg_len;
-
-	if ( sendmsg(downloader.hPipe, &msg, 0) != vector.iov_len )
-		status = $LOG(STS$K_FATAL, "sendmsg(%d, %d) failure -> %d", downloader.hPipe, vector.iov_len, errno);
-
-	free(cmsg);
-	return status;
-}
-
-
-/*
- *++
- *
- *  DESCRIPTION:
- *	Start if STM-Downloader process and create Unix Domain Socket pair for communication with it
+ *	Check if STM-Downloader process is stared and add new content_id to queue (using Named Pipe)
+ *      otherwise lauch child process STM-Downloader (using fork())
  *
  *  INPUT:
  *      NONE
@@ -544,70 +466,57 @@ struct cmsghdr *cmsg;       /* the control message, which will include the fd */
  *
  *--
  */
-int start_downloader_process()
+int	start_downloader_process	(void)
 {
-int socks[2];
+int	lsd[2], i, status;
+char	args[16][NAME_MAX], *argv[16];
+extern char **environ;
+pid_t	pid;
 
-	/*
-	 * Start STM-Downloader process if not exist
-	 */
+	/* Sanity check : STM-Downloader process has been started ?	*/
 	if ( downloader.pid )
 		return STS$K_SUCCESS;
 
-	close(downloader.hPipe);
-
-	/* Create the sockets. The first is for the parent and the
-	 * second is for the child
-	 */
-	if ( socketpair(PF_UNIX, SOCK_STREAM, 0, socks) )
-		return $LOG(STS$K_FATAL, "socketpair() failure -> %d", errno);
-
 	/*
-	 * Create child STM-Downloader process
+	 * [re] Create sockets pair to performs a communication between Hypervisor and Downloader
+	 * Hipervisor sd[0] -> Downloader sd[1]
 	 */
-	switch ( downloader.pid = fork() )
-	{
-		/* On any error */
-		case -1:
-			return $LOG(STS$K_FATAL, "Forking Downloader failure -> %d", errno);
+	if ( downloader.hPipe )
+		close(downloader.hPipe);
 
-		/* Child process branch (entry point) */
-		case 0:
-		{			
-		char params[8][255], *argv[9] = {NULL};
+	if ( status = socketpair(AF_UNIX, SOCK_SEQPACKET, 0, lsd) )
+		return $LOG(STS$K_FATAL, "socketpair(AF_UNIX, SOCK_SEQPACKET) failure -> %d, errno = %d", status, errno);
 
-			close(socks[0]);
+	/* Prepare arguments for STM-Downloader */
+//	sprintf(buf, "%s" __PATH_SEPARATOR_S "%s", exe_path, stm_dldr);
+	sprintf(args[i = 0], "%s" __PATH_SEPARATOR_S "%s", "/opt/noxbit", stm_dldr);
+	sprintf(args[++i], "-dir=%.*s", $ASC(&dir));
+	sprintf(args[++i], "-pipe_fd=%d", lsd[1]);
+	sprintf(args[++i], "-keep=%d", keep);
+	sprintf(args[++i], "-trace");
+	sprintf(args[++i], "-time_update=%d", time_update);
+	sprintf(args[++i], "-uid=%d", uid);
+	sprintf(args[++i], "-pass=%.*s", $ASC(&pass));
 
-			/* Change current name of process gottent from parrent */
-			prctl(PR_SET_NAME, "STM-Downloader");
+	/* Initialize the argv[]		*/
+	for ( status = 0; status < i; status++)
+		argv[status] = args[status];
 
-			/* Prepare arguments for STM-Downloader */
-			//../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader
-			sprintf(argv[0] = &params[0][0], "%s/./STM-Downloader", path);
-			//sprintf(argv[0] = &params[0][0], "../../build/build-STM-Downloader-Desktop-Debug/./STM-Downloader");
-			sprintf(argv[1] = &params[1][0], "-dir=%.*s", $ASC(&dir));
-			sprintf(argv[2] = &params[2][0], "-pipe_fd=%d", socks[1]);
-			sprintf(argv[3] = &params[3][0], "-keep=%d", keep);
-			sprintf(argv[4] = &params[4][0], "-time_update=%d", time_update);
-			sprintf(argv[5] = &params[5][0], "-uid=%d", uid);
-			sprintf(argv[6] = &params[6][0], "-pwd=%.*s", $ASC(&pwd));
-			if ( trace )
-				sprintf(argv[7] = &params[7][0], "-trace");
+	/* EOL					*/
+	argv[++i] = NULL;
 
-			if ( execv(params[0], argv) == -1 )
-				return $LOG(STS$K_FATAL, "Starting %s failure -> %d", params[0], errno);
+	if ( status = posix_spawn(&pid, args[0], NULL, NULL, argv, environ) )
+		{
+		close(lsd[0]);
+		return $LOG(STS$K_FATAL, "posix_spawn(%s) -> %d, errno = %d", args, status, errno);
 		}
-		/* Parent (continue after switch) branch */
-		default:
-			close(socks[1]);
-			downloader.hPipe = socks[0];
 
-			$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, fd = %d", downloader.pid, downloader.hPipe);
-	}
+	/* first SD is our , the second - Downloader's			*/
+	downloader.hPipe = lsd[0];
+	downloader.pid = pid;
 
-	return STS$K_SUCCESS;
+	return	$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, sd = %d", downloader.pid, downloader.hPipe);
 }
-
 
 /*
  *++
@@ -627,104 +536,69 @@ int socks[2];
  *
  *--
  */
-void* downloader_monitor(void *arg)
+void*	downloader_monitor	(void *arg)
 {
-int status = STS$K_SUCCESS, DloaderKillTime = 0;
-static int dwld_rest_count = 0;
-pthread_condattr_t condattr;	/* Attributes for monitor condition */
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {2, 0};
+int status = STS$K_SUCCESS;
+time_t	stime = 0, etime;
 
-	$LOG(STS$K_SUCCESS, "Downloader monitor was started");
+	$LOG(STS$K_SUCCESS, "Downloader monitor was started ...");
 
-	/*
-	 * Set condition attributes
-	 */
-	if ( status = pthread_condattr_init(&condattr) )
-		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_init() -> %d", status);
-	else if ( status = pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) )
-		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_condattr_setclock() -> %d", status);
-	else if ( status = pthread_cond_init(&rest_dloader_sign, &condattr) )
-		exit_flag = $LOG(STS$K_ERROR, "Monitor pthread_cond_init() -> %d", status);
-	else $IFTRACE(trace, __TFAC__ "Monitor condition attributes were set");
+	time(&stime);
 
 	while ( !exit_flag )
-	{
-		if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
-			$LOG(STS$K_ERROR, "clock_gettime() -> %d", status);
-
-		__starlet$add_time(&stime, &delta, &etime);
-
-		pthread_mutex_lock(&rest_mutex);
-		status = pthread_cond_timedwait(&rest_dloader_sign, &rest_mutex, &etime);
-		pthread_mutex_unlock(&rest_mutex);
-
-		if ( status && (status != ETIMEDOUT) )
 		{
-			exit_flag = $LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d", status);
-			break;
-		}
-		else if ( status == ETIMEDOUT )
-		{
-			/*
-			 * Kill Downloader for prevent memory leak
-			 */
-		/*	if ( DloaderKillTime >= 7200 )
-			{
-				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 7200)", DloaderKillTime);
-				kill(downloader.pid, STS$K_SUCCESS);
-				DloaderKillTime = 0;
-			}
-			else	DloaderKillTime++;
-		*/
-			continue;
-		}
+		/* Sleep for some seconds ...	*/
+		for ( status = 3; status = sleep(status); );
 
-		$LOG(STS$K_ERROR, "Downloader was stopped, trying to restart...");
+		/* Check status of the STM-Downloader process	*/
+		if ( (0 > waitpid(downloader.pid, &status, WNOHANG)) || errno )
+			$LOG(STS$K_INFO, "waitpid(%d) -> %d, errno = %d", downloader.pid, status, errno);
+
+		//$IFTRACE(trace, __TFAC__ "STM-Downloader (pid=%d) status = %d", downloader.pid, status);
 
 		/*
-		 * Downloader was stopped, trying to restart
+		 * If status is not = 'good' or STM-Downlooader live is too long
+		 * just send a SIGKILL to the process
 		 */
-		pthread_mutex_lock(&rest_mutex);
-
-		for (dwld_rest_count++; dwld_rest_count <= 13; dwld_rest_count++)
-		{
-			if ( start_downloader_process() == STS$K_SUCCESS )
+		if ( status || errno )
 			{
-				dwld_rest_count = 0;
-				break;
+			if ( status = kill(downloader.pid, SIGKILL) )
+				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", downloader.pid, status, errno);
 			}
+		else if ( stime && ((stime + 7200) < time(&etime)))
+			{
+			$LOG(STS$K_INFO, "STM-Downloader run time is expired, killing.");
+			if ( status = kill(downloader.pid, SIGKILL) )
+				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", downloader.pid, status, errno);
+			}
+		else	continue;
 
-			$LOG(STS$K_ERROR, "Failed to restart STM-Downloader, retry in 1 seconds (%d/13)", dwld_rest_count);
-			sleep(1);
-		}
-		pthread_mutex_unlock(&rest_mutex);
 
-		if ( dwld_rest_count > 13 )
-		{
-			exit_flag = $LOG(STS$K_ERROR, "Failed to restart STM-Downloader %d times, aborting...", dwld_rest_count-1);
-			continue;
-		}
+		/* Try to restart the STM-Downloader		*/
+		downloader.pid = 0;
+		if ( !(1 & start_downloader_process()) )
+			$LOG(STS$K_ERROR, "Failed to start STM-Downloader, retry in 3 seconds ...");
+		else	time(&stime);
 
 		/*
 		 * Send all content_ids via Named Pipe
 		 */
-		pthread_mutex_lock(&rest_mutex);
 		for (std::list<CID>::iterator it = cids.begin(); it != cids.end(); ++it)
-		{
-			$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", it->cid, cid_sz);
-			if ( write_cid(&(*it)) != STS$K_SUCCESS )
 			{
-				exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) -> %d", it->cid, status, errno);
+			$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", it->cid, cid_sz);
+
+			if ( (status = write(downloader.hPipe, &(*it), cid_sz)) != cid_sz )
+				{
+				exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) -> %d, errno = %d",
+					it->cid, cid_sz, status, errno);
 				break;
+				}
 			}
 		}
-		pthread_mutex_unlock(&rest_mutex);
-	}
 
-	$LOG(exit_flag, "Downloader monitor was stopped");
+	$LOG(STS$K_INFO, "Downloader monitor was stopped, exit_flag = %d", exit_flag);
 	return NULL;
 }
-
 
 /*
  *++
@@ -747,6 +621,8 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {2, 0};
  */
 int start_streamer_process(pid_t *pid, int client_sock, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
 {
+int	status, i;
+
 	/*
 	 *  Is downloader started successfully?
 	 */
@@ -757,37 +633,37 @@ int start_streamer_process(pid_t *pid, int client_sock, int cid, struct sockaddr
 	 * Create new child process "STM-agent" with 'content_id' or add new client socket descriptor to it
 	 */
 	switch ( *pid = fork() )
-	{
+		{
 		/* On any error */
 		case -1:
 			return $LOG(STS$K_FATAL, "Forking Agent failure -> %d", errno);
 
 		/* STM-agent branch (entry point) */
 		case 0:
-		{
-		char params[8][255], *argv[8] = {NULL};
+			{
+			char args[7][255]; /* "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"; */
 
-			prctl(PR_SET_NAME, "STM-Agent");
+			prctl(PR_SET_NAME, stm_agnt);
 
-			/* Form params for STM-Agent */
-			//"../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"
-			sprintf(argv[0] = &params[0][0], "%s/./STM-Agent", path);
-			//sprintf(argv[0] = &params[0][0], "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent");
-			sprintf(argv[1] = &params[1][0], "-chan=%d", client_sock);
-			sprintf(argv[2] = &params[2][0], "-cid=%d", cid);
-			sprintf(argv[3] = &params[3][0], "-dir=%.*s", $ASC(&dir));
-			sprintf(argv[4] = &params[4][0], "-delay=%d", delay);
-			if ( trace )
-				sprintf(argv[5]= &params[5][0], "-trace");
+			/*
+			 * Form params for STM-Agent
+			 */
+			//sprintf(args[i = 0], "%s" __PATH_SEPARATOR_S "%s", exe_path, stm_agnt);
+			sprintf(args[i = 0], "%s" __PATH_SEPARATOR_S "%s", "/opt/noxbit", stm_agnt);
 
-			if ( execv(params[0], argv) == -1 )
-				return $LOG(STS$K_FATAL, "Starting %s failure -> %d", params[0], errno);
-		}
+			sprintf(args[++i], "-chan=%d", client_sock);
+			sprintf(args[++i], "-cid=%d", cid);
+			sprintf(args[++i], "-dir=%.*s", $ASC(&dir));
+			sprintf(args[++i], "-trace");
+
+			if ( status = execl(args[0], args[0], args[1], args[2], args[3], args[4],  NULL) )
+				return $LOG(STS$K_FATAL, "execl(%s,...)-> %d, errno = %d", args[0], status, errno);
+			}
 			/* Main branch */
 		default:
-			$LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"),
-				*pid, client_sock, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
-	}
+			$LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d",
+				((agent_type == REQ$K_STREAM) ? "STM-Agent" : "STM-Movie"), *pid, client_sock, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
+		}
 
 	return STS$K_SUCCESS;
 }
@@ -817,8 +693,8 @@ int start_streamer_process(pid_t *pid, int client_sock, int cid, struct sockaddr
  */
 int parse_request(int client_sock, char* buf, int len)
 {
-int i;
-char tmp[255], *ptr, param[255];
+int	i;
+char	tmp[255], *ptr, lbuf[64];
 
 	/*
 	 * PARSING HTTP HEADER OF 'GET' REQUEST
@@ -838,34 +714,51 @@ char tmp[255], *ptr, param[255];
 	 * Get request type and check it
 	 */
 	if ( !sscanf(buf, "GET /%16[^? \n]", tmp) )
-	{
+		{
 		send_ans(client_sock, HTTP_400);
 		return STS$K_ERROR;
-	}
+		}
 
-	for (i = 0; i < REQS_COUNT; i++)
+	for (i = 0; i < REQ$K_MAX; i++)
 		if ( !strncmp(tmp, $ASCPTR(&reqs[i]), $ASCLEN(&reqs[i])) )
 			break;
 
-	$LOG(STS$K_INFO, "Request = %.*s", $ASC(&reqs[req.req_type = i]));
+	$IFTRACE(trace, __TFAC__ "Request = %.*s", $ASC(&reqs[req.req_type = i]));
 
-	/*
-	 * BAD Request
-	 */
-	if ( i >= REQS_COUNT )
+	switch ( req.req_type )
 	{
-		send_ans(client_sock, HTTP_400);
-		return STS$K_ERROR;
-	}	
+		case REQ$K_VERIFY:
+			send_ans(client_sock, HTTP_200);
+			return STS$K_WARN;
+
+		case REQ$K_CROSSDOMAIN:
+			send_ans(client_sock, HTTP_CRSDMN);
+			return STS$K_WARN;
+
+		case REQ$K_LINK: case REQ$K_STREAM: case REQ$K_MOVIE:
+			if ( !(sscanf(buf, "GET /%*16[^?\n]?cid=%[^& \n]&%255[^\n ]", &lbuf, &tmp)) || !(req.cid = atoi(lbuf)) )
+				{
+				send_ans(client_sock, HTTP_400);
+				return STS$K_ERROR;
+				}
+			else $IFTRACE(trace, __TFAC__ "Requested CID = %d", req.cid);
+			break;
+
+		case REQ$K_PLAYLIST:
+			//Send_playlist(client_sock, tmp);
+			send_ans(client_sock, HTTP_200);
+			return STS$K_WARN;
+
+		default:
+			send_ans(client_sock, HTTP_400);
+			return STS$K_ERROR;
+	}
 
 	/*
 	 * Start parsing params
-	 * We expect to see params in one of these forms:
-	 *	...<param_name>=<param_value>...	 
-	 *	...<param_name>="<param_value>"...	 
-	 *	...<param_name>=%22<param_value>%22...	 
+	 * We expect to see params in form:
+	 *	...<param_name>="<options_value>"...
 	 */
-	sscanf(buf, "GET /%*16[^?]?%255[^\n ]", &tmp);
 	for (i = 0; i < PARAMS_COUNT; i++)
 	{
 		if ( !(ptr = strstr(tmp, $ASCPTR(&params[i].name))) )
@@ -873,53 +766,21 @@ char tmp[255], *ptr, param[255];
 
 		ptr += $ASCLEN(&params[i].name);
 
-		if ( sscanf(ptr, "=%%22%255[^%%]%%22", param) ||
-		     sscanf(ptr, "=\"%255[^\"]", param) ||		     
-		     sscanf(ptr, "=%255[^& \n]", param)  )	
+		if ( sscanf(ptr, "=\"%255[^\n\"]", $ASCPTR(params[i].ptr)) )
 		{
-			$IFTRACE(trace, "%.*s=%s", $ASC(&params[i].name), param);
-
-			if ( params[i].type == OPTS$K_INT ) 
-				*((int*)params[i].ptr) = atoi(param);				
-			else /* OPTS$K_STR */
-				$ASCLEN(params[i].ptr) = sprintf($ASCPTR(params[i].ptr), "%s", param);			
+			$ASCLEN(params[i].ptr) = strlen($ASCPTR(params[i].ptr));
+			$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req.qi_ip));
 		}
+		else	$LOG(STS$K_INFO, "Invalid syntax of \"qi\" parameter");
 	}
 
-	switch ( req.req_type )
-	{
-		case VERIFY:
-			send_ans(client_sock, HTTP_200);
-			return STS$K_WARN;
+	/*
+	 * Add additional QI ip`s
+	 */
+	if ( !$ASCLEN(&req.qi_ip) )
+		req.qi_ip = qiaddrs;
 
-		case CROSSDOMAIN:
-			send_ans(client_sock, HTTP_CRSDMN);
-			return STS$K_WARN;
-
-		case LINK: case STREAM: case MOVIE:
-			if ( !req.cid )
-			{
-				send_ans(client_sock, HTTP_400);
-				return STS$K_ERROR;
-			}
-
-			/*
-			 * Add additional QI ip`s
-			 */ 
-			if ( $ASCLEN(&req.qi_ip) )
-				$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
-
-			$ASCLEN(&req.qi_ip) += sprintf(&$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)], "%.*s", $ASC(&host));			
-			$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req.qi_ip));
-			
-			$LOG(STS$K_INFO, "Requested CID = %d", req.cid);
-			return STS$K_SUCCESS;
-
-		case PLAYLIST:
-			//Send_playlist(client_sock, tmp);
-			send_ans(client_sock, HTTP_200);
-			return STS$K_WARN;
-	}	
+	return STS$K_SUCCESS;
 }
 
 
@@ -942,11 +803,11 @@ char tmp[255], *ptr, param[255];
  */
 int qi_auth (int *pchan, ASC *qi_ip)
 {
-int  status = 0, chan = 0, port = 0;
+int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128], sport[32] = {0};
-unsigned short lenwel = 0, nonlen = 0;
+char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128];
+unsigned short  lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
@@ -965,12 +826,11 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
-		if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
+		if ( ! (status = sscanf(qi, "%s:%d", addr, &port)) )
 			continue;
 		if ( !addr[0] )
 			continue;
 
-		port = atoi(sport);
 		port = port ? port : STMQR$K_PORT;
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
@@ -997,28 +857,21 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	status = _stmqr$pdu2ile(&pdu, in_items);
 
-#if 0
-	$IFTRACE(trace, __TFAC__ "Welcome[0:%u] = '%.*s'", lenwel, lenwel, welcome);
-	$IFTRACE(trace, __TFAC__ "NoOnce %u octets", nonlen);
 
-	$DUMPHEX(nonce, nonlen);
-#endif
-
-	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
-	char  buf[128],
-	digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
-
-	unsigned  _uid = htonl(uid);
+	{ /* I.1 Generate a SHA1 digest = f(user, password) */
+	int	_uid = htonl(uid);
+	char	buf[128], digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
 	SHA_CTX  sha;
 	ILE2  out [] = {
 		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
 		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
 
-	/* SHA1(UID + pwd) */
+	/* UID + pwd */
 	SHA1_Init(&sha);
-	SHA1_Update(&sha, buf, sprintf(buf, "%d%.*s", uid, $ASC(&pwd)));
-	SHA1_Final((unsigned char*)&digest[0], &sha);
-      __starlet$bin2hex(digest, buf, SHA_DIGEST_LENGTH);
+	SHA1_Update(&sha, buf, sprintf(buf, "%d%.*s", uid, $ASC(&pass)) );
+	SHA1_Final((unsigned char *) digest, &sha);
+
+	__starlet$bin2hex(digest, buf, SHA_DIGEST_LENGTH);
 
 	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
 	SHA1_Init(&sha);
@@ -1030,7 +883,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	SHA1_Final((unsigned char*)digest, &sha);
 
 	/*
-	 * Form PDU and send to network ...
+	 * From PDU and send to network ...
 	 */
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
@@ -1046,7 +899,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
-	return status;
+	return pdu.code;
+
 }
 
 
@@ -1087,13 +941,126 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return $LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
 
-	status = pdu.code;
+	$LOG(STS$K_INFO, " <-Answer: code = %08x", pdu.code);
 
-	$LOG(STS$K_INFO, " <-Answer: code = %08x", status);
-
-	return status;
+	return pdu.code;
 }
 
+
+static	inline int	__setsockflag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( !(status & flag) )
+		if ( 0 > (status = fcntl(sd, F_SETFL, status | flag)) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status | flag);
+
+	return	STS$K_SUCCESS;
+}
+
+
+static	inline int	__clrsockflag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( (status & flag) )
+		if ( 0 > (status = fcntl(sd, F_SETFL, status  & (~flag))) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status  & (~flag) );
+
+	return	STS$K_SUCCESS;
+}
+/*
+ *++
+ *  Description: read an HTTP's fromed request from the given network socket.
+ *
+ * Inputs:
+ *	sd	-	network socket descriptor
+ *	buf	-	a buffer to accept received data
+ *	bufsz	-	a buffer space size
+ *	retlen	-	an actual data length to be returned (is not include CRLFCRLF termination sequence)
+ *
+ * Return:
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *--
+ */
+int	read_request	(
+		int		sd,
+		char *		buf,
+		size_t		bufsz,
+		size_t *	retlen
+			)
+{
+int	bcnt, status = SS$_CANCEL;
+struct pollfd pfd = {sd, POLLIN, 0};
+time_t	stime, etime;
+
+	/*
+	 * Store start time of the routine, set socket to NONBLOCK mode
+	 * to performs timeoute watching
+	 */
+	time(&stime);
+	__setsockflag(sd, O_NONBLOCK);
+
+	/*
+	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
+	 */
+	for ( *retlen = bcnt = 0; !exit_flag && bufsz; )
+		{
+		if ( 0 < (status = recv(pfd.fd, buf, bufsz, 0)) )
+			{
+			buf	+= status;
+			bufsz	-= status;
+			bcnt	+= status;
+
+			/*
+			 * Do we accumulated is enough bytes to check termination sequence ?
+			 */
+			if ( ( bcnt >= 4 ) && *((int *)  (buf - 4)) == CRLFCRLF )
+				{
+				*(buf - 4)  = '\0';
+				*retlen = bcnt - 4;
+				status = STS$K_SUCCESS;
+				break;
+				}
+			}
+		else if ( errno != EAGAIN )
+			{
+			status = $LOG(STS$K_ERROR, "recv(%d) -> %d, errno = %d", sd, status, errno);
+			break;
+			}
+
+		/*
+		 * We don't read a requested number of byte, so we need to wait ...
+		*/
+		if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
+			{
+			status = $LOG(STS$K_ERROR, "poll(%d)-> %d, errno = %d", sd, status, errno);
+			break;
+			}
+		else if ( (stime + iotmo) < time(&etime) )
+			{
+			status = SS$_CANCEL;
+			break;
+			}
+		}
+
+
+	__setsockflag(sd, O_NONBLOCK);
+
+	return	status;
+}
 
 /*
  *++
@@ -1118,18 +1085,15 @@ int sock, client_sock = 0, i, status = 0, chan;
 struct sigaction act;			/* struct for redefine signal handler   */
 struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len;				/* length of address structure           */
-char buf[1024], *tmp, user_agent[255];
-pid_t pid;
+char	buf[1024], *tmp, user_agent[255];
+pid_t	pid;
 pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
-
-	if ( argc < 2 )
-		return usage();
 
 	/*
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
-	__starlet$showparams(optstbl+1);
+	__starlet$showparams(optstbl);
 
 	/*
 	 * Register own signal handler for receiving SIGCHLD signal form STM-Downloader and STM-Agents
@@ -1143,23 +1107,14 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	if ( sigaction(SIGCHLD, &act, NULL) == -1 )
 		return $LOG(STS$K_FATAL, "Registering signal handler failure -> %s", errno);
 
-	/*
-	 * Get path of modules
-	 */
-	if ( (status = readlink("/proc/self/exe", path, sizeof(path))) != -1 )
-	{
-		tmp = strrchr(path, __PATH_SEPARATOR);
-		*tmp = '\0';
-		$LOG(STS$K_INFO, "Path to module : %s", path);
-	}
-	else
-	{
-		$LOG(STS$K_ERROR, "readlink(\"/proc/self/exe\") failure -> %d", errno);
-		sprintf(path, "./");
-	}
+	if ( tmp  = strrchr(argv[0], __PATH_SEPARATOR) )
+		{
+		memcpy(exe_path, argv[0], i = tmp - argv[0]);
+		exe_path[i] = '\0';
+		}
 
 	/*
-	 * Construct a path for directory
+	 * Construct a path for cache directory
 	 */
 	if ( !$ASCLEN(&dir) )
 		$ASCLEN(&dir) = sprintf($ASCPTR(&dir), "/tmp/vcache");
@@ -1183,69 +1138,44 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	/*
 	 * Start downloader monitor
 	 */
-	if ( pthread_create(&dwnldr_tid, NULL, downloader_monitor, NULL) )
-		return $LOG(STS$K_FATAL, "Starting downloader monitor failure -> %d", errno);
+	if ( status = pthread_create(&dwnldr_tid, NULL, downloader_monitor, NULL) )
+		return $LOG(STS$K_FATAL, "Starting downloader monitor failure -> %d, errno = %d", status, errno);
 
 	/*
 	 * Create a passive TCP-socket
 	 */
-	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
+	if ( !(1 & create_and_listen(&sock, port)) )
 		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", port);
 
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
 	for (len = sizeof(remote) ; !exit_flag ; len = sizeof(remote))
-	{
+		{
 		CID cid_info;
 		memset(&req, 0, sizeof(req));
 
 		/*
 		 * Wait and accept incoming connections requests
 		 */
-		if ( ( client_sock = accept(sock, (sockaddr*)&remote, &len) ) == -1 )
-			return $LOG(STS$K_FATAL, "Accepting connection failure -> %d", errno);
+		if ( 0 > (client_sock = accept(sock, (sockaddr*)&remote, &len)) )
+			return $LOG(STS$K_FATAL, "accept(%d) -> %d, errno = %d", sock, client_sock, errno);
 
-		$LOG(STS$K_INFO, "Accepted new connection on port %d from %s:%d", port,
+		$IFTRACE(trace, __TFAC__ "Accepted new connection on port %d from %s:%d", port,
 				inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
 
-		/*
-		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
-		 */
-		for (i = 0; i < sizeof(buf); i++ )
-		{
-			if ( (status = recv(client_sock, &buf[i], 1, 0)) != 1 )
+		if ( !(1 & read_request (client_sock, buf, sizeof(buf), (size_t *) &i)) )
 			{
-				status = $LOG(STS$K_ERROR, "Receiving header from client %s:%d failure -> %d",
-					    inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), errno);
-				$IFTRACE(trace, __TFAC__ "chan = %d closed", client_sock);
-				close(client_sock);
-				break;
-			}
-
-			if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
-					&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
-			{
-				buf[i] = '\0';
-				break;
-			}
-		}
-
-		/*
-		 * Any error while reading header - it is not fatal, skip request
-		 */
-		if ( status == STS$K_ERROR )
-		{
 			close(client_sock);
 			continue;
-		}
+			}
 
 		$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", i, i, buf);
 
 		/*
 		 * Parse URL request
 		 */
-		if ( parse_request(client_sock, buf, i) != STS$K_SUCCESS )
+		if ( !(1 & (parse_request(client_sock, buf, i))) )
 			continue;
 
 		/*
@@ -1257,16 +1187,16 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		/*
 		 * LINK UID request
 		 */
-		if ( req.req_type == LINK )
+		if ( req.req_type == REQ$K_LINK )
 		{
-			if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
+			if ( !(1 & qi_auth(&chan, &req.qi_ip) ) )
 			{
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(client_sock, HTTP_401);
 				continue;
 			}
 
-			if ( qi_req(chan, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata) != STS$K_SUCCESS )
+			if ( !(1 & qi_req(chan, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata)) )
 			{
 				$LOG(STS$K_INFO, "Error Link UID %d", req.cid);
 				send_ans(client_sock, HTTP_500);
@@ -1279,28 +1209,23 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 			continue;
 		}
 
-		/* LOGIN request already processed in parse_request function */
 
 		/*
 		 * STREAM request
 		 */
-		if ( (req.req_type != STREAM) && (req.req_type != MOVIE) )
+		if ( (req.req_type != REQ$K_STREAM) && (req.req_type != REQ$K_MOVIE) )
 			continue;
 
 		/*
 		 * Start STM-Agent process
 		 */
-		if ( (status = start_streamer_process(&pid, client_sock, req.cid, remote, STREAM, req.start_pos)) != STS$K_SUCCESS )
+		if ( !(1 & (status = start_streamer_process(&pid, client_sock, req.cid, remote, REQ$K_STREAM, req.start_pos))) )
+			{
 			exit_flag = $LOG(STS$K_FATAL, "Start Agent process failure");
 
-		/*
-		 * Check status of starting Agent
-		 */
-		if ( status != STS$K_SUCCESS )
-		{
 			close(client_sock);
 			continue;
-		}
+			}
 
 		/*
 		 * Add started agent to associated cid and continue listening or connect to QI and start downloading new cid
@@ -1328,23 +1253,23 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		/*
 		 * Opening QI session
 		 */
-		if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
+		if ( !(1 & qi_auth(&chan, &req.qi_ip)) )
 		{
 			$LOG(STS$K_ERROR, "Authentication to QI failed");
 			send_ans(client_sock, HTTP_401);
-			kill(pid, STS$K_SUCCESS);
+			kill(pid, SIGTERM);
 			continue;
 		}
 
 		/*
 		 * Sent START_CID request to QI
 		 */
-		if ( qi_req(chan, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata) != STS$K_SUCCESS )
+		if ( !(1 & qi_req(chan, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata)) )
 		{
-			$LOG(STS$K_INFO, "Error Start CID %d", req.cid);
+			$LOG(STS$K_ERROR, "Error Start CID %d", req.cid);
 			close(chan);
 			send_ans(client_sock, HTTP_403);
-			kill(pid, STS$K_SUCCESS);
+			kill(pid, SIGTERM);
 			continue;
 		}
 
@@ -1364,12 +1289,9 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 		cids.push_back(cid_info);
 
 		$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", req.cid, cid_sz);
-		pthread_mutex_lock(&rest_mutex);
-		status = write_cid(&cid_info);
-		pthread_mutex_unlock(&rest_mutex);
 
-		if ( status != STS$K_SUCCESS )
-			exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) -> %d", req.cid, status, errno);
+		if ( cid_sz !=  (status = send(downloader.hPipe, &cid_info, cid_sz, 0)) )
+			exit_flag = $LOG(STS$K_FATAL, "send (%d, %d octets) -> %d", downloader.hPipe, cid_sz, status, errno);
 
 		close(client_sock);
 	}
@@ -1378,5 +1300,6 @@ pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 	close(sock);
 	close(downloader.hPipe);
 
-	return exit_flag;
+	status = $LOG(STS$K_INFO, "Stop programm, exit_flag = %d", exit_flag);
+	return	exit_flag ? exit_flag : status;
 }

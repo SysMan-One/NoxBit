@@ -43,6 +43,7 @@ BEGIN
         MENUITEM "&About ...",                  IDM_ABOUT
         MENUITEM "Start NoxBit Service",        IDM_START
         MENUITEM "Stop NoxBit Service",         IDM_STOP
+        MENUITEM "Set UID, Password",           IDM_MODLOGIN
         MENUITEM "Check for Updates ...",       IDM_UPDATE
         MENUITEM SEPARATOR
         MENUITEM "Clear Cache",                 ID_STMTRAYMENU_CLEARCACHE
@@ -84,6 +85,19 @@ BEGIN
     LTEXT           "by NoxBit squad",IDC_STATIC,49,31,108,8
 END
 
+IDD_MODLOGIN DIALOGEX 0, 0, 295, 108
+STYLE DS_SETFONT | DS_MODALFRAME | DS_NOIDLEMSG | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+CAPTION "Set NoxBit Account information"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    DEFPUSHBUTTON   "OK",IDOK,105,87,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,207,87,50,14
+    LTEXT           "UID:",IDC_STATIC,54,24,16,8
+    EDITTEXT        IDC_UID,90,24,150,12
+    LTEXT           "Password:",IDC_STATIC,36,42,34,8
+    EDITTEXT        IDC_PASSWORD,90,42,149,12,ES_PASSWORD
+END
+
 
 #ifdef APSTUDIO_INVOKED
 /////////////////////////////////////////////////////////////////////////////
@@ -123,6 +137,14 @@ GUIDELINES DESIGNINFO
 BEGIN
     IDD_ABOUTBOX, DIALOG
     BEGIN
+    END
+
+    IDD_MODLOGIN, DIALOG
+    BEGIN
+        LEFTMARGIN, 7
+        RIGHTMARGIN, 288
+        TOPMARGIN, 7
+        BOTTOMMARGIN, 101
     END
 END
 #endif    // APSTUDIO_INVOKED

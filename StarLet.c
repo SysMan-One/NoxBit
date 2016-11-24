@@ -41,6 +41,9 @@
 **	 9-AUG-2016	RRL	Changed format for tid/pid and line.
 **	11-AUG-2016	RRL	Added __starlet$crc3c();
 **	20-SEP-2016	RRL	Replace localtime() by reenterant analogs: localtime_r & localtime_s correspondly.
+**	24-NOV-2016	RRL	Added flushing of file buffers at 15 seconds interval in the __starlet$rewindlogfile ();
+**				added a logic to __starlet$readconfig () and __starlet$getparams () to recognize shortened keywords.
+**	24-NOV-2016	RRL	Rollback changes related to allow abbreviation.
 **
 **
 */
@@ -338,9 +341,12 @@ OPTS	*optp;
 			valp = NULL;
 			}
 
+
 		/*
 		* Compare a given from command line option name against options list,
-		* we expect that options list is terminated by zero-length entry
+		* we expect that options list is terminated by zero-length entry.
+		*
+		* We allow an shortened keywords but it can be a reao of conflicts.
 		*/
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
 			{
@@ -349,15 +355,15 @@ OPTS	*optp;
 #else
 			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #endif
-
 				break;
 			}
 
-		if ( !$ASCLEN(&optp->name) )
+		if ( !optp || !$ASCLEN(&optp->name) )
 			{
 			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
 			continue;
 			}
+
 
 		if ( valp && *valp)
 			__starlet$trim (valp, strlen(valp));
@@ -457,24 +463,31 @@ OPTS	*optp;
 
 		/*
 		* Compare a given from command line option name against options list,
-		* we expect that options list is terminated by zero-length entry
+		* we expect that options list is terminated by zero-length entry.
+		*
+		* We allow an shortened keywords but it can be a reao of conflicts.
 		*/
 		for (optp = opts; $ASCLEN(&optp->name); optp++)
 			{
+			if ( argslen != $ASCLEN(&optp->name) )
+				continue;
+
 #if WIN32
 			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #else
 			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
 #endif
-
 				break;
 			}
 
-		if ( !$ASCLEN(&optp->name) )
+		if ( !optp || !$ASCLEN(&optp->name) )
 			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argv[i]);
+			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
 			continue;
 			}
+
+		if ( valp && *valp)
+			__starlet$trim (valp, strlen(valp));
 
 		switch ( optp->type )
 			{
@@ -867,6 +880,17 @@ int	__starlet$rewindlogfile	(
 				)
 {
 int	status;
+static time_t	lastflush = 0;
+time_t	now = 0;
+
+	/*
+	 * Performs file buffers flushing at 15 seconds interval
+	 */
+	if ( (lastflush + 15) < time(&now) )
+		{
+		fflush (logoutput ? logoutput : stdout);
+		lastflush = now;
+		}
 
 	if ( !logoutput || !limit )
 		return	STS$K_SUCCESS;

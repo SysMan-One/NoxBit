@@ -61,6 +61,7 @@ struct security_attributes
 
 STARTUPINFO	si;
 PROCESS_INFORMATION	pi;
+
 char		command_line[MAX_PATH],
 		log_fspec[MAX_PATH];
 DWORD		port = 6689, gtrace = 0;
@@ -307,9 +308,31 @@ HANDLE	hMutex, hMutex_trc;
 	else	buf[0] = '\0';
 
 	log2evt(M_INFO, "Path to .exe : '%s'", buf);
-	exe_path[sprintf(exe_path, "%s\\%s", buf, "STM-Hypervisor.exe")] = '\0';
+
+#if	0
+	{
+	/* Start STM-Tray	*/
+
+	exe_path[sprintf(exe_path, "%s\\%s", buf, "STM-Tray.exe")] = '\0';
 	log2evt(M_INFO, "Executable filespec: '%s'", exe_path);
 
+
+	/* fill in STARTUPINFO struct */
+	GetStartupInfo(&si);
+	si.cb = sizeof(STARTUPINFO);
+	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_SHOW;
+	si.lpDesktop = L"WinSta0\\Default";
+	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); 
+
+	if ( !CreateProcess(exe_path, NULL, NULL, NULL, TRUE, DETACHED_PROCESS | NORMAL_PRIORITY_CLASS | CREATE_UNICODE_ENVIRONMENT, NULL, NULL, &si, &pi) )
+		log2evt(M_SYSERR, "CreateProcess failed, exe='%s'", exe_path);
+
+	}
+#endif
+
+	exe_path[sprintf(exe_path, "%s\\%s", buf, "STM-Hypervisor.exe")] = '\0';
+	log2evt(M_INFO, "Executable filespec: '%s'", exe_path);
 
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
 		{
@@ -319,7 +342,7 @@ HANDLE	hMutex, hMutex_trc;
 	else	{
 		len = sizeof(log_fspec);
 
-		if ( status = getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
+		if ( getreg_string(stms_key, "log_fspec", (LPBYTE) log_fspec, &len) )
 			{
 			/*
 			* Get %TEMP%/%TMP% variable environment path if exist or create local folder
@@ -347,6 +370,7 @@ HANDLE	hMutex, hMutex_trc;
 		log2evt(M_SYSERR, "InitializeSecurityDescriptor  failed");
 		goto finish;
 		}
+
 
 	/* fill in STARTUPINFO struct */
 	GetStartupInfo(&si);
@@ -394,7 +418,6 @@ finish:
 VOID ServiceStop()
 {
 DWORD	status;
-
 
 	/*
 	**  Send termination signal to the process, wait for exit ...

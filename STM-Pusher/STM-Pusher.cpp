@@ -52,6 +52,7 @@
 *	26-JUL-2016	RRL	Added purge() routine to performs old files deletion.
 *	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode.
 *	24-OCT-2016	RRL	Added configurable options for TCP/UDP ports range: portmin, portmax.
+*	14-NOV-2016	RRL	Added a logic to restart process due some memory leacking problem.
 *
 *--
 */
@@ -272,7 +273,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * Read event's information into the bufer
 		 */
-		while ( 0 < (status = read(pfd.fd, buf, sizeof(buf))) )
+		while ( !exit_flag && (0 < (status = read(pfd.fd, buf, sizeof(buf)))) )
 			{
 			event = (struct inotify_event *) &buf;
 
@@ -326,7 +327,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 	 * Something went wrong ... set global exit_flag !!!
 	 */
 	$LOG(STS$K_INFO, "Stop Loader: status = %d, exit_flag = %d.", status, exit_flag);
-	exit_flag = status;
+	exit_flag = exit_flag ? exit_flag : status;
 
 	return	NULL;
 }
@@ -418,7 +419,7 @@ char	fspec[NAME_MAX];
 #endif
 
 		/*
-		 * Query 'stat block' for the data file othe torrent
+		 * Query 'stat block' for the data file of the torrent
 		 */
 		sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
 		if ( stat(fspec, &sb) )
@@ -525,8 +526,14 @@ static	unsigned signalcounts = 0;
 		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace = !trace) ? "ON" : "OFF");
 		return;
 		}
+	else if ( signo == SIGUSR2 )
+		{
+		exit_flag = 0xff;
+		$LOG(STS$K_INFO, "Got restart command ...");
+		return;
+		}
 	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
-		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+		exit_flag = $LOG(STS$K_FATAL, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 
 	if ( ++signalcounts > 13 )
@@ -540,6 +547,7 @@ int	status;
 pthread_t	stid;
 error_code ec;
 std::deque<alert*> alerts;
+time_t	rtime, now;
 
 	$LOG(STS$K_INFO, "Starting ... (built at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
@@ -642,6 +650,8 @@ std::deque<alert*> alerts;
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGUSR2, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 
 	/*
 	 * Start
@@ -650,8 +660,11 @@ std::deque<alert*> alerts;
 		return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 
 	/*
-	* Eat, sleep, ...
+	* Planning a restart time
 	*/
+	time(&rtime);
+	rtime += 7200;
+
 	while ( !exit_flag )
 		{
 		/* Rewind logfile ... */
@@ -689,18 +702,29 @@ std::deque<alert*> alerts;
 			purger ();
 
 		unloader();
+
+		/*
+		 * Is the time to restart ?
+		 */
+		time(&now);
+		if ( rtime > now )
+			continue;
+
+		exit_flag = 0xff;
 		}
 
-	$LOG(STS$K_INFO, "Stopping ..., exit_flag = %d", exit_flag);
+	$LOG(STS$K_INFO, "Stopping ..., exit_flag = %d/%x", exit_flag, exit_flag);
 
 	s.abort();
 	s.~session();
 
-	 /*
-	  * Wait for exiting threads ...
-	  */
-	 if ( status = pthread_join (stid, NULL ))
-		 $LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+	/*
+	* Wait for exiting threads ...
+	*/
+	if ( status = pthread_join (stid, NULL ))
+		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
 
-	 return	$LOG(STS$K_INFO, "Stop program, exit_flag = %d", exit_flag);
+	status = $LOG(STS$K_INFO, "Stop program, exit_flag = %d", exit_flag);
+
+	return	(exit_flag == 0xff) ? exit_flag : status;
 }

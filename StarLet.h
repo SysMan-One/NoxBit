@@ -55,6 +55,7 @@
 **	18-JUL-2016	RRL	Added: $STATUS_ERROR(code) , changed STS$K_UNDEF from 5 to 8.
 **	25-JUL-2016	RRL	Added $REMQENT(), __starlet$remqent().
 **	28-JUL-2016	RRL	Added $CMP_STORE_LONG(src, old_val, new_val);
+**	20-NOV-2016	RRL	Added a logic to check that entry is belong (or not) to queue to be inserted in.
 **
 */
 
@@ -229,6 +230,7 @@ typedef	struct	__ile3	{
 typedef	struct	__entry	{
 	struct	__entry *left,	/* References (address) to left and right elements in the queue */
 			*right;	/* NULL if the element is first or last in the queue		*/
+	void	*	queue;	/* A link to QUEUE structure					*/
 } ENTRY;
 
 
@@ -372,6 +374,13 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	if ( !_que || !ent || !count )
 		return	SS$_ACCVIO;
 
+	/* Check that ENTRY has not been in the a QUEUE already */
+	if ( _entnew->queue == que )
+		return	SS$_NORMAL;	/* Already: in the QUEUE*/
+	else if ( _entnew->queue )	/*    in other QUEUE	*/
+		return	SS$_ABORT;
+
+
 	/*
 	 * Acquire lock
 	 */
@@ -386,6 +395,7 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
 	_entnew->left	= _entold;
 	_entnew->right	= NULL;
+	_entnew->queue	= que;
 	_que->tail	= _entnew;
 
 	_que->count++;
@@ -420,6 +430,12 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 	if ( !_que || !ent || !count )
 		return	SS$_ACCVIO;
 
+	/* Check that ENTRY has not been in the a QUEUE already */
+	if ( _entnew->queue == que )
+		return	SS$_NORMAL;	/* Already: in the QUEUE*/
+	else if ( _entnew->queue )	/*    in other QUEUE	*/
+		return	SS$_ABORT;
+
 	/*
 	 * Acquire lock
 	 */
@@ -434,6 +450,7 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
 	_entnew->right	= _entold;
 	_entnew->left	= NULL;
+	_entnew->queue	= que;
 	_que->head = _entnew;
 
 	_que->count++;
@@ -469,6 +486,10 @@ ENTRY *	_ent = (ENTRY *) ent, *_entleft;
 	if ( !_que || !ent || !count )
 		return	SS$_ACCVIO;
 
+	/* Check that ENTRY is belong to the QUEUE	*/
+	if ( _ent->queue != que )
+		return	SS$_ABORT;
+
 	/*
 	 * Acquire lock
 	 */
@@ -493,13 +514,13 @@ ENTRY *	_ent = (ENTRY *) ent, *_entleft;
 	if ( !(--_que->count) )
 		_que->head = _que->tail = NULL;
 
+	_ent->left = _ent->right = NULL;
+	_ent->queue = NULL;
+
 	/*
 	 * Release the spinlock
 	 */
 	__starlet$unlockspin(&_que->lock);
-
-
-	_ent->left = _ent->right = NULL;
 
 	return	SS$_NORMAL;
 }
@@ -558,6 +579,8 @@ ENTRY *	_entleft, * _entright = NULL;
 		}
 
 	*ent	= _entright;
+	_entright->left = _entright->right = NULL;
+	_entright->queue = NULL;
 
 	/*
 	 * Reset head & tail if queue is empty
@@ -622,7 +645,11 @@ ENTRY *	_entleft = NULL, * _entright;
 		_que->head = _entright;
 		}
 
+	assert(_entleft);
+
 	*ent	= _entleft;
+	_entleft->left = _entleft->right = NULL;
+	_entleft->queue = NULL;
 
 	/*
 	 * Reset head & tail if queue is empty

@@ -55,6 +55,13 @@
 *	 9-AUG-2016	RRL	Correct diagnostic messages.
 *	 6-SEP-2016	RRL	Fixed a bug in the shutdown_session ().
 *	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode
+*	10-NOV-2016	RRL	Improved diagnostic message around of mutex lock/unlock.
+*	14-NOV-2016	RRL	Added explicit initialization/destroing of sctx' mutexes in fight with EBUSY trouble.
+*	15-NOV-2016	RRL	Disabled a generation of the SIGPIPE signal - all I/O errors has been handled bi implemented logic;
+*				increased default 'maxstreams' from 512 to 1024;
+*				added some code to performs more cleanuping actions at process' stopping time;
+*	18-NOV-2016	RRL	Reduced a number of diagnostic messages.
+*	24-NOV-2016	RRL	Improved diagnostic messages and troubleshooting.
 *
 *
 *--
@@ -88,7 +95,6 @@
 
 #endif
 
-
 #ifndef	WIN32
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored  "-Wparentheses"
@@ -97,7 +103,6 @@
 #pragma GCC diagnostic ignored  "-Wsign-compare"
 #pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
 #endif
-
 
 #define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
 #define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
@@ -120,13 +125,13 @@ char welcome []  = "StarLet-TV Query Info processor %x0DECBAD1 by StarLet Team";
 /*
  * A global configuration vector
 */
-ASC	logfile = {$ASCINI("")},			/* Log file name				*/
+ASC	logfile = {$ASCINI("")},	/* Log file name				*/
 	spool = {$ASCINI("/tmp/")},	/* A directory root to keep accumulated files	*/
 	dbuser,	dbpass, dbaddr, dbname;
 
 unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
 	logsize = 0,			/* A limit log file size in octets		*/
-	maxstreams = 512,		/* A maximum served streams count		*/
+	maxstreams = 1024,		/* A maximum served streams count		*/
 	maxworkers = 3,			/* A maximum number of worker's threads		*/
 	maxevents = 256,		/* A maximum I/O events to be returned by epoll_wait() */
 	dbport = 0,
@@ -269,7 +274,6 @@ struct sockaddr_in *	rsock
 int	status, port = 80, chan = 0, diglen = 0;
 char	proto[32] = {"http"}, host[255] = {0}, sport[32] ={0}, path[32] = "/", urlreq [ 1024 ], tmp[1024],
 	dig[128] = {0};
-struct sockaddr_in lsock;
 ASC	emptyudata = {0};
 
 	if ( !udata )
@@ -294,7 +298,7 @@ ASC	emptyudata = {0};
 	port = port ? port : 80;
 
 
-	if ( !(1 & (status = _stmqr$connect(&chan, &lsock, host, port, 0))) )
+	if ( !(1 & (status = _stmqr$connect(&chan, host, port, 0))) )
 		return	$LOG(STS$K_ERROR, "Cannot connect to %s:%d", host, port);
 
 #if	0
@@ -349,7 +353,7 @@ ASC	emptyudata = {0};
 	status = sprintf(urlreq, urlfmt, path, $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
 		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), diglen, dig, host);
 
-	$IFTRACE(trace, __TFAC__ "URL-encoded HTTP request[0:%u]='%*s'", status, status, urlreq);
+	//$IFTRACE(trace, __TFAC__ "URL-encoded HTTP request[0:%u]='%*s'", status, status, urlreq);
 	}
 
 	/*
@@ -360,14 +364,14 @@ ASC	emptyudata = {0};
 		status = $LOG(STS$K_ERROR, "Error send() to %s:%d, errno = %d", host, port, errno);
 	else	if ( 1 & (status = ___read_n_bytes (chan, 1533, tmp, 15)) )
 		{
-		$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", 15, 15, tmp);
+		//$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", 15, 15, tmp);
 
 		tmp[15] = '\0';
 
 		if ( 2 != sscanf( tmp, "%s %d", proto,  &status) )
 			status = $LOG(STS$K_ERROR, "Error parsing string '%.*s'", 15, tmp);
 		else	{
-			$IFTRACE(trace, __TFAC__ "HTTP's status = %d, severity = %d", status, status/100);
+			//$IFTRACE(trace, __TFAC__ "HTTP's status = %d, severity = %d", status, status/100);
 			status = ((status/100) == 2) ? SS$_NORMAL : SS$_CANCEL;
 			}
 		}
@@ -401,7 +405,6 @@ short	cidlen = 0;
 ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen}, $ILENULL };
 STMQR_STM *	_pstm = NULL;
 STMQR_CID *	pcid = NULL;
-
 
 	/*
 	 * Read items from PDU and check mandatories attributes
@@ -664,7 +667,7 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 	sctx->uid = _uid;
 
 	sctx->pdu.len = 0;
-	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] UID=%d is authenticated.", sctx->sd, sctx->uid);
+	sctx->pdu.code = STS$K_SUCCESS; // $LOG(STS$K_SUCCESS, "[#%d] UID=%d is authenticated.", sctx->sd, sctx->uid);
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -787,13 +790,12 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 			{
 			sctx->pdu.len = 0;
 			sctx->pdu.code = $LOG(STS$K_FATAL, "[#%d] Authorization check error, UID=%d, CID=%d", sctx->sd, sctx->uid, cid);
-#if 0
-			if  ( !(1 & (status = _stmqr$send_pdu (chan, &ppdu))) )
-				$LOG(status, "[#%d] Error sending PDU, errno = %d", chan, errno);
+
+			if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
+				$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
 
 			return	status;
-#endif
 			}
 		}
 
@@ -806,7 +808,7 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
 
 	/*
-	 * From Acccounting=startcid
+	 * Form record : Acccounting=startcid
 	 */
 	sidlen = sprintf(sid, "%d:%x,%s:%d", sctx->sd, sctx, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
 
@@ -816,8 +818,10 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 
 	sctx->pstm = _pstm;
 
-	return	$LOG(STS$K_SUCCESS, "[#%d] Start accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
-		sctx->sd, STMQR$ACCT_START, sctx->uid, cid, sidlen, sidlen, sid);
+//	return	$LOG(STS$K_SUCCESS, "[#%d] Start accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
+//		sctx->sd, STMQR$ACCT_START, sctx->uid, cid, sidlen, sidlen, sid);
+
+	return	STS$K_SUCCESS;
 }
 
 int	linkuid	(
@@ -879,7 +883,7 @@ STMQR_STM * pstm = NULL;
 	sctx->pdu.len = 0;
 	sctx->pdu.code = SS$_NORMAL;
 
-	$IFTRACE(trace, __TFAC__ "UID=%d, CID=%d, udata='%.*s, Auth='%.*s'", sctx->uid, cid, $ASC(&udata), $ASC( &pstm->auth) );
+	$IFTRACE(trace, __TFAC__ "UID=%d, CID=%d, udata='%.*s'', Auth='%.*s'", sctx->uid, cid, $ASC(&udata), $ASC( &pstm->auth) );
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -905,8 +909,11 @@ int	status = SS$_NORMAL;
 		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, STMQR$ACCT_BSTART)) )
 			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 				sctx->sd, STMQR$ACCT_BSTART, sctx->uid, sctx->pstm->cid, status, status, sid);
+		else	status = STS$K_SUCCESS;
+		/*
 		else	status = $LOG(STS$K_SUCCESS, "[#%d] Start accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 				sctx->sd, STMQR$ACCT_BSTART, sctx->uid, sctx->pstm->cid, status, status, sid);
+		*/
 		}
 
 	return	status;
@@ -932,9 +939,13 @@ int	status = SS$_NORMAL;
 			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Stop error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 				sctx->sd, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP,
 				sctx->uid, sctx->pstm->cid, status, status, sid);
+		else	status = STS$K_SUCCESS;
+
+/*
 		else	status = $LOG(STS$K_SUCCESS, "[#%d] Stop accounting(%d) for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
 				sctx->sd, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP,
 				sctx->uid, sctx->pstm->cid, status, status, sid);
+*/
 		}
 
 	return	status;
@@ -952,7 +963,7 @@ int	status = SS$_NORMAL;
 
 int	session_close	(
 	struct __sessctx *sctx
-		)
+			)
 {
 int	status;
 
@@ -976,6 +987,13 @@ int	status;
 	$LOG(STS$K_INFO, "[#%d] Stop session, sctx = %08x.", sctx->sd, sctx);
 
 	_stmqr$shut(sctx->sd);
+
+	if ( status = pthread_mutex_unlock (&sctx->lock) )
+		$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
+
+	if ( status = pthread_mutex_destroy (&sctx->lock) )
+		$LOG(STS$K_FATAL, "[#%d] pthread_mutex_destroy(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
+
 	free(sctx);
 
 	return	SS$_NORMAL;
@@ -1024,8 +1042,11 @@ int	status;
 			time(&sctx->lastio);
 			}
 
-		if ( 0 >= (status = recv(sctx->sd, sctx->buf + sctx->boff, sctx->bcnt, 0)) )
+		if ( 0 > (status = recv(sctx->sd, sctx->buf + sctx->boff, sctx->bcnt, 0)) )
 			return	$LOG(STS$K_FATAL, "[#%d] recv(%d octets) -> %d, errno = %d", sctx->sd, sctx->bcnt, status, errno);
+		else if ( !status ) /* The return value will be 0 when the peer has performed an orderly shutdown. */
+			return	STS$K_ERROR;
+
 
 		//$IFTRACE(trace, __TFAC__ "[#%d] recv(%d octets) -> %d", sctx->sd, sctx->bcnt, status);
 
@@ -1225,12 +1246,12 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 	__starlet$add_time (&stime, &delta, &etime);
 
 	if ( status = pthread_mutex_timedlock(&sctx->lock, &etime) )
-		return	$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+		return	$LOG(STS$K_FATAL, "[#%d] pthread_mutex_timedlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 	if ( !(1 & (status = io_proc(sctx))) )
 		{
 		if ( pthread_mutex_unlock(&sctx->lock) )
-			$LOG(STS$K_FATAL, "pthread_mutex_unlock(), errno = %d", errno);
+			$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 		return	status == STS$K_WARN ? SS$_NORMAL : status;
 		}
@@ -1244,7 +1265,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 	sctx->bcnt = sctx->boff = 0;
 
 	if ( pthread_mutex_unlock(&sctx->lock) )
-		$LOG(STS$K_FATAL, "pthread_mutex_unlock(), errno = %d", errno);
+		$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 	return	status;
 }
@@ -1285,7 +1306,7 @@ struct __sessctx * sctx = NULL;
 		/*
 		 * Has got events, try to get an Session Context from a queue
 		 */
-		while ( 1 & $REMQHEAD(&iolist, &sctx, &status) )
+		while ( !exit_flag && (1 & $REMQHEAD(&iolist, &sctx, &status)) )
 			{
 			//$IFTRACE(trace, "sctx = %08x, .events = %08x", sctx, sctx->events);
 
@@ -1368,7 +1389,7 @@ struct __sessctx *sctx;
 		if ( setsockopt(sd, SOL_SOCKET, SO_SNDBUF, &status, sizeof(status)) == -1 )
 			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_SNDBUF, %d) ->", sd, errno);
 
-		$LOG(STS$K_INFO, "[#%d] Accept connection from %s:%d.", sd, inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port));
+		$IFTRACE(trace, __TFAC__ "[#%d] Accept connection from %s:%d.", sd, inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port));
 
 		/*
 		 * Allocate a memory for a new session context
@@ -1379,11 +1400,25 @@ struct __sessctx *sctx;
 			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
 			close(sd);
+
+			continue;
 			}
 
 		/*
 		 * Prepare new session for EPOLL-ing
 		 */
+		if ( status = pthread_mutex_init (&sctx->lock, NULL) )
+			{
+			$LOG(STS$K_FATAL, "[#%d] pthread_mutex_init() -> %d, errno = %d", sd, status, errno);
+
+			free(sctx);
+
+			close (sd);
+
+			continue;
+			}
+
+
 		sctx->rsock = rsock;
 		ev.data.ptr = sctx;
 		sctx->sd = sd;
@@ -1407,13 +1442,22 @@ struct __sessctx *sctx;
 		sctxlist = sctx;
 
 		if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
+			{
 			exit_flag = $LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+
+			free(sctx);
+			close(sd);
+
+			continue;
+			}
+
 
 		if ( 0 > epoll_ctl(epollfd, EPOLL_CTL_ADD, sd, &ev) )
 			{
 			$LOG(STS$K_FATAL, "epoll_ctl(%d, EPOLL_CTL_ADD, %d, ... ), errno = %d", epollfd, sd, errno);
 			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
 
+			free(sctx);
 			close(sd);
 
 			continue;
@@ -1421,7 +1465,7 @@ struct __sessctx *sctx;
 
 
 		status = initauth(sctx);
-		$IFTRACE(trace, __TFAC__ "[#%d] Starting session sctx = %08x. Sent initial attributes for authentication ...", sctx->sd, sctx);
+		//$IFTRACE(trace, __TFAC__ "[#%d] Starting session sctx = %08x. Sent initial attributes for authentication ...", sctx->sd, sctx);
 		}
 
 	$LOG(STS$K_INFO, "Stop listener on sd = %d, exit_flag = %d", pfd.fd, exit_flag);
@@ -1568,14 +1612,13 @@ ILE3	in_items [] = {
 void	simpleclient		(void)
 {
 int	status, chan;
-struct sockaddr_in lsock = {0};
 
 	while ( !exit_flag )
 		{
 		/*
 		 * Connect to remote server
 		 */
-		status = _stmqr$connect(&chan, &lsock, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
+		status = _stmqr$connect(&chan, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
 		_simpleclient(chan);
 		status = _stmqr$shut(chan);
 		}
@@ -1710,14 +1753,13 @@ ILE3	in_items [] = {
 void	simplestreamer		(void)
 {
 int	status, chan;
-struct sockaddr_in lsock = {0};
 
 	while ( !exit_flag  )
 		{
 		/*
 		 * Connect to remote server
 		 */
-		status = _stmqr$connect(&chan, &lsock, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
+		status = _stmqr$connect(&chan, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
 		_simplestreamer(chan);
 		status = _stmqr$shut(chan);
 		}
@@ -1727,9 +1769,6 @@ struct sockaddr_in lsock = {0};
 void	sig_handler (int signo)
 {
 static	unsigned signalcounts = 0;
-
-
-	$TRACE("signo = %d/%x", signo, signo);
 
 	if ( signo == SIGUSR1 )
 		{
@@ -1752,7 +1791,7 @@ static	unsigned signalcounts = 0;
 
 void	stop_idle_session	(void)
 {
-int	status, allcount, purgedcount, _tmo = 77;
+int	status, allcount, purgedcount, lockedcount, ucount, bcount,_tmo = 77;
 struct __sessctx *sctx, *prev, *sctx2kill;
 time_t	curtime;
 
@@ -1767,16 +1806,22 @@ time_t	curtime;
 
 		$IFTRACE(trace, __TFAC__ "Start idle context scanner loop, sctxlist = %08x for last I/O time stamp < %d", sctxlist, curtime);
 
-		for ( allcount = purgedcount = 0, sctx = sctxlist, prev = NULL; !exit_flag && sctx; allcount++ )
+		for ( allcount = purgedcount = lockedcount = ucount = bcount = 0, sctx = sctxlist, prev = NULL; !exit_flag && sctx; allcount++ )
 			{
+			ucount += !sctx->bcast;
+			bcount += sctx->bcast;
+
 			//$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
 
 			/*
 			 * Try to lock context
 			 */
-			if ( pthread_mutex_trylock(&sctx->lock) )
+			if ( status = pthread_mutex_trylock(&sctx->lock) )
 				{
-				$LOG(STS$K_FATAL, "pthread_mutex_trylock() -> %d, errno = %d", status, errno);
+				$IFTRACE(trace, __TFAC__ "[#%d] pthread_mutex_trylock(%08x) -> %d, sctx = %08x, errno = %d",
+					sctx->sd, &sctx->lock, status, sctx, errno);
+
+				lockedcount++;
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1784,10 +1829,12 @@ time_t	curtime;
 				continue;
 				}
 
+
 			if ( (!(sctx->iostate & IO_CLOSED))
 				&& ((sctx->lastio > curtime) || (sctx->bcast)) )
 				{
-				pthread_mutex_unlock(&sctx->lock);
+				if ( status = pthread_mutex_unlock(&sctx->lock) )
+					$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1802,9 +1849,10 @@ time_t	curtime;
 			 */
 			if ( status = pthread_mutex_lock(&sctxlist_mtx) )
 				{
-				$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_lock() -> %d, errno = %d", sctx->sd, status, errno);
 
-				pthread_mutex_unlock(&sctx->lock);
+				if ( status = pthread_mutex_unlock(&sctx->lock) )
+					$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1814,7 +1862,10 @@ time_t	curtime;
 
 			if ( sctxlist == sctx )	/* Is the has been removed context is a first in the list ? */
 				{
-				sctxlist = sctx = sctx->next;
+				sctxlist = sctx->next;
+
+				prev = NULL;
+				sctx = sctx->next;
 				}
 			else	{
 				if ( prev )
@@ -1824,19 +1875,21 @@ time_t	curtime;
 				}
 
 			if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
-				$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
+
 
 			/*
 			 * Try to close I/O channel, it will generate a EPOLL's event ...
 			 */
-			$IFTRACE(trace, __TFAC__ "sctx2kill=%08x, close sd=%d, idle since %d", sctx2kill, sctx2kill->sd, sctx2kill->lastio);
+			//$IFTRACE(trace, __TFAC__ "sctx2kill=%08x, close sd=%d, idle since %d", sctx2kill, sctx2kill->sd, sctx2kill->lastio);
 
 			status = session_close(sctx2kill);
 
 			purgedcount++;
 			}
 
-		$IFTRACE(trace, __TFAC__ "Stop scanner loop, sctxlist = %08x, total = %d, purged = %d", sctxlist, allcount, purgedcount);
+		$IFTRACE(trace, __TFAC__ "sctxlist = %08x, total %d (u:%d, b:%d), purged = %d, locked = %d",
+			sctxlist, allcount, ucount, bcount, purgedcount, lockedcount);
 		}
 
 	$LOG(STS$K_INFO, "idle session context monitor, exit_flag = %d", exit_flag);
@@ -1847,7 +1900,7 @@ void	shutdown_session	(void)
 {
 int	status, allcount, stopcount;
 struct __sessctx *sctx = sctxlist, *sctx2kill;
-
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 
 	$LOG(STS$K_INFO, "Start shutting down sessions ...");
 
@@ -1855,19 +1908,32 @@ struct __sessctx *sctx = sctxlist, *sctx2kill;
 		$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 
 
-	for ( allcount = stopcount = 0, sctx = sctxlist; sctx; sctx = sctx->next, allcount++ )
+	for ( allcount = stopcount = 0, sctx = sctxlist; sctx; allcount++ )
 		{
+		if ( status = clock_gettime(CLOCK_REALTIME, &stime) )
+			$LOG(STS$K_ERROR, "clock_gettime -> %d", status);
+
+		__starlet$add_time (&stime, &delta, &etime);
+
 		/*
 		 * Try to lock context
 		 */
-		if ( pthread_mutex_trylock(&sctx->lock) )
+		if ( status = pthread_mutex_timedlock(&sctx->lock, &etime) )
+			{
+			$LOG(STS$K_FATAL, "[#%d] pthread_mutex_timedlock() -> %d, errno = %d", sctx->sd, status, errno);
+
+			sctx = sctx->next;
+
 			continue;
+			}
+		else	$IFTRACE(trace, __TFAC__ "[#%d] pthread_mutex_timedlock(%08x) sctx = %08x", sctx->sd, &sctx->lock, sctx);
 
 		/*
 		 * Try to close I/O channel, it will generate a EPOLL's event ...
 		 */
 		sctx2kill = sctx;
-		//sctx = sctx->next;
+		sctx = sctx->next;
+
 		session_close(sctx2kill);
 
 		stopcount++;
@@ -1914,6 +1980,20 @@ struct epoll_event *eventp;
 	if ( !(1 & (status = __db_init($ASCPTR(&dbuser), $ASCPTR(&dbpass), $ASCPTR(&dbaddr), dbport, $ASCPTR(&dbname), dbthreads))) )
 		return	status;
 
+
+	/*
+	 *
+	 **/
+#if	0
+	while ( 1 ){
+
+	ASC	auth = {0};
+	status = __db_getstream(316, 68, &auth);
+
+	//status = __db_getstream3(52249673, 89, &auth);
+	sleep(2);
+	}
+#endif
 	/*
 	** Initialize EPOLL stuff ...
 	*/
@@ -1953,8 +2033,10 @@ struct epoll_event *eventp;
 		return	$LOG(STS$K_FATAL, "Error initialization.");
 
 	/*
-	 * Establishning a signals handler
+	 * Establishing signals handlers
 	 */
+	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+
 	if ( (status = signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (status = signal(SIGINT, sig_handler)) == SIG_ERR )
@@ -2042,15 +2124,31 @@ struct epoll_event *eventp;
 
 	$LOG(STS$K_INFO, "exit_flag = %d, stopping...", exit_flag);
 
-	close(epollfd);
-
+	/* Stop accepting new sessions ...			*/
 	_stmqr$shut(lsd);
 
-	/* Wait for exiting threads ... */
-//	if ( ltid && (status = pthread_join (ltid, NULL)) )
-//		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
+	/* Signaling to workers that exit (by exit_flag set)	*/
+	if ( status = pthread_mutex_lock (&__mtx) )
+		$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+	else	{
+		if ( status = pthread_cond_broadcast (&signevents) )
+			$LOG(STS$K_FATAL, "pthread_cond_broadcast() -> %d, errno = %d", status, errno);
+
+		if ( status = pthread_mutex_unlock(&__mtx) )
+			$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+		}
+
 
 	shutdown_session ();
+
+
+	close(epollfd);
+	free(events);
+
+
+	for (i = 0; i < firstfreecid; i++)
+		free(cids[i].stm);
+	free(cids);
 
 	__db_shut();
 

@@ -88,8 +88,10 @@ struct in_addr	taddr = {0};	/* Torrent tracker IPv4 address	*/
 time_t		interval = 13;	/* A time inverval of announce	*/
 
 
-ASC		logfile = {0};	/* STDOUT is the default output device	*/
+ASC		logfile = {0},	/* STDOUT is the default output device	*/
 				/* Log file name			*/
+		t4fspec = {0};	/* A file name to accamulate the statistic
+				  in T4 format				*/
 unsigned	maxpeers = 8192,
 		trace = 0,	/* Produce extensible diagnostic output	*/
 		logsize = 0;	/* A limit log file size in octets	*/
@@ -107,6 +109,11 @@ OPTS	optstbl [] = {
 	{$ASCINI("tport"),	&tport,		0,			OPTS$K_PORT},
 	{$ASCINI("taddr"),	&taddr,		0,			OPTS$K_IP4},
 
+#if	_T4
+	{$ASCINI("t4stat"),	&t4fspec,	0,			OPTS$K_STR},
+#endif
+
+
 	OPTS_NULL
 };
 
@@ -123,6 +130,39 @@ int	usage	(void)
 }
 
 
+#if	_T4
+
+const	char t4hdr [] ="STM-TTracker, STM-TTracker\n%02d-%02d-%04d,%02d-%02d-%04d\n%02d:%02d:%02d,%02d:%02d:%02d\nSample Time",
+		t4rechdr [] = ",%s(!UL) peers,!AC(!UL) insecs,!AC(!UL) outcalls,!AC(!UL) outsecs";
+
+/*
+ * */
+int	_t4_stat	(void)
+{
+static	FILE	*t4fout;
+struct tm _tm;
+struct timespec now;
+
+
+	clock_gettime(CLOCK_REALTIME, &now);
+	localtime_r((time_t *)&now, &_tm);
+
+	if ( !t4fout )
+		{
+		if ( !(t4fout = fopen($ASCPTR(&t4fspec), "w+")) )
+			return $LOG(STS$K_ERROR, "Error open T4 file '%.*s', errno = %d.", $ASC(&t4fspec), errno);
+
+		fprintf(t4fout, t4hdr,
+				_tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+				_tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+				_tm.tm_hour, _tm.tm_min, _tm.tm_sec,
+				_tm.tm_hour, _tm.tm_min, _tm.tm_sec);
+		}
+
+
+}
+
+#endif
 
 int	rq_connect	(
 			int	sd,
@@ -437,6 +477,14 @@ int on = 1;
 		 * Do something ...
 		 */
 		for ( status = 5; status = sleep(status); status = 5);
+
+#if	_T4
+		/*
+		 * Save statistics
+		 */
+		if ( $ASCLEN(&t4fspec) )
+			_t4_stat ();
+#endif
 		}
 
 

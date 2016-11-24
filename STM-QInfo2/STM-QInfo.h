@@ -135,7 +135,7 @@ typedef	struct	_stmqr_pdu	{
 #pragma	pack(pop)
 
 int	_stmqr$init_svc	(int *chan, struct sockaddr_in *lsock);
-int	_stmqr$connect	(int *chan, struct sockaddr_in *lsock, char *host, unsigned port, unsigned portend);
+int	_stmqr$connect	(int *chan, char *host, unsigned port, unsigned portend);
 int	_stmqr$shut	(int chan);
 
 int	_stmqr$read_pdu	(int chan, STMQR_PDU *pdu, unsigned short maxlen);
