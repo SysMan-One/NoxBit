@@ -61,6 +61,7 @@
 *				increased default 'maxstreams' from 512 to 1024;
 *				added some code to performs more cleanuping actions at process' stopping time;
 *	18-NOV-2016	RRL	Reduced a number of diagnostic messages.
+*	24-NOV-2016	RRL	Improved diagnostic messages and troubleshooting.
 *
 *
 *--
@@ -94,7 +95,6 @@
 
 #endif
 
-
 #ifndef	WIN32
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored  "-Wparentheses"
@@ -103,7 +103,6 @@
 #pragma GCC diagnostic ignored  "-Wsign-compare"
 #pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
 #endif
-
 
 #define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
 #define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
@@ -990,10 +989,10 @@ int	status;
 	_stmqr$shut(sctx->sd);
 
 	if ( status = pthread_mutex_unlock (&sctx->lock) )
-		$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+		$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 	if ( status = pthread_mutex_destroy (&sctx->lock) )
-		$LOG(STS$K_FATAL, "pthread_mutex_destroy() -> %d, errno = %d", status, errno);
+		$LOG(STS$K_FATAL, "[#%d] pthread_mutex_destroy(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 	free(sctx);
 
@@ -1043,8 +1042,11 @@ int	status;
 			time(&sctx->lastio);
 			}
 
-		if ( 0 >= (status = recv(sctx->sd, sctx->buf + sctx->boff, sctx->bcnt, 0)) )
+		if ( 0 > (status = recv(sctx->sd, sctx->buf + sctx->boff, sctx->bcnt, 0)) )
 			return	$LOG(STS$K_FATAL, "[#%d] recv(%d octets) -> %d, errno = %d", sctx->sd, sctx->bcnt, status, errno);
+		else if ( !status ) /* The return value will be 0 when the peer has performed an orderly shutdown. */
+			return	STS$K_ERROR;
+
 
 		//$IFTRACE(trace, __TFAC__ "[#%d] recv(%d octets) -> %d", sctx->sd, sctx->bcnt, status);
 
@@ -1244,12 +1246,12 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 	__starlet$add_time (&stime, &delta, &etime);
 
 	if ( status = pthread_mutex_timedlock(&sctx->lock, &etime) )
-		return	$LOG(STS$K_FATAL, "pthread_mutex_timedlock() -> %d, errno = %d", status, errno);
+		return	$LOG(STS$K_FATAL, "[#%d] pthread_mutex_timedlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 	if ( !(1 & (status = io_proc(sctx))) )
 		{
 		if ( pthread_mutex_unlock(&sctx->lock) )
-			$LOG(STS$K_FATAL, "pthread_mutex_unlock(), errno = %d", errno);
+			$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 		return	status == STS$K_WARN ? SS$_NORMAL : status;
 		}
@@ -1263,7 +1265,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 	sctx->bcnt = sctx->boff = 0;
 
 	if ( pthread_mutex_unlock(&sctx->lock) )
-		$LOG(STS$K_FATAL, "pthread_mutex_unlock(), errno = %d", errno);
+		$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 	return	status;
 }
@@ -1802,7 +1804,7 @@ time_t	curtime;
 		time(&curtime);
 		curtime -= _tmo;
 
-		//$IFTRACE(trace, __TFAC__ "Start idle context scanner loop, sctxlist = %08x for last I/O time stamp < %d", sctxlist, curtime);
+		$IFTRACE(trace, __TFAC__ "Start idle context scanner loop, sctxlist = %08x for last I/O time stamp < %d", sctxlist, curtime);
 
 		for ( allcount = purgedcount = lockedcount = ucount = bcount = 0, sctx = sctxlist, prev = NULL; !exit_flag && sctx; allcount++ )
 			{
@@ -1816,7 +1818,8 @@ time_t	curtime;
 			 */
 			if ( status = pthread_mutex_trylock(&sctx->lock) )
 				{
-				//$IFTRACE(trace, __TFAC__ "[#%d] pthread_mutex_trylock() -> %d, errno = %d", sctx->sd, status, errno);
+				$IFTRACE(trace, __TFAC__ "[#%d] pthread_mutex_trylock(%08x) -> %d, sctx = %08x, errno = %d",
+					sctx->sd, &sctx->lock, status, sctx, errno);
 
 				lockedcount++;
 
@@ -1826,11 +1829,12 @@ time_t	curtime;
 				continue;
 				}
 
+
 			if ( (!(sctx->iostate & IO_CLOSED))
 				&& ((sctx->lastio > curtime) || (sctx->bcast)) )
 				{
 				if ( status = pthread_mutex_unlock(&sctx->lock) )
-					$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
+					$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1848,7 +1852,7 @@ time_t	curtime;
 				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_lock() -> %d, errno = %d", sctx->sd, status, errno);
 
 				if ( status = pthread_mutex_unlock(&sctx->lock) )
-					$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
+					$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
 
 				prev = sctx;
 				sctx = sctx->next;
@@ -1872,6 +1876,7 @@ time_t	curtime;
 
 			if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
 				$LOG(STS$K_FATAL, "[#%d] pthread_mutex_unlock() -> %d, errno = %d", sctx->sd, status, errno);
+
 
 			/*
 			 * Try to close I/O channel, it will generate a EPOLL's event ...
@@ -1921,6 +1926,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 
 			continue;
 			}
+		else	$IFTRACE(trace, __TFAC__ "[#%d] pthread_mutex_timedlock(%08x) sctx = %08x", sctx->sd, &sctx->lock, sctx);
 
 		/*
 		 * Try to close I/O channel, it will generate a EPOLL's event ...

@@ -41,6 +41,8 @@
 **	 9-AUG-2016	RRL	Changed format for tid/pid and line.
 **	11-AUG-2016	RRL	Added __starlet$crc3c();
 **	20-SEP-2016	RRL	Replace localtime() by reenterant analogs: localtime_r & localtime_s correspondly.
+**	24-NOV-2016	RRL	Added flushing of file buffers at 15 seconds interval in the __starlet$rewindlogfile ();
+**				added a logic to __starlet$readconfig () and __starlet$getparams () to recognize shortened keywords.
 **
 **
 */
@@ -297,10 +299,10 @@ int	__starlet$readconfig	(
 			OPTS *	opts
 			)
 {
-int	i, argslen;
+int	i, argslen, count;
 FILE	*finp = stdin;
 char	*argp, *valp, buf[256];
-OPTS	*optp;
+OPTS	*optp, *optp2;
 
 	/*
 	 * Is the configuration file has been specified ?
@@ -338,26 +340,47 @@ OPTS	*optp;
 			valp = NULL;
 			}
 
+
 		/*
 		* Compare a given from command line option name against options list,
-		* we expect that options list is terminated by zero-length entry
+		* we expect that options list is terminated by zero-length entry.
+		*
+		* We allow an shortened keywords but it can be a reao of conflicts.
 		*/
-		for (optp = opts; $ASCLEN(&optp->name); optp++)
+		for (count = 0, optp = NULL, optp2 = opts; $ASCLEN(&optp->name); optp2++)
 			{
 #if WIN32
-			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+			if ( !(_strnicmp (argp, $ASCPTR(&optp2->name), $MIN(argslen, $ASCLEN(&optp2->name)))) )
 #else
-			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+			if ( !(strncasecmp (argp, $ASCPTR(&optp2->name), $MIN(argslen, $ASCLEN(&optp2->name)))) )
 #endif
-
-				break;
+				{
+				count++;
+				optp = optp2;
+				}
 			}
 
-		if ( !$ASCLEN(&optp->name) )
+		/*
+		 * ABVERB,  ambiguous command verb - supply more characters
+		 *
+		 *	Explanation:  Too few characters were used to truncate a command name to
+		 *		make the command name unique.
+
+		 *	User Action:  Reenter the command; specify at least four characters of the
+		 *		command name.
+		 */
+		if ( count > 1 )
+			{
+			$LOG(STS$K_ERROR, "Ambiguous keyword '%s' - supply more characters, skiped", argp);
+			continue;
+			}
+
+		if ( !count || !optp || !$ASCLEN(&optp->name) )
 			{
 			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
 			continue;
 			}
+
 
 		if ( valp && *valp)
 			__starlet$trim (valp, strlen(valp));
@@ -426,10 +449,10 @@ int	__starlet$getparams	(
 			OPTS *	opts
 			)
 {
-int	i;
+int	i, count;
 size_t	argslen;
 char	*argp, *valp;
-OPTS	*optp;
+OPTS	*optp, *optp2;
 
 	/*
 	* We expect to see opts in form:
@@ -457,24 +480,46 @@ OPTS	*optp;
 
 		/*
 		* Compare a given from command line option name against options list,
-		* we expect that options list is terminated by zero-length entry
+		* we expect that options list is terminated by zero-length entry.
+		*
+		* We allow an shortened keywords but it can be a reao of conflicts.
 		*/
-		for (optp = opts; $ASCLEN(&optp->name); optp++)
+		for (count = 0, optp = NULL, optp2 = opts; $ASCLEN(&optp->name); optp2++)
 			{
 #if WIN32
-			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+			if ( !(_strnicmp (argp, $ASCPTR(&optp2->name), $MIN(argslen, $ASCLEN(&optp2->name)))) )
 #else
-			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
+			if ( !(strncasecmp (argp, $ASCPTR(&optp2->name), $MIN(argslen, $ASCLEN(&optp2->name)))) )
 #endif
-
-				break;
+				{
+				count++;
+				optp = optp2;
+				}
 			}
 
-		if ( !$ASCLEN(&optp->name) )
+		/*
+		 * ABVERB,  ambiguous command verb - supply more characters
+		 *
+		 *	Explanation:  Too few characters were used to truncate a command name to
+		 *		make the command name unique.
+
+		 *	User Action:  Reenter the command; specify at least four characters of the
+		 *		command name.
+		 */
+		if ( count > 1 )
 			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argv[i]);
+			$LOG(STS$K_ERROR, "Ambiguous keyword '%s' - supply more characters, skiped", argp);
 			continue;
 			}
+
+		if ( !count || !optp || !$ASCLEN(&optp->name) )
+			{
+			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
+			continue;
+			}
+
+		if ( valp && *valp)
+			__starlet$trim (valp, strlen(valp));
 
 		switch ( optp->type )
 			{
@@ -867,6 +912,17 @@ int	__starlet$rewindlogfile	(
 				)
 {
 int	status;
+static time_t	lastflush = 0;
+time_t	now = 0;
+
+	/*
+	 * Performs file buffers flushing at 15 seconds interval
+	 */
+	if ( (lastflush + 15) < time(&now) )
+		{
+		fflush (logoutput ? logoutput : stdout);
+		lastflush = now;
+		}
 
 	if ( !logoutput || !limit )
 		return	STS$K_SUCCESS;
