@@ -47,10 +47,8 @@
  * Defines and includes for enable extend trace and logging
  */
 #define		__TRACE__			/* Enable $TRACE facility macro			*/
-#define		_DEBUG
-
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
-#define		__TFAC__ "AGENT: "		/* Special prefix for $TRACE			*/
+#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
 
 /* Global configuration parameters  */
@@ -75,12 +73,7 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 const char _usage [] =
 {
-	"STM-Agent	<options list>\n"
-	"  options:	-dir		- where were store temp files\n"
-//	"		-cid		- for internal use\n"
-	"		-trace		- additional tracing\n"
-	"		-delay		- start streaming delay in seconds\n"
-	"example:	-dir=C:\\temp -trace=1\n"
+	"Launch STM-Hypervisor for start NoxBit\n"
 };
 
 /*
@@ -542,6 +535,9 @@ int main (int argc, char *argv[])
 int status, i;
 HANDLE scan_tid, strm_tid;
 WSADATA WsaData;
+
+	if ( argc < 2 )
+		return usage();
 
 	/*
 	 * Process command line arguments

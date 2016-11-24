@@ -17,7 +17,7 @@
  *	21-NOV-2015	RRL	Stop process execution in case of 13 idle loops.
  *	25-NOV-2015	RRL	Corrected buffers counter computation in the "ready buffers count" trace messages;
  *				added -log=<logfile> option.
- *	27-SEP-2016	ARL	Back port from Windows
+ *	27-SEP-2016	ARL	Full back port from Windows
  *
  *--
  */
@@ -38,12 +38,10 @@
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__		/* Enable $TRACE facility macro				*/
-#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
-
-#define		__FAC__	"AGENT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ "AGENT: "	/* Special prefix for $TRACE				*/
-#include	"StarLet.h"		/* Trace and logging utils				*/
+#define		__TRACE__		/* Enable $TRACE facility macro			*/
+#define		__FAC__	"AGENT"		/* Enable empty FAC prefix			*/
+#define		__TFAC__ __FAC__": "	/* Special prefix for $TRACE			*/
+#include	"StarLet.h"		/* Trace and logging utils			*/
 
 /* Global configuration parameters  */
 ASC	dir = {$ASCINI("/tmp/vcache")}; /* A directory to keep accumulated files	*/
@@ -54,11 +52,11 @@ int	trace = 0,			/* Produce extensible diagnostic output		*/
 
 OPTS optstbl [] =
 {
-	{$ASCINI("cid"),	&cid,	0,			OPTS$K_INT},
-	{$ASCINI("dir"),	&dir,	sizeof(dir.sts),	OPTS$K_STR},
-	{$ASCINI("trace"),	&trace,	0,			OPTS$K_INT},
-	{$ASCINI("chan"),	&chan,	0,			OPTS$K_INT},
-	{$ASCINI("delay"),	&delay,	0,			OPTS$K_INT},
+	{$ASCINI("cid"),	&cid,	0,				OPTS$K_INT},
+	{$ASCINI("dir"),	&dir,	sizeof(dir.sts),		OPTS$K_STR},
+	{$ASCINI("trace"),	&trace,	0,				OPTS$K_OPT},
+	{$ASCINI("chan"),	&chan,	0,				OPTS$K_INT},
+	{$ASCINI("delay"),	&delay,	0,				OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -67,12 +65,7 @@ const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
 
 const char _usage [] =
 {
-	"STM-Agent	<options list>\n"
-	"  options:	-dir		- where were store temp files\n"
-//	"		-cid		- for internal use\n"
-	"		-trace		- additional tracing\n"
-	"		-delay		- start streaming delay in seconds\n"
-	"example:	-dir=/tmp -trace=1\n"
+	"Launch STM-Hypervisor for start NoxBit\n"
 };
 
 /*
@@ -95,7 +88,7 @@ int	exit_flag, 			/* Global 'stop working' flag			*/
 
 #define	IOBUFSZ		4096		/* A size of single buffer			*/
 #define	IOBUFCNT	1024		/* A total number of buffers			*/
-#define	IOTMO		1		/* I/O timeout in milliseconds			*/
+#define	IOTMO		1		/* I/O timeout in seconds			*/
 #define	RETRYCOUNT	3
 #define	MAXDEVIATION	120		/* A maximum deviation of the sequence number	*/
 
@@ -278,7 +271,7 @@ struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
 unsigned fseq = 0;
 
-	$LOG(STS$K_SUCCESS, "CID=%d : Start scanning thread for '%s' ...", cid, $ASCPTR(&dir));
+	$LOG(STS$K_SUCCESS, "CID=%d : Start scanning thread for '%s' ...", cid, dirname);
 
 	/*
 	 * Init inotify and add watching
@@ -291,7 +284,7 @@ unsigned fseq = 0;
 	}
 	$IFTRACE(trace, __TFAC__ "CID=%d : Inotify initialized, fd = %d", cid, fd);
 
-	if ( (wd = inotify_add_watch(fd, dirname, /*IN_CREATE | IN_MOVED_TO |*/ IN_CLOSE_WRITE)) == -1 )
+	if ( (wd = inotify_add_watch(fd, dirname, /*IN_CREATE |*/ IN_MODIFY /*| IN_CLOSE_WRITE*/)) == -1 )
 	{
 		$LOG(exit_flag = STS$K_FATAL, "CID=%d : inotify_add_watch() failure -> %d", cid, errno);
 		return	NULL;
@@ -357,7 +350,7 @@ unsigned fseq = 0;
 	else	
 	{
 		$LOG(STS$K_INFO, "CID=%d : Delay %d sec ... ", cid, delay);
-		sleep(delay * 1000);
+		sleep(delay);
 	}
 
 	$LOG(STS$K_INFO, "CID=%d : Start waiting new files ...", cid);
@@ -570,11 +563,6 @@ int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
 
-
-
-	/*
-	 * Parse arguments
-	 */
 	if ( argc < 2 )
 		return usage();
 
@@ -629,7 +617,7 @@ pthread_condattr_t condattr;
 	while ( !exit_flag && ((idle_flag++)  < 60) )
 		sleep(3);
 
-	exit_flag = exit_flag ? exit_flag : idle_flag;
+	exit_flag = exit_flag ? exit_flag : STS$K_ERROR;
 
 	pthread_join(strm_tid, NULL);
 	pthread_join(scan_tid, NULL);

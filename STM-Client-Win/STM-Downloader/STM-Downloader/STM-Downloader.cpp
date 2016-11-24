@@ -1,5 +1,4 @@
 #define	__MODULE__	"STM-DWNLD"
-
 /*
  *++
  *
@@ -72,7 +71,6 @@
  * libTorrent
  */
 #include	"libtorrent/session.hpp"
-#include	"libtorrent/error_code.hpp"
 #include	"libtorrent/peer_info.hpp"
 
 /*
@@ -97,12 +95,11 @@
  * Declarations for use command line arguments
  */
 /* Configuration vector */
-ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC communication		*/
-	dir = {$ASCINI(".\\vcache")},		/* A directory root to keep accumulated files		*/
+ASC	dir = {$ASCINI(".\\vcache")},		/* A directory root to keep accumulated files		*/
 						/* Name of Named Pipe					*/
 	pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
 
-time_t	keep = 120;				/* A time to keep torrent and *.dat files in seconds	*/
+time_t		keep = 120;			/* A time to keep torrent and *.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
@@ -110,7 +107,6 @@ unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 
 OPTS optstbl [] =
 {
-		{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
 		{$ASCINI("dir"),	&dir,		sizeof(dir.sts),	OPTS$K_STR},
 		{$ASCINI("pipe_name"),	&pipe_name,	sizeof(pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
@@ -124,16 +120,7 @@ OPTS optstbl [] =
 
 const char _usage [] =
 {
-	"STM-Downloader	<options list>\n"
-	"  options:	-host		- address of host for update stream-files\n"
-	"		-dir		- where were store temp files\n"
-	"		-keep		- time to keep files before delete\n"
-	"		-trace		- additional tracing\n"
-	"		-time_update	- interval in seconds for update stream-files\n\n"
-//	"		-port_min	- bottom border of range ports for download-engine\n"
-//	"		-port_max	- top border of range ports for download-engine\n"
-//	"		-pipe_name	- for internal use\n"
-	"example:	-keep=60 -port=6689 -host=192.168.1.1\n"
+	"Launch STM-Hypervisor for start NoxBit\n"
 };
 
 const char tor_states[8][24] =
@@ -471,7 +458,7 @@ std::vector<libtorrent::peer_info> peers;
  *
  *--
  */
-int qi_auth (CID *cid_info)
+int qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -481,13 +468,13 @@ unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
-	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s'", $ASCLEN(&cid_info->qi_ip), $ASC(&cid_info->qi_ip) );
-	strncpy(qilist, $ASCPTR(&cid_info->qi_ip), $ASCLEN(&cid_info->qi_ip));
+	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s'", $ASCLEN(qi_ip), $ASC(qi_ip) );
+	strncpy(qilist, $ASCPTR(qi_ip), $ASCLEN(qi_ip));
 
 	/*
 	 * Connect to remote server
     	 */
-	cid_info->chan = 0;
+	*pchan = 0;
 	
 	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 	{
@@ -513,7 +500,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	if ( status != STS$K_SUCCESS ) 
 		return status;
 
-	cid_info->chan = chan;
+	*pchan = chan;
 
 	/*
 	* I. Authentication phase
@@ -730,7 +717,7 @@ std::list<CID>::iterator pcid, oldpcid;
 			/* If channel is 0 - connect and login at QI server */
 			if ( !pcid->chan )
 			{
-				if ( qi_auth(&(*pcid)) != STS$K_SUCCESS )
+				if ( qi_auth(&pcid->chan, &pcid->qi_ip) != STS$K_SUCCESS )
 				{
 					$LOG(STS$K_ERROR, "Authentication to QI failed");				
 
@@ -783,8 +770,6 @@ std::list<CID>::iterator pcid, oldpcid;
 			}
 
 			th.set_sequential_download(true);
-
-			save_torrent(th, ti, tilen);
 		}
 
 		if ( !exit_flag )
@@ -812,6 +797,9 @@ std::deque<alert*> alerts;
 WSADATA WsaData;
 time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
+
+	if ( argc < 2 )
+		return usage();
 
 	/*
 	 * Process command line arguments

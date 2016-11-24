@@ -55,27 +55,29 @@
 #include	"StarLet.h"			/* Trace and logging utils		*/
 #include	"STM-QInfo.h"			/* Query TI module			*/
 
-
 #define		MAXCONNQLEN	135
 
 /*
  * Which registry key in HKLM should we get config info from?
  */
 #define REG_KEY		"SOFTWARE\\NoxBit"
+#define REG_GUID	"GUID"
+#define REG_VER		"Version"
 #define REG_UID		"UserName"
 #define REG_PWD		"Password"
-#define REG_VER		"Version"
-#define REG_GUID	"GUID"
 #define REG_TU		"TimeUpdate"
+#define REG_CP		"CachePath"
 
 struct _REQ_
 {
 	int	req_type,
 		cid,
-		start_pos;
+		start_pos,
+		uid;
 	ASC	qi_ip, 
 		udata,
-		vtid;
+		vtid,		
+		pwd;
 	// Add here future params;
 } req;
 
@@ -104,17 +106,16 @@ const ASC reqs[REQS_COUNT] =
 };
 
 /*
- * Names of URL params
+ * URL params
  */
-#define UID		0			
-#define PWD		1			
-#define QI_HOST		2			
-#define UDATA		3
-#define PARAMS_COUNT	2
+#define PARAMS_COUNT	5
 OPTS params[PARAMS_COUNT] = 
 {
-	{$ASCINI("qi"),		&req.qi_ip, sizeof(req.qi_ip.sts),	OPTS$K_STR},
-	{$ASCINI("udata"),	&req.udata, sizeof(req.udata.sts),	OPTS$K_STR}
+	{$ASCINI("cid"),	&req.cid,	0,			OPTS$K_INT},
+	{$ASCINI("qi"),		&req.qi_ip,	sizeof(req.qi_ip.sts),	OPTS$K_STR},	
+	{$ASCINI("uid"),	&req.uid,	0,			OPTS$K_INT},
+	{$ASCINI("pwd"),	&req.pwd,	sizeof(req.pwd.sts),	OPTS$K_STR},
+	{$ASCINI("udata"),	&req.udata,	sizeof(req.udata.sts),	OPTS$K_STR}
 };
 
 /*
@@ -285,7 +286,7 @@ int exit_flag = 0;				/* Global working flag						*/
 /*
  * Output usage syntactics
  */
-int usage ()
+int usage()
 {
 	puts(_usage);
 	return STS$K_WARN;
@@ -405,8 +406,7 @@ int status = STS$K_SUCCESS, len;
  *++
  *
  *  DESCRIPTION:
- *	Check if STM-Downloader process is stared and add new content_id to queue (using Named Pipe)
- *      otherwise lauch child process STM-Downloader (using fork())
+ *	Start STM-Downloader process and open Named Pipe for communication with it
  *
  *  INPUT:
  *      NONE
@@ -435,7 +435,7 @@ int len;
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */		
 	if ( (downloader.hPipe = CreateNamedPipe(
-		(LPCSTR)&pipe_name.sts[0], 	// pipe name 
+		(LPCSTR)&pipe_name.sts[0], 		// pipe name 
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
 		PIPE_READMODE_MESSAGE |			// message-read mode 
@@ -455,10 +455,11 @@ int len;
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", path);
 
-	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d", $ASC(&dir), $ASC(&pipe_name), keep, time_update);
+	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d -port_min=%d, -port_max=%d", $ASC(&dir), $ASC(&pipe_name), keep, time_update, port_min, port_max);
 
 	if ( trace )
 		sprintf(&args[len], " -trace");
+		//strcat(args, " -trace");
 
 	$IFTRACE(trace, __TFAC__ "Command Line for STM-Downloader: %s", args);	
 
@@ -526,7 +527,7 @@ int len;
  *
  *--
  */
-DWORD WINAPI child_monitor (void *arg)
+DWORD WINAPI child_monitor(void *arg)
 {
 DWORD dTimeout = 2000, status = 0, DloaderKillTime = 0;
 int i, dwld_rest_count = 0;
@@ -630,10 +631,10 @@ int i, dwld_rest_count = 0;
 						ita = itc->agents.begin();
 
 						if ( i < (--proc_handles_cnt) )
-							{	
+						{	
 							proc_handles[i] = proc_handles[proc_handles_cnt];						
 							proc_handles[proc_handles_cnt] = NULL;
-							}
+						}
 						else proc_handles[i] = NULL;
 						break;
 					}
@@ -837,8 +838,8 @@ DWORD key_len;
  */
 int parse_request(int client_sock, char* buf, int len)
 {
-int	uid = 0, i;
-char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
+int i;
+char tmp[255], *ptr, param[255];
 
 	/*
 	 * PARSING HTTP HEADER OF 'GET' REQUEST
@@ -849,10 +850,10 @@ char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
 	 *	GET /<req>?<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
 	 *	GET /playlist?<cid_type>&<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
 	 *	
-	 *		- req - /link, /stream, /movie...
-	 *		- cid - target content_id number
-	 *		- qi  - list of QI ip addresses (unnecessary now)
-	 *		- udata 
+	 *		- req	- /link, /stream, /movie...
+	 *		- cid	- target content_id number
+	 *		- qi	- list of QI ip addresses (unnecessary now)
+	 *		- udata -
 	 */
 
 	/*
@@ -870,52 +871,23 @@ char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
 
 	$LOG(STS$K_INFO, "Request = %.*s", $ASC(&reqs[req.req_type = i]));
 
-	switch ( req.req_type )
+	/*
+	 * BAD Request
+	 */
+	if ( i >= REQS_COUNT )
 	{
-		case VERIFY:
-			send_ans(client_sock, HTTP_200);
-			return STS$K_WARN;
-		case CROSSDOMAIN:	
-			send_ans(client_sock, HTTP_CRSDMN);
-			return STS$K_WARN;
-		case LOGIN:				
-			if ( (sscanf(buf, "GET /login?uid=%[^&\n]&pwd=%40[^&\n ]", &suid, &pwd) == 2) && (uid = atoi(suid)) )
-			{				
-				if ( update_acc_info(uid, pwd) == STS$K_SUCCESS ) 
-				{
-					$LOG(STS$K_SUCCESS, "Account info updated");
-					send_ans(client_sock, HTTP_200);
-				}
-				else
-				{
-					$LOG(STS$K_FATAL, "Updating account info failure");
-					send_ans(client_sock, HTTP_500);
-				}
-			}
-			else send_ans(client_sock, HTTP_400);							
-			return STS$K_WARN;
-		case LINK: case STREAM: case MOVIE:			
-			if ( !(sscanf(buf, "GET /%*16[^?]?cid=%[^& \n]&%255[^\n ]", &suid, &tmp)) || !(req.cid = atoi(suid)) )
-			{
-				send_ans(client_sock, HTTP_400);
-				return STS$K_ERROR;
-			}
-			else $LOG(STS$K_INFO, "Requested CID = %d", req.cid);
-			break;
-		case PLAYLIST:
-			//Send_playlist(client_sock, tmp);
-			send_ans(client_sock, HTTP_200);
-			return STS$K_WARN;
-		default:
-			send_ans(client_sock, HTTP_400);
-			return STS$K_ERROR;
-	}
+		send_ans(client_sock, HTTP_400);
+		return STS$K_ERROR;
+	}	
 
 	/*
 	 * Start parsing params
-	 * We expect to see params in form:
-	 *	...<param_name>="<options_value>"...	 
+	 * We expect to see params in one of these forms:
+	 *	...<param_name>=<param_value>...	 
+	 *	...<param_name>="<param_value>"...	 
+	 *	...<param_name>=%22<param_value>%22...	 
 	 */
+	sscanf(buf, "GET /%*16[^?]?%255[^\n ]", &tmp);
 	for (i = 0; i < PARAMS_COUNT; i++)
 	{
 		if ( !(ptr = strstr(tmp, $ASCPTR(&params[i].name))) )
@@ -923,25 +895,77 @@ char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
 
 		ptr += $ASCLEN(&params[i].name);
 
-		if ( sscanf(ptr, "=\"%255[^\"]", $ASCPTR(params[i].ptr)) )
+		if ( sscanf(ptr, "=%%22%255[^%%]%%22", param) ||
+		     sscanf(ptr, "=\"%255[^\"]", param) ||		     
+		     sscanf(ptr, "=%255[^& \n]", param)  )	
 		{
-			$ASCLEN(params[i].ptr) = strlen($ASCPTR(params[i].ptr));
-			$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req.qi_ip));
+			$IFTRACE(trace, "%.*s=%s", $ASC(&params[i].name), param);
+
+			if ( params[i].type == OPTS$K_INT ) 
+				*((int*)params[i].ptr) = atoi(param);				
+			else /* OPTS$K_STR */
+				$ASCLEN(params[i].ptr) = sprintf($ASCPTR(params[i].ptr), "%s", param);			
 		}
-		else	$LOG(STS$K_INFO, "Invalid syntax of \"qi\" parameter");
 	}
 
 	/*
-	 * Add additional QI ip`s
-	 */ 
-	if ( $ASCLEN(&req.qi_ip) )
-		$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
+	 * Processing request
+	 */
+	switch ( req.req_type )
+	{
+		case VERIFY:
+			send_ans(client_sock, HTTP_200);
+			return STS$K_WARN;
 
-	memcpy(&($ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)]), $ASCPTR(&host), $ASCLEN(&host));
+		case CROSSDOMAIN:	
+			send_ans(client_sock, HTTP_CRSDMN);
+			return STS$K_WARN;
 
-	$ASCLEN(&req.qi_ip) += $ASCLEN(&host);			
+		case LOGIN:
+			if ( !req.uid || ($ASCLEN(&req.pwd) != SHA_DIGEST_LENGTH*2) )
+			{
+				send_ans(client_sock, HTTP_400);							
+				return STS$K_ERROR;
+			}
 
-	return STS$K_SUCCESS;
+			if ( update_acc_info(req.uid, $ASCPTR(&req.pwd)) == STS$K_SUCCESS ) 
+			{
+				$LOG(STS$K_SUCCESS, "Account info updated");
+				send_ans(client_sock, HTTP_200);
+				return STS$K_WARN;
+			}
+			else
+			{
+				$LOG(STS$K_FATAL, "Updating account info failure");
+				send_ans(client_sock, HTTP_500);
+				return STS$K_ERROR;
+			}
+
+		case LINK: case STREAM: case MOVIE:				
+
+			if ( !req.cid )
+			{
+				send_ans(client_sock, HTTP_400);
+				return STS$K_ERROR;
+			}
+
+			/*
+			 * Add additional QI ip`s
+			 */ 
+			if ( $ASCLEN(&req.qi_ip) )
+				$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
+
+			$ASCLEN(&req.qi_ip) += sprintf(&$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)], "%.*s", $ASC(&host));			
+			//$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req.qi_ip));
+			
+			$LOG(STS$K_INFO, "Requested CID = %d", req.cid);
+			return STS$K_SUCCESS;
+
+		case PLAYLIST:
+			//Send_playlist(client_sock, tmp);
+			send_ans(client_sock, HTTP_200);
+			return STS$K_WARN;
+	}	
 }
 
 
@@ -963,7 +987,7 @@ char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
  *
  *--
  */
-int qi_auth (int *pchan, ASC *qi_ip)
+int qi_auth(int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -1129,7 +1153,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int qi_req (int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
+int qi_req(int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
 {
 int status = 0;
 STMQR_PDU pdu;
@@ -1180,7 +1204,7 @@ int main(int argc, char* argv[])
 {
 struct sockaddr_in remote;					
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
-char	buf[1024], *tmp, type[24], user_agent[255];
+char	buf[1024], *tmp, user_agent[255];
 HANDLE	monitor_tid,						
 	hProc,
 	hMutex;
@@ -1195,6 +1219,8 @@ HKEY runp_key;
 	//status = sscanf(sts, "%[^?\n]?uid=%[^&\n]&pwd=\"%40[^\"\n]", buf, suid, pwd);
 	status = sscanf(sts, "GET /login?uid=%[^&\n]&pwd=%40[^&\n ]", &suid, &pwd);
 
+	i = strlen(pwd);
+
 	status++;
 	}
 
@@ -1204,16 +1230,10 @@ HKEY runp_key;
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
 		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
 	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
-		{
+	{
 		CloseHandle(hMutex);
 		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", svc_name, GetLastError());
-		}
-
-	/*
-	 * Process command line arguments
-	 */
-	__starlet$getparams(argc, argv, optstbl);
-	__starlet$showparams(optstbl);
+	}	
 
 	/*
 	 * Get params from registry
@@ -1227,12 +1247,26 @@ HKEY runp_key;
 		 */
 		len = sizeof(time_update); 
 
-		if ( RegQueryValueEx(runp_key, REG_TU, NULL, (LPDWORD)&status, (LPBYTE)&type[0], (LPDWORD)&len) != ERROR_SUCCESS || status != REG_DWORD ) 
+		if ( RegQueryValueEx(runp_key, REG_TU, NULL, (LPDWORD)&status, (LPBYTE)buf, (LPDWORD)&len) != ERROR_SUCCESS || status != REG_DWORD ) 
 			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_TU "' -> %d", GetLastError());
-		else time_update = (unsigned int)type[0];
+		else time_update = (unsigned int)buf[0];
+
+		/*
+		 * Get cache dir path
+		 */
+		len = sizeof(buf);
+		if ( RegQueryValueEx(runp_key, REG_CP, NULL, (LPDWORD)&status, (LPBYTE)buf, (LPDWORD)&len) != ERROR_SUCCESS || status != REG_SZ ) 
+			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_CP "' -> %d", GetLastError());
+		else $ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%.*s" __PATH_SEPARATOR_S "vcache", len, buf);
 
 		RegCloseKey(runp_key);	
 	}
+
+	/*
+	 * Process command line arguments
+	 */
+	__starlet$getparams(argc, argv, optstbl);
+	__starlet$showparams(optstbl);
 
 	/*
 	 * Create Job for kill all child process if Hypervisor will be killed/stopped/broken
