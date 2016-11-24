@@ -83,7 +83,7 @@ static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 				//"Content-Type: application/octet-stream\r\n"
 				"Content-Type: video/mp2t\r\n"
 				"Accept-Ranges: bytes\r\n"
-				"Cache-Control: no-cache, max-age=0\r\n"				
+				"Cache-Control: no-cache, max-age=0\r\n"
 				"Expires: Mon, 17 Nov 1958 00:00:01\r\n"
 				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
 				"\r\n"
@@ -179,11 +179,11 @@ struct _stm_buf	*sbuf = NULL;
 			break;
 
 
-		if ( (sbuf->len = fread(sbuf->buf, 1, IOBUFSZ, file)) < 0 ) 
+		if ( (sbuf->len = fread(sbuf->buf, 1, IOBUFSZ, file)) < 0 )
 			return $LOG(STS$K_ERROR, "CID=%d : fread() error -> %d", cid, errno);
 		else if ( sbuf->len < IOBUFSZ )
 		{	/* EOF */
-			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &i)) != SS$_NORMAL )			
+			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &i)) != SS$_NORMAL )
 				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error -> %d", cid, status);
 
 			return STS$K_SUCCESS;
@@ -204,7 +204,7 @@ struct _stm_buf	*sbuf = NULL;
 				break;
 			}
 
-			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
+			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/
 			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
 			{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
@@ -218,7 +218,7 @@ struct _stm_buf	*sbuf = NULL;
 		}
 
 
-		/* 
+		/*
 		 * If we have got the data from the file into the two buffer and zero-bytes was took place
 		 * we have to wait some time and re-read current fragment from file - but no more then RETRYCOUNT times
 		 */
@@ -240,7 +240,7 @@ struct _stm_buf	*sbuf = NULL;
 
 		$LOG(STS$K_WARN, "CID=%d : '%s' - waiting %d seconds ... (%d/%d)", cid, fname, IOTMO, misscnt, RETRYCOUNT);
 
-		sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
+		for ( i = IOTMO; i = sleep(i);  ); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 	}
 	return status;
 }
@@ -354,7 +354,7 @@ unsigned fseq = 0;
 		$LOG(STS$K_INFO, "CID=%d : Transferring '%s' finished", cid, fname);
 	}
 
-	else	
+	else
 	{
 		$LOG(STS$K_INFO, "CID=%d : Delay %d sec ... ", cid, delay);
 		sleep(delay * 1000);
@@ -397,13 +397,13 @@ unsigned fseq = 0;
 			 * Check file sequence
 			 */
 			if ( (2 == sscanf(event->name, "%d---%d", &status, &status)) && !(status == fseq) )
-			{					
+			{
 				if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
 				{
 					/*
 					* A sequence of the new file is out of range - we need to resynchronizing
 					*/
-					$LOG(STS$K_WARN, "CID=%d : %d out of range [%d %; %d], reset sequence %d to = %d", 
+					$LOG(STS$K_WARN, "CID=%d : %d out of range [%d %; %d], reset sequence %d to = %d",
 						cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 
 					fseq = status;
@@ -413,10 +413,10 @@ unsigned fseq = 0;
 					$LOG (STS$K_ERROR, "CID=%d : %d out of sequence (expected > %u)", cid, status, fseq);
 					continue;
 				}
-				else	
+				else
 				{
 					$LOG(STS$K_INFO, "CID=%d : Current Seq. No = %d, new Seq. No = %d", cid, fseq, status);
-					fseq = status;						
+					fseq = status;
 				}
 			}
 			else if ( fseq == status )
@@ -427,7 +427,7 @@ unsigned fseq = 0;
 			 */
 			sprintf(fname, "%s" __PATH_SEPARATOR_S "%s", dirname, event->name);
 			if ( !(file = fopen(fname, "rb")) )
-			{				
+			{
 				$LOG(STS$K_ERROR, "CID=%d : Opening file '%s' failure -> %d", cid, fname, errno);
 				continue;
 			}
@@ -464,7 +464,7 @@ unsigned fseq = 0;
  *      (Processed in separate thread)
  *
  *  INPUT:
- *	arg[in] - pointer to socket descriptor of client 
+ *	arg[in] - pointer to socket descriptor of client
  *
  *  OUTPUT:
  *	NONE
@@ -520,7 +520,7 @@ struct _stm_buf	*sbuf = NULL;
 			}
 		}
 
-		if ( exit_flag ) 
+		if ( exit_flag )
 			break;
 
 		/*
@@ -530,7 +530,7 @@ struct _stm_buf	*sbuf = NULL;
 		{
 			$LOG(STS$K_INFO, "CID=%d : Stream sending stopped, error code -> %d", cid, (status = errno));
 			( !errno ) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
-			break;			
+			break;
 		}
 
 		/*
@@ -556,7 +556,7 @@ struct _stm_buf	*sbuf = NULL;
 	if ( (status = pthread_cond_signal(&start_reading_sign)) )
 		$LOG(STS$K_FATAL, "CID=%d : pthread_cond_signal() -> %d", cid, status);
 
-	$LOG(exit_flag, "CID=%d : Streaming thread %d was stopped", cid, client_sock);	
+	$LOG(exit_flag, "CID=%d : Streaming thread %d was stopped", cid, client_sock);
 	return	NULL;
 }
 
@@ -569,8 +569,6 @@ int main (int argc, char *argv[])
 int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
-
-
 
 	/*
 	 * Parse arguments
@@ -587,7 +585,7 @@ pthread_condattr_t condattr;
 	$LOG(STS$K_INFO, "CID=%d : Started, net I/O chan = %d", cid, chan);
 
 	/*
-	 * Free buffer pool pre initialization
+	 * Free buffers pool pre initialization
 	 */
 	for (i = 0; i < IOBUFCNT; i++)
 		$INSQTAIL(&free_bufs, &_stm_buf_area[i], &status);
@@ -610,24 +608,24 @@ pthread_condattr_t condattr;
 	/*
 	 * Start dir scanning thread
 	 */
-	if ( pthread_create(&scan_tid, NULL, read_stream, (void*)$ASCPTR(&dir)) )
+	if ( status = pthread_create(&scan_tid, NULL, read_stream, (void*)$ASCPTR(&dir)) )
 	{
 		close(chan);
-		return $LOG(STS$K_FATAL, "CID=%d : Creation scanning thread was failed -> %d", cid, errno);
+		return $LOG(STS$K_FATAL, "CID=%d : Creation scanning thread was failed -> %d, errno = %d", cid, status, errno);
 	}
 
 	/*
 	 * Start streaming thread
 	 */
-	if ( pthread_create(&strm_tid, NULL, send_stream, (void*)&chan) )
+	if ( status = pthread_create(&strm_tid, NULL, send_stream, (void*)&chan) )
 	{
 		close(chan);
-		return $LOG(STS$K_FATAL, "CID=%d : Creation streaming thread was failed -> %d", cid, errno);
+		return $LOG(STS$K_FATAL, "CID=%d : Creation streaming thread was failed -> %d, errno = %d", cid, status, errno);
 	}
 
 	/* Looping ... waiting for something ... */
 	while ( !exit_flag && ((idle_flag++)  < 60) )
-		sleep(3);
+		for (i = 3; i = sleep(i); );
 
 	exit_flag = exit_flag ? exit_flag : idle_flag;
 
@@ -636,5 +634,5 @@ pthread_condattr_t condattr;
 
 	status = close(chan);
 
-	return $LOG(exit_flag, "CID=%d : Stopped, net I/O chan = %d, closesocket status = %d, idle_flag = %d", cid, chan, status, idle_flag);
+	return $LOG(STS$K_INFO,  "CID=%d : Stopped, net I/O chan = %d, closesocket status = %d, exit_flag = %d", cid, chan, status, exit_flag);
 }

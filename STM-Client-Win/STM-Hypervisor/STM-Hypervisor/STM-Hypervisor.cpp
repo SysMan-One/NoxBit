@@ -36,6 +36,7 @@
  *				added a global mutex to to help checking the process state from the STM-Tray utility
  *				and prevent start of second instance.
  *	 8-NOV-2016	RRL	Correct diagnostic message.
+ *	22-NOV-2016	RRL	Added shutdown() (before closesocket()) into the send_ans() to prevent destroy has been sent data.
  *				
  *
  * --
@@ -392,8 +393,9 @@ int status = STS$K_SUCCESS, len;
 
 	if ( send(client_sock, http_ans[code], len, 0) != len )
 		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", client_sock, len, code, WSAGetLastError());
-	else {$IFTRACE(trace, __TFAC__ "Answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
+	else {$IFTRACE(trace, __TFAC__ "Sent answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
 
+	shutdown(client_sock, SD_BOTH);
 	closesocket(client_sock);
 
 	$IFTRACE(trace, __TFAC__ "connection closed, chan = %d", client_sock);
@@ -1385,6 +1387,7 @@ HKEY runp_key;
 			{
 				$LOG(STS$K_ERROR, "Error Link UID %d", req.cid);
 				send_ans(client_sock, HTTP_500);
+
 				closesocket(chan);
 				continue;
 			}
