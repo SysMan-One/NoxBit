@@ -60,6 +60,7 @@
  *	28-NOV-2016	RRL	Changed settings.torrent_connect_boost = 32 -> 5;
  *	30-NOV-2013	RRL	'uid' now is a global variable, changed peer_id to be more uniqe;
  *				removed unused code,
+ *				added to log peer id.
  *				
  *
  *--
@@ -833,8 +834,6 @@ char	buf[256];
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
 
-	$LOG(STS$K_SUCCESS, "Start listening on port: %d", s.listen_port ());
-
 	session_settings settings = s.settings();
 	
 	settings.allow_multiple_connections_per_ip = true;
@@ -881,6 +880,8 @@ char	buf[256];
 
 	peer_id	pid (buf);
 	s.set_peer_id (pid);
+
+	$LOG(STS$K_SUCCESS, "Start listening on port: %d, pid = '%s'", s.listen_port (), buf);
 
 	/*
 	 * Launch thread which receive content_ids from pipe
