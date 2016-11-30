@@ -1,4 +1,5 @@
 #define	__MODULE__	"STM-DWNLD"
+
 /*
  *++
  *
@@ -71,6 +72,7 @@
  * libTorrent
  */
 #include	"libtorrent/session.hpp"
+#include	"libtorrent/error_code.hpp"
 #include	"libtorrent/peer_info.hpp"
 
 /*
@@ -99,7 +101,7 @@ ASC	dir = {$ASCINI(".\\vcache")},		/* A directory root to keep accumulated files
 						/* Name of Named Pipe					*/
 	pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
 
-time_t		keep = 120;			/* A time to keep torrent and *.dat files in seconds	*/
+time_t	keep = 120;				/* A time to keep torrent and *.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
@@ -120,7 +122,15 @@ OPTS optstbl [] =
 
 const char _usage [] =
 {
-	"Launch STM-Hypervisor for start NoxBit\n"
+	"STM-Downloader	<options list>\n"
+	"  options:	-dir		- where were store temp files\n"
+	"		-keep		- time to keep files before delete\n"
+	"		-trace		- additional tracing\n"
+	"		-time_update	- interval in seconds for update stream-files\n\n"
+	"		-port_min	- bottom border of range ports for download-engine\n"
+	"		-port_max	- top border of range ports for download-engine\n"
+	"		-pipe_name	- for internal use\n"
+	"example:	-keep=60 -port=6689 -trace\n"
 };
 
 const char tor_states[8][24] =
@@ -709,7 +719,7 @@ std::list<CID>::iterator pcid, oldpcid;
 				_stmqr$shut(pcid->chan);
 				cids.erase(pcid);
 
-				pcid = cids.begin();	/* It's not a best solution but ... */
+				//pcid = cids.begin();	/* It's not a best solution but ... */
 
 				continue;
 			}
@@ -761,7 +771,8 @@ std::list<CID>::iterator pcid, oldpcid;
 		
 			/* Trying to add new torrent to libTorrent session */
 			tp.ti = new torrent_info(ti, tilen, ec);
-			th = s.add_torrent(tp, ec);			
+			th = s.add_torrent(tp, ec);
+			//th.set_share_mode(true);
 
 			if ( ec.value() != 0 )
 			{
@@ -770,6 +781,8 @@ std::list<CID>::iterator pcid, oldpcid;
 			}
 
 			th.set_sequential_download(true);
+
+			//save_torrent(th, ti, tilen);
 		}
 
 		if ( !exit_flag )
@@ -797,9 +810,6 @@ std::deque<alert*> alerts;
 WSADATA WsaData;
 time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
-
-	if ( argc < 2 )
-		return usage();
 
 	/*
 	 * Process command line arguments
@@ -866,7 +876,7 @@ char	buf[256];
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet TV win32 Peer-Agent/X.01/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet TV Win32 Peer-Agent/X.35/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -874,7 +884,10 @@ char	buf[256];
 	//settings.disk_cache_algorithm = session_settings::lru;
 	
 	settings.volatile_read_cache = false;
-	settings.mixed_mode_algorithm = session_settings::prefer_tcp;	
+	settings.mixed_mode_algorithm = session_settings::prefer_tcp;
+
+
+	//settings.share_mode_target = 13;	/* defdault value is = 3	*/
 
 #if 1
 	settings.enable_outgoing_utp = false;
@@ -939,7 +952,7 @@ char	buf[256];
 				case	667:	//piece_finished_alert
 				case	1351:	//cache_flushed_alert: ' - '
 				case	153:	//torrent_removed_alert: ' -  removed'
-					break;
+				//	break;
 
 				case	1553:
 					$LOG(STS$K_INFO, "-----------------------------------------------------");

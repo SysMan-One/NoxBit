@@ -13,8 +13,8 @@
 //	b - minor version
 //  c - build number (2 digits - year, 3 digits - day number)
 //  d - revision number
-#define Version 		"0.9.16329.0"
-#define Version2 		"0_9_16329_0"
+#define Version 		"0.9.16333.0"
+#define Version2 		"0_9_16333_0"
 
 [Setup]
 AppName							={#AppName}
@@ -163,8 +163,12 @@ begin
 	begin
 		RegQueryDWordValue(HKEY_LOCAL_MACHINE,  'Software\{#AppVendor}', 'UserName', RegUid);
 		RegQueryStringValue(HKEY_LOCAL_MACHINE,  'Software\{#AppVendor}', 'Password', RegPwd);
-		AuthPage.Values[0] := IntToStr(RegUid);
-		AuthPage.Values[1] := Copy(RegPwd, 0, 10);
+
+		if ( RegUid <> AnonUID )
+		begin
+			AuthPage.Values[0] := IntToStr(RegUid);
+			AuthPage.Values[1] := Copy(RegPwd, 0, 10);
+		end
 	end
 
 	// Create page for choose cache directory of {#AppName}
