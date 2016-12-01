@@ -37,6 +37,7 @@
  *				and prevent start of second instance.
  *	 8-NOV-2016	RRL	Correct diagnostic message.
  *	22-NOV-2016	RRL	Added shutdown() (before closesocket()) into the send_ans() to prevent destroy has been sent data.
+ *	 1-DEC-2016	RRL	Added generation of the PEER_ID.
  *				
  *
  * --
@@ -205,6 +206,8 @@ unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_max = 6900,		/* Top border of rang listen ports for libTorrent	*/
 		time_update = 5,		/* Interval for update torrent files on RPC		*/
 		delay = 3;			/* Delay in seconds before start streaming		*/
+
+ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
 
 OPTS optstbl [] =
 {
@@ -457,7 +460,8 @@ int len;
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", path);
 
-	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d", $ASC(&dir), $ASC(&pipe_name), keep, time_update);
+	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d -peer_id=%.*s", 
+			$ASC(&dir), $ASC(&pipe_name), keep, time_update, $ASC(&speer_id) );
 
 	if ( trace )
 		sprintf(&args[len], " -trace");
@@ -975,7 +979,10 @@ unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
-	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s'", $ASCLEN(qi_ip), $ASC(qi_ip) );
+	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s', peer id [0:%u] = '%.*s'", 
+			$ASCLEN(&qi_ip), $ASC(&qi_ip),
+			$ASCLEN(&speer_id), $ASC(&speer_id));
+
 	strncpy(qilist, $ASCPTR(qi_ip), $ASCLEN(qi_ip));
 
 	/*
@@ -1000,7 +1007,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
 
-		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
+		if ( (status = _stmqr$connect(&chan, addr, port, port)) == STS$K_SUCCESS )
 			break;
 	}
 
@@ -1068,21 +1075,14 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	SHA_CTX  sha;
 	ILE2  out [] = {
 		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
-		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, 
+		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
+		$ILENULL };
 
-	  /* UID + pwd */
-/*	SHA1_Init(&sha);
-	SHA1_Update(&sha, user, sprintf(user, "%d%.*s", uid, sizeof(pass) - 1, pass) );
-	SHA1_Final((unsigned char*)&digest[0], &sha);
-
-	//$BIN2HEX(digest, buf, SHA_DIGEST_LENGTH);
-	__starlet$bin2hex(digest, buf, SHA_DIGEST_LENGTH);
-
-*/	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
+		/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
 	SHA1_Init(&sha);
 	SHA1_Update(&sha, buf, SHA_DIGEST_LENGTH * 2);
 
-	//$BIN2HEX(nonce, snonce, nonlen);
 	__starlet$bin2hex(nonce, snonce, nonlen);
 
 	SHA1_Update(&sha, snonce, nonlen * 2);
@@ -1105,7 +1105,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
-	return status;
+	return pdu.code;
 
 }
 
@@ -1178,7 +1178,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
  *	Status code (not from StarLet.h)
  *--
  */
-int main(int argc, char* argv[])
+int	main	(int argc, char* argv[])
 {
 struct sockaddr_in remote;					
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
@@ -1294,7 +1294,10 @@ HKEY runp_key;
 	
 	/*
 	 * Start downloader process
-	 */
+	 */	
+	/* Generate Peer Id		*/
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "-STLT-%X:%X", rand(), time(NULL));
+
 	if ( start_downloader_process() != STS$K_SUCCESS )
 		return $LOG(STS$K_FATAL, "Failed to start STM-Downloader");
 
@@ -1304,9 +1307,7 @@ HKEY runp_key;
 	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
 		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
 
-	/*
-	 * Create a passive TCP-socket
-	 */
+	 /* Create a passive TCP-socket	*/
 	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
 		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", port);
 

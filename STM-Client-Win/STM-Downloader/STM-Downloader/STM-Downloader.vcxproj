@@ -66,7 +66,7 @@
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <LinkIncremental>true</LinkIncremental>
+    <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <LinkIncremental>false</LinkIncremental>
@@ -81,7 +81,7 @@
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <Optimization>Disabled</Optimization>
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;WIN32_LEAN_AND_MEAN;_WIN32_WINNT=0x0500;_CRT_SECURE_NO_DEPRECATE;BOOST_ASIO_HASH_MAP_BUCKETS=1021;BOOST_FILESYSTEM_VERSION=2;WITH_SHIPPED_GEOIP_H;TORRENT_BUILDING_SHARED;BOOST_ASIO_SEPARATE_COMPILATION;BOOST_ASIO_ENABLE_CANCELIO;TORRENT_USE_TOMMATH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Devel\OpenSSL-Win32\include;C:\Works\Demos\Streaming-System\STM-QInfo;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Devel\OpenSSL-Win32\include;C:\Works\Demos\Streaming-System\STM-QInfo2;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <MultiProcessorCompilation>false</MultiProcessorCompilation>
@@ -100,10 +100,10 @@
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <Optimization>Disabled</Optimization>
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;WIN32_LEAN_AND_MEAN;_WIN32_WINNT=0x0500;_CRT_SECURE_NO_DEPRECATE;BOOST_ASIO_HASH_MAP_BUCKETS=1021;BOOST_FILESYSTEM_VERSION=2;WITH_SHIPPED_GEOIP_H;TORRENT_BUILDING_SHARED;BOOST_ASIO_SEPARATE_COMPILATION;BOOST_ASIO_ENABLE_CANCELIO;TORRENT_USE_TOMMATH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Devel\OpenSSL-Win32\include;C:\Works\Demos\Streaming-System\STM-QInfo;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Devel\OpenSSL-Win32\include;C:\Works\Demos\Streaming-System\STM-QInfo2;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <MultiProcessorCompilation>false</MultiProcessorCompilation>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -111,6 +111,7 @@
       <AdditionalLibraryDirectories>C:\Devel\OpenSSL-Win64\lib\VC\static;C:\Devel\boost_1_59_0\stage\lib;C:\Devel\libtorrent-rasterbar-1.0.7\bin\msvc-10.0\debug\address-model-64\boost-source\link-static\threading-multi;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>LIBCMTD.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <AdditionalDependencies>libtorrent.lib;libeay32MT.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <ForceFileOutput>UndefinedSymbolOnly</ForceFileOutput>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -141,7 +142,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\STM-QInfo;C:\Devel\OpenSSL-Win32\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\STM-QInfo2;C:\Devel\OpenSSL-Win32\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeaderOutputFile>$(IntDir)$(TargetName).pch</PrecompiledHeaderOutputFile>
     </ClCompile>
     <Link>
@@ -156,7 +157,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\..\..\StarLet.h" />
-    <ClInclude Include="..\..\..\STM-QInfo\STM-QInfo.h" />
+    <ClInclude Include="..\..\..\STM-QInfo2\STM-QInfo.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\..\StarLet.c">
@@ -165,7 +166,7 @@
       <CompileAs Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Default</CompileAs>
       <CompileAs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Default</CompileAs>
     </ClCompile>
-    <ClCompile Include="..\..\..\STM-QInfo\STM-QInfo.c" />
+    <ClCompile Include="..\..\..\STM-QInfo2\STM-QInfo.c" />
     <ClCompile Include="STM-Downloader.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

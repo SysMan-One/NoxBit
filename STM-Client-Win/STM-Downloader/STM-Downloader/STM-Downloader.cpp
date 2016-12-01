@@ -61,6 +61,7 @@
  *	30-NOV-2013	RRL	'uid' now is a global variable, changed peer_id to be more uniqe;
  *				removed unused code,
  *				added to log peer id.
+ *	 1-DEC-2016	RRL	Added /PEER_ID=<peer_id option string>;
  *				
  *
  *--
@@ -100,7 +101,6 @@
 /*
  * Declarations for use command line arguments
  */
-/* Configuration vector */
 ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC communication		*/
 	dir = {$ASCINI(".\\vcache")},		/* A directory root to keep accumulated files		*/
 						/* Name of Named Pipe					*/
@@ -110,9 +110,9 @@ time_t	keep = 120;				/* A time to keep torrent and *.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
-		time_update = 5;		/* Interval for update torrent files on RPC		*/
+		time_update = 5;		/* Interval for update torrent files on QI-Server	*/
 
-int	uid;
+ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
 
 OPTS optstbl [] =
 {
@@ -124,6 +124,7 @@ OPTS optstbl [] =
 		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
 		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
 		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
+		{$ASCINI("peer_id"),	&speer_id,	sizeof(speer_id.sts),	OPTS$K_STR},
 
 		OPTS_NULL
 };
@@ -165,7 +166,6 @@ typedef struct _cid
 #pragma	pack(pop)
 
 const int cid_sz = offsetof(CID, tstamp);	/* A length of the data to be got over pipe to Downloader	*/
-
 
 std::list<CID> cids;				/* Contains list of content_ids and associated Agents processes	*/
 CONDITION_VARIABLE	cids_sign;		/* Used to performs signal for purge_files thread		*/
@@ -455,15 +455,17 @@ std::vector<libtorrent::peer_info> peers;
  */
 int qi_auth (CID *cid_info)
 {
-int  status, i, chan = 0, port = 0;
-struct sockaddr_in  lsock;
+int  status, i, chan = 0, port = 0, uid = 0;
 STMQR_PDU pdu;
 char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128], sport[32] = {0};
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
-	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s'", $ASCLEN(&cid_info->qi_ip), $ASC(&cid_info->qi_ip) );
+	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s', peer id [0:%u] = '%.*s'", 
+			$ASCLEN(&cid_info->qi_ip), $ASC(&cid_info->qi_ip),
+			$ASCLEN(&speer_id), $ASC(&speer_id));
+
 	strncpy(qilist, $ASCPTR(&cid_info->qi_ip), $ASCLEN(&cid_info->qi_ip));
 
 	/*
@@ -488,7 +490,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
 
-		if ( (status = _stmqr$connect(&chan, &lsock, addr, port, port)) == STS$K_SUCCESS )
+		if ( (status = _stmqr$connect(&chan, addr, port, port)) == STS$K_SUCCESS )
 			break;
 	}
 
@@ -498,7 +500,6 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	cid_info->chan = chan;
 
 	/*
-	* I. Authentication phase
 	*
 	* After of connection we expect a set of attributes from server as an initiation of the authentication phase
 	* We expect:
@@ -547,7 +548,9 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	SHA_CTX  sha;
 	ILE2  out [] = {
 		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
-		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, 
+		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
+		$ILENULL };
 
 #if	0
 	  /* UID + pwd */
@@ -585,7 +588,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
-	return status;
+	return pdu.code;
 }
 
 
@@ -781,6 +784,15 @@ std::deque<alert*> alerts;
 WSADATA WsaData;
 time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
+CID	cid = {0};
+
+#if	0	/* Only for debug purpose	*/
+	{
+	CID	_test_cid = {0, 0, 0, $ASCINI("50.7.141.10"), {0} };
+	qi_auth(&_test_cid);
+	}
+#endif
+
 
 	/*
 	 * Process command line arguments
@@ -829,7 +841,6 @@ char	buf[256];
 	s.start_natpmp ();
 	s.start_upnp ();
 
-
 	s.listen_on(std::make_pair(port_min, port_max), ec);
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
@@ -876,12 +887,17 @@ char	buf[256];
 
 	s.set_settings(settings);
 
-	sprintf(buf, "-STLT-%X%X", rand(), time(&nowtime));
+	/* If Peer Id is not set by CLI option - generate and set it	*/
+	{
+	if ( !$ASCLEN(&speer_id) )
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "-STLT-%X:%X", rand(), time(&nowtime));
 
-	peer_id	pid (buf);
+	peer_id	pid ($ASCPTR(&speer_id));
 	s.set_peer_id (pid);
+	}
 
-	$LOG(STS$K_SUCCESS, "Start listening on port: %d, pid = '%s'", s.listen_port (), buf);
+
+	$LOG(STS$K_SUCCESS, "Start listening on port: %d, peer id  = '%.*s'", s.listen_port (), $ASC(&speer_id));
 
 	/*
 	 * Launch thread which receive content_ids from pipe

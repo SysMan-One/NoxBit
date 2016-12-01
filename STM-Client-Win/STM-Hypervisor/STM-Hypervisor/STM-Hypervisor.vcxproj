@@ -137,7 +137,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <PreprocessorDefinitions>WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\STM-QInfo;C:\Devel\OpenSSL-Win64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\STM-QInfo2;C:\Devel\OpenSSL-Win64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -151,14 +151,14 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\..\..\StarLet.h" />
-    <ClInclude Include="..\..\..\STM-QInfo\STM-QInfo.h" />
+    <ClInclude Include="..\..\..\STM-QInfo2\STM-QInfo.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\..\..\StarLet.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\..\STM-QInfo\STM-QInfo.c" />
+    <ClCompile Include="..\..\..\STM-QInfo2\STM-QInfo.c" />
     <ClCompile Include="STM-Hypervisor.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
