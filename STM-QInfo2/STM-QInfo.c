@@ -35,6 +35,7 @@
 *				fixed incorrect loop's condition in the __read_n_byte() and error handling under Win32;
 *	15-NOV-2016	RRL	Changed POSIX-branch stmqr$connect () to using I/O connect's timeout and replacing gethostbyname() shit
 *				with getaddrinfo() shit.
+*	24-NOV-2016	RRL	Reduced a number of diagnostic messages.
 *
 *--
 */
@@ -49,9 +50,9 @@
 
 	#define		errno	WSAGetLastError()
 
-
-	#define _DEBUG		1
-	#define __TRACE__	1
+	#ifdef	_DEBUG
+		#define __TRACE__	1
+	#endif
 #else
 	#include	<arpa/inet.h>
 	#include	<netinet/in.h>
@@ -210,7 +211,7 @@ char	buf[512], service[32];
 		{
 		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
 
-		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, buf, port);
+		$TRACE(__TFAC__ "Connecting to %s (%s:%u) ...", host, buf, port);
 
 		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
 			&& (errno != EINPROGRESS) && (errno !=EALREADY) )
@@ -237,12 +238,13 @@ char	buf[512], service[32];
 	/*
 	 * Check result of establishing of TCP-connection
 	 */
-	if ( !status )
-		$LOG(STS$K_INFO, "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
-	else	{
+	if ( status )
+		{
 		close(pfd.fd);
 		return STS$K_ERROR;
 		}
+
+	$TRACE(__TFAC__ "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
 
 	*sd = pfd.fd;
 
@@ -268,7 +270,6 @@ char	buf[512], service[32];
  */
 int	_stmqr$connect	(
 			int *	chan,
-	struct sockaddr_in *	lsock,
 		char	*	host,
 		unsigned	port,
 		unsigned	portend
@@ -292,7 +293,7 @@ WSADATA WsaData;
 	if ( portend )
 		{
 		for ( i = $MIN(port, portend); i < $MAX(port, portend); i++ )
-			if ( 1 & (status = _stmqr$connect(chan, lsock, host, i, 0)) )
+			if ( 1 & (status = _stmqr$connect(chan, host, i, 0)) )
 				return	status;
 		}
 
@@ -309,21 +310,12 @@ WSADATA WsaData;
 	rsock.sin_family = AF_INET;
 	rsock.sin_port   = htons(port);
 
-#ifndef	WIN32
-	if ( -1 !=  (status = inet_addr(host)) )
-		rsock.sin_addr.s_addr = status;
-	else if ( !(status = gethostbyname_r(host, &hpbuf, buf, sizeof(buf), &hp, &herror)) )
-		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
-	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, status = %d, errno = %d, herror = %d",
-			host, status, errno, herror);
-#else
 	if ( -1 !=  (status = inet_addr(host)) )
 		rsock.sin_addr.s_addr = status;
 	else if ( hp = gethostbyname(host) )
 		rsock.sin_addr.s_addr = *((int *)hp->h_addr);
 	else	return  $LOG(STS$K_ERROR, "Cannot convert '%s' to internal representative, errno = %d",
 			host, errno);
-#endif
 
 	/*
 	 * Try to connect a remote host
@@ -351,28 +343,16 @@ WSADATA WsaData;
 	if ( !status )
 		$LOG(STS$K_INFO, "[#%d] Connected to %s (%s:%u)", sd, host, inet_ntoa(rsock.sin_addr), port);
 	else	{
-#if	WIN32
 		closesocket(sd);
-#else
-		close(sd);
-#endif
 		return STS$K_ERROR;
 		}
 
 	/*
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 	 */
-#ifndef	WIN32
-	if ( 0 > fcntl(sd, F_SETFL, O_NONBLOCK) )
-#else
 	if ( 0 > ioctlsocket(sd, FIONBIO, (DWORD*) &on) )
-#endif
 		{
-#if	WIN32
 		closesocket(sd);
-#else
-		close(sd);
-#endif
 		return	$LOG(STS$K_ERROR, "fcntl/ioctlsocket(%d, O_NONBLOCK/FIONBIO) -> %d", sd, errno);
 		}
 
@@ -380,8 +360,6 @@ WSADATA WsaData;
 		$LOG(STS$K_ERROR, "setsockopt(%d, SO_KEEPALIVE) -> %d", sd, errno);
 
 	status = sizeof(struct sockaddr);
-	if ( getsockname (sd, (struct sockaddr*) lsock, &status) )
-		 $LOG(STS$K_WARN, "getsockname() -> %d", errno);
 
 	*chan = sd;
 

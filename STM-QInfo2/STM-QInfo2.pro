@@ -1,7 +1,6 @@
 TEMPLATE = app
 CONFIG += console
 CONFIG -= app_bundle
-CONFIG -= qt
 CONFIG	+= debug_and_release
 
 LIBS	+= -lpthread -lcrypto #-lmysqlclient
@@ -17,16 +16,14 @@ SOURCES += \
 
 HEADERS += \
     ../StarLet.h \
-    STM-QInfo.h
+	STM-QInfo.h
 
 SYSLIB		= /usr/lib/x86_64-linux-gnu
 USERLIB		+=/opt/local/mysql/lib
 
-DEFINES	+=_DEBUG=1 __TRACE__=1 MYSQL_DEBUG=1
-# REENTRANT=1
-
 CONFIG(debug, debug|release) {
 	LIBS		+= -lpthread $$USERLIB/libmysqlclient_r.a -ldl
+	DEFINES	+=_DEBUG=1 __TRACE__=1 MYSQL_DEBUG=1
 } else {
 	#CONFIG		+= -static
 	#LIBS		+= -static -static-libgcc -pthread $$USERLIB/libmysqlclient_r.a -ldl

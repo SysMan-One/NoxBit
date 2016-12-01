@@ -23,7 +23,9 @@
 *	15-MAR-2016	RRL	Added TMQR$REQ_PUTI,
 *	31-MAR-2016	RRL	Removed unused structures/objects definitions.
 *	23-JUN-2016	RRL	Added STMQR$ATTR_TOKEN to carry token attrubute from bcaster to QI and bcaster.
-*	14-JUL-2016	RRL	Renamed STMQR$ATTR_TOKEN to TMQR$ATTR_DATA.
+*	14-JUL-2016	RRL	Renamed STMQR$ATTR_TOKEN to STMQR$ATTR_DATA.
+*	25-NOV-2016	RRL	Added STMQR_STM.refcnt to maintains a number of consumers.
+*	30-NOV-2016	RRL	Added STMQR$ATTR_PID - Bit Torrent's peer id.
 *
 *--
 */
@@ -60,6 +62,7 @@ extern "C" {
 #define	STMQR$ATTR_TILEN	4096
 #define	STMQR$ATTR_AUTH		9
 #define	STMQR$ATTR_UDATA	10
+#define	STMQR$ATTR_PID		11
 
 
 #define	STMQR$ACCT_START	1
@@ -88,7 +91,8 @@ typedef	struct	_stmqr_stm
 	time_t	since;			/* A timestamp of the 'ti'		*/
 
 	unsigned		cid,	/* Content Id				*/
-				owner;	/* Owner's User Id			*/
+				owner,	/* Owner's User Id			*/
+				refcnt;	/* A references count			*/
 	void *			pubsess;/* A pointer of the publisher context	*/
 
 	ASC	auth;			/* An Authorization URL			*/
