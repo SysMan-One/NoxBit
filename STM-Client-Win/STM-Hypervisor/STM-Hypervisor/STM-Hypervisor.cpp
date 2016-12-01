@@ -204,8 +204,8 @@ time_t		keep = 240;			/* A time to keep torrent/*.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6900,		/* Top border of rang listen ports for libTorrent	*/
-		time_update = 5,		/* Interval for update torrent files on RPC		*/
-		delay = 3;			/* Delay in seconds before start streaming		*/
+		time_update = 7,		/* Interval for update torrent files on RPC		*/
+		delay = 5;			/* Delay in seconds before start streaming		*/
 
 OPTS optstbl [] =
 {
