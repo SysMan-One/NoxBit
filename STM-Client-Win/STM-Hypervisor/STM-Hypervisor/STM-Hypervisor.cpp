@@ -761,65 +761,6 @@ int len;
  *++
  *
  *  DESCRIPTION:
- *      Update Account information in Registry
- *
- *  INPUT:
- *      uid[in]	- UID of user
- *	pwd[in] - SHA1(uid + password)
- *
- *  OUTPUT:
- *	NONE
- *
- *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *
- *--
- */
-int update_acc_info(int uid, char* pwd)
-{
-HKEY stms_key;
-int	status = 0;
-char	tmp[255];
-DWORD key_len;
-
-	//$IFTRACE(trace, __TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
-
-	/*
-	 * Open Registry key for set UID and password 
-	 */
-	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
-	
-	/*
-	 * Set UID
-	 */
-	key_len = sizeof(uid); 
-	if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-	}
-
-	/*
-	 * Set PWD
-	 */
-	key_len = SHA_DIGEST_LENGTH*2+1; 
-	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)pwd, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-	}
-
-	RegCloseKey(stms_key);
-
-	return STS$K_SUCCESS;	
-}
-
-
-/*
- *++
- *
- *  DESCRIPTION:
  *      Check if STM-Agent process with specific content_id is stared and add new content_id to queue (using Named Pipe)
  *      otherwise launch child process STM-Agent with specific content_id (channel id)
  *
@@ -965,7 +906,7 @@ char tmp[255], *ptr, param[255];
  *
  *--
  */
-int	qi_auth (int *pchan, ASC *qi_ip)
+int qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -1173,7 +1114,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
  *	Status code (not from StarLet.h)
  *--
  */
-int	main	(int argc, char* argv[])
+int main (int argc, char* argv[])
 {
 struct sockaddr_in remote;					
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
@@ -1202,10 +1143,10 @@ struct timespec now;
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
 		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
 	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
-		{
+	{
 		CloseHandle(hMutex);
 		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", svc_name, GetLastError());
-		}
+	}
 
 	/*
 	 * Process command line arguments
