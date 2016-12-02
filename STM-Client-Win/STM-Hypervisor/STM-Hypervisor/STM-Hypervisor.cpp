@@ -72,6 +72,7 @@
 #define REG_VER		"Version"
 #define REG_GUID	"GUID"
 #define REG_TU		"TimeUpdate"
+#define REG_CP		"CachePath"
 
 struct _REQ_
 {
@@ -1149,12 +1150,6 @@ struct timespec now;
 	}
 
 	/*
-	 * Process command line arguments
-	 */
-	__starlet$getparams(argc, argv, optstbl);
-	__starlet$showparams(optstbl);
-
-	/*
 	 * Get params from registry
 	 */
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &runp_key)) )
@@ -1170,8 +1165,22 @@ struct timespec now;
 			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_TU "' -> %d", GetLastError());
 		else time_update = (unsigned int)type[0];
 
+		/*
+		 * Get cache dir path
+		 */
+		len = sizeof(buf);
+		if ( RegQueryValueEx(runp_key, REG_CP, NULL, (LPDWORD)&status, (LPBYTE)buf, (LPDWORD)&len) != ERROR_SUCCESS || status != REG_SZ ) 
+			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_CP "' -> %d", GetLastError());
+		else $ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%.*s" __PATH_SEPARATOR_S "vcache", len, buf);
+
 		RegCloseKey(runp_key);	
 	}
+
+	/*
+	 * Process command line arguments
+	 */
+	__starlet$getparams(argc, argv, optstbl);
+	__starlet$showparams(optstbl);
 
 	/*
 	 * Create Job for kill all child process if Hypervisor will be killed/stopped/broken
