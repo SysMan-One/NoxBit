@@ -18,6 +18,7 @@
 **	17-NOV-2016	RRL	Added a dialog box to change UID and Password;
 **				added Restart as Stop/Start actine there is need;
 **	18-NOV-2016	RRL	Fixed a problem during Stop/Sart (1056 and 1062) by adding delay between start and stop.
+**	 2-DEC-2016	RRL	SysMan's Day!!! Fixed a bug with garbage characters at end of 'Password' stored in the registry.
 **
 **--
 */
@@ -81,7 +82,7 @@ DWORD	type = 0,
 	if ( status != ERROR_SUCCESS || (type != REG_SZ) )
 		{
 		SetLastError (status);
-		$LOG(STS$K_ERROR, "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s", name);
+		$LOG(STS$K_ERROR, "Error querying registry key of type REG_SZ: HKLM\\" REG_KEY "\\%s, errno = %d", name, GetLastError());
 		}
 
 	return	status;
@@ -447,7 +448,7 @@ DWORD key_len;
 	/*
 	 * Set PWD
 	 */
-	key_len = SHA_DIGEST_LENGTH*2+1; 
+	key_len = SHA_DIGEST_LENGTH*2; 
 	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)pwd, key_len)) != ERROR_SUCCESS )			
 	{ 	
 		RegCloseKey(stms_key);	
@@ -475,31 +476,25 @@ SHA_CTX	sha;
 		{
 		case WM_INITDIALOG:
 			/* Retreive a current UID from registry		*/
-			if ( !RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
+			if ( RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
 				{
-				status = sizeof(olduid);
-				getreg_string(stms_key, "UserName", (LPBYTE) &olduid, (LPDWORD) &status);
-				RegCloseKey (stms_key);
+				$LOG(STS$K_ERROR, "RegOpenKeyEx() -> %d", status = GetLastError() );
+				return	(INT_PTR)FALSE;
 				}
 
-			/* Show the has been retreived UID		*/
-			status = sprintf(buf, "%u", olduid);
-			if ( SetDlgItemText(hDlg, IDC_UID, buf) )
-				status = GetLastError();
+			status = sizeof(olduid);
+			getreg_string(stms_key, "UserName", (LPBYTE) &olduid, (LPDWORD) &status);
+			sprintf(buf, "%u", olduid);
 
+			status = sizeof(oldpass);
+			getreg_string(stms_key, "Password", (LPBYTE) &oldpass, (LPDWORD) &status);
 
-			/* Retreive a current Password from registry	*/
-			if ( !RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
-				{
-				status = sizeof(oldpass);
-				getreg_string(stms_key, "Password", (LPBYTE) &oldpass, (LPDWORD) &status);
-				RegCloseKey (stms_key);
-				}
+			RegCloseKey (stms_key);
 
 			/* 'Show' first 8 characters of the the has been retreived 'Password'		*/
 			oldpass[8] = '\0';
-			if ( SetDlgItemText(hDlg, IDC_PASSWORD, oldpass) )
-				status = GetLastError();
+			if ( !SetDlgItemText(hDlg, IDC_UID, buf) || !SetDlgItemText(hDlg, IDC_PASSWORD, oldpass) )
+				$LOG(STS$K_ERROR, "SetDlgItemText() -> %d", status = GetLastError() );
 
 			return (INT_PTR)TRUE;
 
