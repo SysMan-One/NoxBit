@@ -1297,7 +1297,7 @@ struct timespec now;
 
 	/* Generate Peer Id		*/
 	____time(&now);
-	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "-STLT-%X:%X", now.tv_sec, now.tv_nsec);
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", now.tv_sec, now.tv_nsec);
 
 	/* Start downloader process	*/	
 	if ( start_downloader_process() != STS$K_SUCCESS )

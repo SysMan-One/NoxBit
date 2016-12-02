@@ -62,6 +62,7 @@
  *				removed unused code,
  *				added to log peer id.
  *	 1-DEC-2016	RRL	Added /PEER_ID=<peer_id option string>;
+ *	 2-DEC-2016	RRL	Improved Peer Id generation, fixed diagnostic messages.
  *				
  *
  *--
@@ -785,6 +786,7 @@ WSADATA WsaData;
 time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
 CID	cid = {0};
+struct timespec now;
 
 #if	0	/* Only for debug purpose	*/
 	{
@@ -821,19 +823,22 @@ CID	cid = {0};
 	/*
 	 * Create libTorent session and start listen
 	 */
-	s.set_alert_mask (alert::error_notification
-		| alert::peer_notification
-		//| alert::port_mapping_notification
-		| alert::storage_notification
-		| alert::tracker_notification
-		| alert::debug_notification
-		| alert::status_notification
-		| alert::progress_notification
-		| alert::ip_block_notification
-		//| alert::performance_warning
-		//| alert::dht_notification
-		//| alert::stats_notification
-		);
+	if ( trace )
+		{
+		s.set_alert_mask (alert::error_notification
+			| alert::peer_notification
+			//| alert::port_mapping_notification
+			| alert::storage_notification
+			| alert::tracker_notification
+			| alert::debug_notification
+			| alert::status_notification
+			| alert::progress_notification
+			| alert::ip_block_notification
+			//| alert::performance_warning
+			//| alert::dht_notification
+			//| alert::stats_notification
+			);
+		}
 
 	s.stop_dht();
 	s.stop_lsd ();
@@ -851,7 +856,7 @@ CID	cid = {0};
 	settings.ignore_limits_on_local_network = true;
 	settings.announce_to_all_trackers = true;
 	settings.announce_to_all_tiers = true;
-	//settings.torrent_connect_boost = 5;
+	settings.torrent_connect_boost = 32;
 
 	settings.upload_rate_limit = settings.download_rate_limit = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
@@ -881,7 +886,7 @@ CID	cid = {0};
 	settings.enable_incoming_tcp = true;
 #endif
 	settings.active_downloads = 16;
-	settings.active_seeds = 16;
+	settings.active_seeds = 2*16;
 
 	settings.upnp_ignore_nonrouters = false;	 
 
@@ -890,7 +895,10 @@ CID	cid = {0};
 	/* If Peer Id is not set by CLI option - generate and set it	*/
 	{
 	if ( !$ASCLEN(&speer_id) )
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "-STLT-%X:%X", rand(), time(&nowtime));
+		{
+		____time(&now);
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", now.tv_nsec, now.tv_sec);
+		}
 
 	peer_id	pid ($ASCPTR(&speer_id));
 	s.set_peer_id (pid);
@@ -937,14 +945,14 @@ CID	cid = {0};
 		{
 			switch( (*a)->type() )
 			{				
-				case	651:	//torrent_finished					
+				//case	651:	//torrent_finished					
 				case	717:
 				case	733:
 				case	1308:
 				case	1392:	//lsd_peer_alert: 1392
-				case	614:	//peer_disconnected_alert:
-				case	598:	//peer_connect_alert:
-				case	501:	//tracker_announce_alert
+				//case	614:	//peer_disconnected_alert:
+				//case	598:	//peer_connect_alert:
+				//case	501:	//tracker_announce_alert
 				case	667:	//piece_finished_alert
 				case	1351:	//cache_flushed_alert: ' - '
 				case	153:	//torrent_removed_alert: ' -  removed'
