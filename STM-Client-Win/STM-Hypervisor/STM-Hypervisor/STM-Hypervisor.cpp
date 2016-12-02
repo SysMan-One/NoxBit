@@ -87,39 +87,33 @@ struct _REQ_
 /*
  * Names of HTTP request params
  */
-#define VERIFY		0			/* Check available of PeerAgent				*/
-#define CROSSDOMAIN	1			/* Flash Player request crossdomain before start	*/
-#define LOGIN		2			/* Update user account data				*/
-#define LINK		3			/* Link user NoxBit UID with user Broadcaster UID	*/
-#define STREAM		4			/* Request content as TV stream		 		*/
-#define MOVIE		5			/* Request content as movie or TV archive		*/
-#define PLAYLIST	6			/* Request playlist					*/
-#define BAD		7			/* Bad or unknown request				*/
-#define REQS_COUNT	8
-const ASC reqs[REQS_COUNT] =
-{	
+#define REQ$K_VERIFY		0	/* Check available of PeerAgent				*/
+#define REQ$K_CROSSDOMAIN	1	/* Flash Player request crossdomain before start	*/
+#define REQ$K_LINK		2	/* Link user NoxBit UID with user Broadcaster UID	*/
+#define REQ$K_STREAM		3	/* Request content as TV stream				*/
+#define REQ$K_MOVIE		4	/* Request content as movie or TV archive		*/
+#define REQ$K_PLAYLIST		5	/* Request playlist					*/
+#define REQ$K_MAX		6
+const ASC reqs[REQ$K_MAX] =
+{
 	$ASCINI("verify"),
 	$ASCINI("crossdomain.xml"),
-	$ASCINI("login"),
 	$ASCINI("link"),
 	$ASCINI("stream"),
 	$ASCINI("movie"),
 	$ASCINI("playlist"),
-	$ASCINI("bad/unknown")
 };
 
 /*
  * Names of URL params
  */
-#define UID		0			
-#define PWD		1			
-#define QI_HOST		2			
-#define UDATA		3
-#define PARAMS_COUNT	2
+
+#define PARAMS_COUNT	3
 OPTS params[PARAMS_COUNT] = 
 {
-	{$ASCINI("qi"),		&req.qi_ip, sizeof(req.qi_ip.sts),	OPTS$K_STR},
-	{$ASCINI("udata"),	&req.udata, sizeof(req.udata.sts),	OPTS$K_STR}
+	{$ASCINI("cid"),	&req.cid,	0,			OPTS$K_INT},
+	{$ASCINI("qi"),		&req.qi_ip,	sizeof(req.qi_ip.sts),	OPTS$K_STR},	
+	{$ASCINI("udata"),	&req.udata,	sizeof(req.udata.sts),	OPTS$K_STR}
 };
 
 /*
@@ -207,8 +201,8 @@ time_t		keep = 240;			/* A time to keep torrent/*.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6900,		/* Top border of rang listen ports for libTorrent	*/
-		time_update = 5,		/* Interval for update torrent files on RPC		*/
-		delay = 3;			/* Delay in seconds before start streaming		*/
+		time_update = 7,		/* Interval for update torrent files on RPC		*/
+		delay = 5;			/* Delay in seconds before start streaming		*/
 
 ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
 
@@ -724,7 +718,7 @@ int len;
 	/*
 	 * Prepare params for STM-Agent/STM-Movie
 	 */
-	if ( agent_type == STREAM ) 
+	if ( agent_type == REQ$K_STREAM ) 
 	{
 		//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
 		sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
@@ -743,13 +737,13 @@ int len;
 			strcat(args, " -trace");
 	}
 	
-	$IFTRACE(trace, __TFAC__ "Command Line for %s: %s", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), args);
+	$IFTRACE(trace, __TFAC__ "Command Line for %s: %s", ((agent_type == REQ$K_STREAM) ? "STM-Agent" : "STM-Movie"), args);
 
 	/*
 	 * Start child process
 	 */
 	if ( !CreateProcess((LPTSTR)agent_path, (LPTSTR)args, NULL, NULL, TRUE, NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi) )
-		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
+		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == REQ$K_STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
 
 	$IFTRACE(trace, __TFAC__ "chan = %d closed", client_sock);
 
@@ -758,67 +752,8 @@ int len;
 
 	*hProc = pi.hProcess;
 
-	return $LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", ((agent_type == STREAM) ? "STM-Agent" : "STM-Movie"), 
+	return $LOG(STS$K_SUCCESS, "%s was started with PID = %d, sd = %d, remote address %s:%d", ((agent_type == REQ$K_STREAM) ? "STM-Agent" : "STM-Movie"), 
 									pi.dwProcessId, client_sock, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
-}
-
-
-/*
- *++
- *
- *  DESCRIPTION:
- *      Update Account information in Registry
- *
- *  INPUT:
- *      uid[in]	- UID of user
- *	pwd[in] - SHA1(uid + password)
- *
- *  OUTPUT:
- *	NONE
- *
- *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *
- *--
- */
-int update_acc_info(int uid, char* pwd)
-{
-HKEY stms_key;
-int	status = 0;
-char	tmp[255];
-DWORD key_len;
-
-	//$IFTRACE(trace, __TFAC__ "LOGIN request uid=%d, pwd=\"%s\"", uid, pwd);
-
-	/*
-	 * Open Registry key for set UID and password 
-	 */
-	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
-	
-	/*
-	 * Set UID
-	 */
-	key_len = sizeof(uid); 
-	if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-	}
-
-	/*
-	 * Set PWD
-	 */
-	key_len = SHA_DIGEST_LENGTH*2+1; 
-	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)pwd, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-	}
-
-	RegCloseKey(stms_key);
-
-	return STS$K_SUCCESS;	
 }
 
 
@@ -832,99 +767,69 @@ DWORD key_len;
  *  INPUT:
  *      hProc[out]	 -	Here will be stored Handle of started Agent process
  *      client_sock[in]	-	socket descriptor of new connected client
- *	remote		-	contains IP and port of connected VT
- *	agent_type	-	STM-Agent for TV streams, STM-Movie - for archive/movie stream
- *	start_pos	-	start file reading position
+ *		remote		-	contains IP and port of connected VT
+ *		agent_type	-	STM-Agent for TV streams, STM-Movie - for archive/movie stream
+ *		start_pos	-	start file reading position
  *
  *  OUTPUT:
- *	hProc[out]	 -	Here will be stored Handle of started Agent process
+ *		hProc[out]	 -	Here will be stored Handle of started Agent process
  *
  *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *		Status code (See StarLet.h -> Logging facility (STS$K codes)
  *
  *--
  */
 int parse_request(int client_sock, char* buf, int len)
 {
-int	uid = 0, i;
-char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
+int i;
+char tmp[255], *ptr, param[255];
 
 	/*
 	 * PARSING HTTP HEADER OF 'GET' REQUEST
 	 * Possible variants
 	 *	GET /verify HTTP/1.1 ...
 	 *	GET /crossdomain.xml HTTP/1.1 ...
-	 *	GET /login?<uid>&<pwd>
 	 *	GET /<req>?<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
 	 *	GET /playlist?<cid_type>&<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
-	 *	
+	 *
 	 *		- req - /link, /stream, /movie...
 	 *		- cid - target content_id number
 	 *		- qi  - list of QI ip addresses (unnecessary now)
-	 *		- udata 
+	 *		- udata
 	 */
 
 	/*
 	 * Get request type and check it
 	 */
 	if ( !sscanf(buf, "GET /%16[^? \n]", tmp) )
-	{		
+	{
 		send_ans(client_sock, HTTP_400);
 		return STS$K_ERROR;
 	}
 
-	for (i = 0; i < REQS_COUNT; i++)	
+	for (i = 0; i < REQ$K_MAX; i++)
 		if ( !strncmp(tmp, $ASCPTR(&reqs[i]), $ASCLEN(&reqs[i])) )
 			break;
 
 	$LOG(STS$K_INFO, "Request = %.*s", $ASC(&reqs[req.req_type = i]));
 
-	switch ( req.req_type )
+	/*
+	 * BAD Request
+	 */
+	if ( i >= REQ$K_MAX )
 	{
-		case VERIFY:
-			send_ans(client_sock, HTTP_200);
-			return STS$K_WARN;
-		case CROSSDOMAIN:	
-			send_ans(client_sock, HTTP_CRSDMN);
-			return STS$K_WARN;
-		case LOGIN:				
-			if ( (sscanf(buf, "GET /login?uid=%[^&\n]&pwd=%40[^&\n ]", &suid, &pwd) == 2) && (uid = atoi(suid)) )
-			{				
-				if ( update_acc_info(uid, pwd) == STS$K_SUCCESS ) 
-				{
-					$LOG(STS$K_SUCCESS, "Account info updated");
-					send_ans(client_sock, HTTP_200);
-				}
-				else
-				{
-					$LOG(STS$K_FATAL, "Updating account info failure");
-					send_ans(client_sock, HTTP_500);
-				}
-			}
-			else send_ans(client_sock, HTTP_400);							
-			return STS$K_WARN;
-		case LINK: case STREAM: case MOVIE:			
-			if ( !(sscanf(buf, "GET /%*16[^?]?cid=%[^& \n]&%255[^\n ]", &suid, &tmp)) || !(req.cid = atoi(suid)) )
-			{
-				send_ans(client_sock, HTTP_400);
-				return STS$K_ERROR;
-			}
-			else $LOG(STS$K_INFO, "Requested CID = %d", req.cid);
-			break;
-		case PLAYLIST:
-			//Send_playlist(client_sock, tmp);
-			send_ans(client_sock, HTTP_200);
-			return STS$K_WARN;
-		default:
-			send_ans(client_sock, HTTP_400);
-			return STS$K_ERROR;
-	}
+		send_ans(client_sock, HTTP_400);
+		return STS$K_ERROR;
+	}	
 
 	/*
 	 * Start parsing params
-	 * We expect to see params in form:
-	 *	...<param_name>="<options_value>"...	 
+	 * We expect to see params in one of these forms:
+	 *	...<param_name>=<param_value>...	 
+	 *	...<param_name>="<param_value>"...	 
+	 *	...<param_name>=%22<param_value>%22...	 
 	 */
+	sscanf(buf, "GET /%*16[^?]?%255[^\n ]", &tmp);
 	for (i = 0; i < PARAMS_COUNT; i++)
 	{
 		if ( !(ptr = strstr(tmp, $ASCPTR(&params[i].name))) )
@@ -932,25 +837,54 @@ char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
 
 		ptr += $ASCLEN(&params[i].name);
 
-		if ( sscanf(ptr, "=\"%255[^\"]", $ASCPTR(params[i].ptr)) )
+		if ( sscanf(ptr, "=%%22%255[^%%]%%22", param) ||
+		     sscanf(ptr, "=\"%255[^\"]", param) ||		     
+		     sscanf(ptr, "=%255[^& \n]", param)  )	
 		{
-			$ASCLEN(params[i].ptr) = strlen($ASCPTR(params[i].ptr));
-			$LOG(STS$K_INFO, "qi=%.*s", $ASC(&req.qi_ip));
+			$IFTRACE(trace, "%.*s=%s", $ASC(&params[i].name), param);
+
+			if ( params[i].type == OPTS$K_INT ) 
+				*((int*)params[i].ptr) = atoi(param);				
+			else /* OPTS$K_STR */
+				$ASCLEN(params[i].ptr) = sprintf($ASCPTR(params[i].ptr), "%s", param);			
 		}
-		else	$LOG(STS$K_INFO, "Invalid syntax of \"qi\" parameter");
 	}
 
-	/*
-	 * Add additional QI ip`s
-	 */ 
-	if ( $ASCLEN(&req.qi_ip) )
-		$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
+	switch ( req.req_type )
+	{
+		case REQ$K_VERIFY:
+			send_ans(client_sock, HTTP_200);
+			return STS$K_WARN;
 
-	memcpy(&($ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)]), $ASCPTR(&host), $ASCLEN(&host));
+		case REQ$K_CROSSDOMAIN:
+			send_ans(client_sock, HTTP_CRSDMN);
+			return STS$K_WARN;
 
-	$ASCLEN(&req.qi_ip) += $ASCLEN(&host);			
+		case REQ$K_LINK: case REQ$K_STREAM: case REQ$K_MOVIE:
+			if ( !req.cid )
+			{
+				send_ans(client_sock, HTTP_400);
+				return STS$K_ERROR;
+			}
 
-	return STS$K_SUCCESS;
+			/*
+			 * Add additional QI ip`s
+			 */ 
+			if ( $ASCLEN(&req.qi_ip) )
+				$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)++] = ',';
+
+			$ASCLEN(&req.qi_ip) += sprintf(&$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)], "%.*s", $ASC(&host));			
+
+			$LOG(STS$K_INFO, "Requested CID = %d", req.cid);
+			return STS$K_SUCCESS;
+
+		case REQ$K_PLAYLIST:
+			//Send_playlist(client_sock, tmp);
+			send_ans(client_sock, HTTP_200);
+			return STS$K_WARN;
+	}
+
+	return STS$K_WARN;
 }
 
 
@@ -972,7 +906,7 @@ char	tmp[255], pwd[SHA_DIGEST_LENGTH*2+1], *ptr, suid[64];
  *
  *--
  */
-int	qi_auth (int *pchan, ASC *qi_ip)
+int qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -1180,7 +1114,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
  *	Status code (not from StarLet.h)
  *--
  */
-int	main	(int argc, char* argv[])
+int main (int argc, char* argv[])
 {
 struct sockaddr_in remote;					
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
@@ -1209,10 +1143,10 @@ struct timespec now;
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
 		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
 	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
-		{
+	{
 		CloseHandle(hMutex);
 		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", svc_name, GetLastError());
-		}
+	}
 
 	/*
 	 * Process command line arguments
@@ -1375,7 +1309,7 @@ struct timespec now;
 		/*
 		 * LINK UID request
 		 */
-		if ( req.req_type == LINK )
+		if ( req.req_type == REQ$K_LINK )
 		{
 			if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
 			{
@@ -1403,7 +1337,7 @@ struct timespec now;
 		/*
 		 * STREAM request
 		 */
-		if ( (req.req_type != STREAM) && (req.req_type != MOVIE) )
+		if ( (req.req_type != REQ$K_STREAM) && (req.req_type != REQ$K_MOVIE) )
 			continue;
 
 		/*
@@ -1419,7 +1353,7 @@ struct timespec now;
 		EnterCriticalSection(&proc_handles_lock);
 		if ( proc_handles_cnt < CHLD_COUNT )
 		{
-			if ( (status = start_streamer_process(&hProc, client_sock, req.cid, remote, STREAM, req.start_pos)) != STS$K_SUCCESS )
+			if ( (status = start_streamer_process(&hProc, client_sock, req.cid, remote, REQ$K_STREAM, req.start_pos)) != STS$K_SUCCESS )
 				exit_flag = $LOG(STS$K_FATAL, "Start Agent process failure");					
 		}
 		else status = $LOG(STS$K_WARN, "Failed to start agent, process count limit %d", CHLD_COUNT);
