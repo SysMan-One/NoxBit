@@ -38,6 +38,9 @@
  *	 8-NOV-2016	RRL	Correct diagnostic message.
  *	22-NOV-2016	RRL	Added shutdown() (before closesocket()) into the send_ans() to prevent destroy has been sent data.
  *	 1-DEC-2016	RRL	Added generation of the PEER_ID.
+ *	 2-DEC-2016	RRL	Improved uniqy Peer Id generation to fixing:
+ *				02-12-2016 14:07:49.296 0x118C %DWNLD-I: 614: peer_disconnected_alert 
+ *				'3577---1480676806.dat peer (46.32.66.199:53148, libtorrent 1.0.0) disconnecting: [libtorrent error] duplicate peer-id'
  *				
  *
  * --
@@ -962,19 +965,18 @@ char tmp[255], *ptr, param[255];
  *
  *--
  */
-int qi_auth (int *pchan, ASC *qi_ip)
+int	qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128], sport[32] = {0};
+char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128] = {0}, sport[32] = {0};
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
 	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s', peer id [0:%u] = '%.*s'", 
-			$ASCLEN(&qi_ip), $ASC(&qi_ip),
-			$ASCLEN(&speer_id), $ASC(&speer_id));
+			$ASCLEN(&qi_ip), $ASC(qi_ip), $ASCLEN(&speer_id), $ASC(&speer_id));
 
 	strncpy(qilist, $ASCPTR(qi_ip), $ASCLEN(qi_ip));
 
@@ -1181,6 +1183,7 @@ HANDLE	monitor_tid,
 	hMutex;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
+struct timespec now;
 
 #if	0
 	{
@@ -1284,19 +1287,16 @@ HKEY runp_key;
 			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&dir), GetLastError());
 
 	$IFTRACE(trace, __TFAC__ "Directory %.*s was created", $ASC(&dir));
-	
-	/*
-	 * Start downloader process
-	 */	
-	/* Generate Peer Id		*/
-	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "-STLT-%X:%X", rand(), time(NULL));
 
+	/* Generate Peer Id		*/
+	____time(&now);
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "-STLT-%X:%X", now.tv_sec, now.tv_nsec);
+
+	/* Start downloader process	*/	
 	if ( start_downloader_process() != STS$K_SUCCESS )
 		return $LOG(STS$K_FATAL, "Failed to start STM-Downloader");
 
-	/*
-	 * Start monitor of child processes
-	 */
+	/* Start monitor of child processes */
 	if ( (monitor_tid = CreateThread(NULL, 0, child_monitor, NULL, 0, NULL)) == NULL )
 		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
 
