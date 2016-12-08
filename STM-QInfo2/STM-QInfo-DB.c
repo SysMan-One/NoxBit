@@ -21,6 +21,7 @@
 *	26-JUL-2016	RRL	Set exit_flag in case of SQL execution error.
 *	 6-SEP-2016	RRL	Fixed SIGSEGV in the __db_shut	().
 *	15-NOV-2016	RRL	Removed unused diagnostic.
+*	 7-DEC-2016	RRL	Resolved a problem with using SP.
 *
 *--
 */
@@ -60,7 +61,7 @@
 
 extern int	exit_flag;
 
-enum	{QR_CHKAUTH, QR_GETSTREAM, QR_SIGNREQ, QR_ACCTNG, QR_GETSTREAM3};
+enum	{QR_CHKAUTH, QR_GETSTREAM, QR_SIGNREQ, QR_ACCTNG, QR_GETSTREAM3, QR_CHKAUTH2};
 
 #define	PREPARED_SQL_STATEMENT	1
 //#undef	PREPARED_SQL_STATEMENT
@@ -73,6 +74,8 @@ ASC	stmts [] = {
 	{$ASCINI("SELECT uai_acctng(?, ?, ?, ?)")},	/* rc = (uid, cid, sid, <type>);
 							 type = 1: Start, 2: Stop;		*/
 	{$ASCINI("CALL uai_getstream3(?, ?, ?, ?)")},
+	{$ASCINI("CALL uai_chkauth2(?, ?, ?, ?, ?)")},
+
 
 };
 #define	QR_ENDOFLIST ($ARRSZ(stmts))
@@ -191,7 +194,7 @@ int	__db_init	(
 	unsigned	threads
 			)
 {
-unsigned status, on = 1, i, i2, opts = CLIENT_COMPRESS | CLIENT_SSL;
+unsigned status, on = 1, i, i2, opts = 0;// CLIENT_COMPRESS | CLIENT_SSL;
 
 	$LOG(STS$K_INFO, "Client version: %s, thread safe = %d", mysql_get_client_info(), mysql_thread_safe ());
 
@@ -206,7 +209,7 @@ unsigned status, on = 1, i, i2, opts = CLIENT_COMPRESS | CLIENT_SSL;
 		{
 		if ( !(dbctx_arr[i].mysql = mysql_init(NULL)) )
 			break;
-		if ( !i )
+		//if ( !i )
 			$LOG(STS$K_INFO, "Server version: %d", mysql_get_server_version(dbctx_arr[i].mysql));
 
 		mysql_options(dbctx_arr[i].mysql, MYSQL_OPT_RECONNECT, &on);
@@ -803,3 +806,328 @@ MYSQL_STMT *	stmt;
 
 	return	status;
 }
+
+
+/**
+ * @brief __db_chkauth - Authenticate a user by calling SP with uid, nonce, digest.
+ *
+ * @param uid	- UID, longword unsigned
+ * @param nonce	- NoOnce, byte array
+ * @param nonlen- NoOne lengths
+ * @param digest- Digest, byte array
+ * @param diglen- Digest length
+ * @param flags	- User's flags has been retreived from UAF, longword unsigned
+ *
+ * @return - condition code: SS$_NORMAL - on successful checking of the credentials
+ */
+int	__db_chkauth2	(
+		unsigned uid,
+		char *	nonce,
+	unsigned short	nonlen,
+		char *	digest,
+	unsigned short	diglen,
+	unsigned *	flags
+			)
+{
+int	status = SS$_NORMAL, rc = SS$_ABORT, argc, is_null = 0;
+DB_CTX *	dbctx;
+MYSQL_BIND	argv[5];
+MYSQL_RES *	res;
+MYSQL_STMT *	stmt;
+char		snonce[128], sdigest[128];
+
+	/*
+	 * Convert NoOnce and Digest from internal binary representative into the hex string
+	 */
+	nonlen = $BIN2HEX(nonce, snonce, nonlen);
+	diglen = $BIN2HEX(digest, sdigest, diglen);
+
+	/* Declare input & output parameters ... */
+	memset(&argv, 0, sizeof(argv));
+
+	argv[argc = 0].buffer_type =	MYSQL_TYPE_LONG;
+	argv[argc].buffer =		&rc;
+	argv[argc].is_null =		&is_null;
+
+	argv[++argc].buffer_type =	MYSQL_TYPE_LONG;
+	argv[argc].buffer =		flags;
+	argv[argc].is_null =		&is_null;
+
+	argv[++argc].buffer_type =	MYSQL_TYPE_LONG;
+	argv[argc].buffer =		&uid;
+	argv[argc].is_null =		&is_null;
+	argv[argc].is_unsigned		= 1;
+
+	argv[++argc].buffer_type =	MYSQL_TYPE_VARCHAR;
+	argv[argc].buffer =		snonce;
+	argv[argc].buffer_length =	nonlen;
+	argv[argc].is_null =		&is_null;
+
+	argv[++argc].buffer_type =	MYSQL_TYPE_VARCHAR;
+	argv[argc].buffer	=	sdigest;
+	argv[argc].buffer_length =	diglen;
+	argv[argc].is_null =		&is_null;
+
+
+	/* Allocate DB context		*/
+	if ( !(1 & __db_getctx(&dbctx)) )
+		return	$LOG(STS$K_ERROR, "No free DB context!");
+
+#if	PREPARED_SQL_STATEMENT
+	stmt = dbctx->stmt[QR_CHKAUTH2];
+#else
+	if ( !(stmt = mysql_stmt_init(dbctx->mysql)) )
+		return	$LOG(STS$K_ERROR, "stmt_init() : %s", mysql_error(dbctx->mysql));
+
+	if ( mysql_stmt_prepare(stmt, $ASCPTR(&stmts[QR_CHKAUTH2]), $ASCLEN(&stmts[QR_CHKAUTH2])) )
+		return	$LOG(STS$K_ERROR, "stmt_prepare('%.*s') : %s", $ASC(&stmts[QR_CHKAUTH2]), mysql_error(dbctx->mysql));
+#endif
+
+	/*
+	 * Bind local variable to input argument of the SQL' routine
+	 */
+	if ( mysql_stmt_bind_param(stmt, argv) )
+		status = $LOG(STS$K_ERROR, "bind_param(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+	/*
+	 * Execute preparsed SQL statement, check condition
+	 */
+	if ( mysql_stmt_execute(stmt) )
+		status = $LOG(STS$K_ERROR, "execute(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+
+
+	do	{
+		if ( !dbctx->mysql->server_status & SERVER_PS_OUT_PARAMS )
+			{
+			status = $LOG(STS$K_WARN, "No data is returned for UID=%d, execute(dbctx:%08X, stmt:%08X)", uid, dbctx, stmt);
+			continue;
+			}
+
+		if ( ! (res = mysql_stmt_result_metadata(stmt)) )
+			break;
+
+		/*
+		 * We got some result - performs a binding OUTput parameters
+		 * to local variables and fetch it
+		 */
+		if ( mysql_stmt_bind_result(stmt, argv) )
+			status = $LOG(STS$K_ERROR, "bind_result(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+		while ( !(status = mysql_stmt_fetch(stmt)) );
+
+		if ( 0 > status )
+			$LOG(STS$K_ERROR, "fetch(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+		mysql_free_result(res);
+
+		/* more results? -1 = no, >0 = error, 0 = yes (keep looking) */
+		if ( 0 < (status = mysql_stmt_next_result(stmt)) )
+			status = $LOG(STS$K_ERROR, "MySQL Statement errno %d : %s", mysql_stmt_errno(stmt), mysql_stmt_error(stmt));
+
+		} while ( !status );
+
+#if	PREPARED_SQL_STATEMENT
+	if ( mysql_stmt_reset(stmt) )
+#else
+	if ( mysql_stmt_close(stmt) )
+#endif
+		exit_flag = $LOG(STS$K_FATAL, "stmt_reset/close(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
+
+	/* Release DB context		*/
+	if ( !(1 & __db_retctx(dbctx)) )
+		$LOG(STS$K_FATAL, "dbctx:%08X : Cannot release!", dbctx);
+
+	return	rc;
+}
+
+
+
+#if	0
+static void test_error(MYSQL *mysql, int status)
+{
+	if (status)
+		{
+		$LOG(STS$K_ERROR, "Error: %s (errno: %d)", mysql_error(mysql), mysql_errno(mysql));
+		exit(1);
+		}
+}
+static void test_stmt_error(MYSQL_STMT *stmt, int status)
+{
+	if (status)
+		{
+		$LOG(STS$K_ERROR, "Error: %s (errno: %d)", mysql_stmt_error(stmt), mysql_stmt_errno(stmt));
+		exit(1);
+		}
+}
+
+
+
+int	__xx__	(void)
+{
+MYSQL_STMT *	stmt;
+MYSQL_BIND	ps_params[3]; /* input parameter buffers */
+int		int_data[3]; /* input/output values */
+my_bool		is_null[3]; /* output value nullability */
+int status;
+DB_CTX *	dbctx;
+MYSQL *		mysql;
+
+	/* Allocate DB context		*/
+	if ( !(1 & __db_getctx(&dbctx)) )
+		return	$LOG(STS$K_ERROR, "No free DB context!");
+
+	mysql = dbctx->mysql;
+
+	/* set up stored procedure */
+	status = mysql_query(mysql, "DROP PROCEDURE IF EXISTS p1");
+	test_error(mysql, status);
+	status = mysql_query(mysql,
+		"CREATE PROCEDURE p1("
+		" IN p_in INT, "
+		" OUT p_out INT, "
+		" INOUT p_inout INT) "
+		"BEGIN "
+		" SELECT p_in, p_out, p_inout; "
+		" SET p_in = 100, p_out = 200, p_inout = 300; "
+		" SELECT p_in, p_out, p_inout; "
+		"END");
+	test_error(mysql, status);
+	/* initialize and prepare CALL statement with parameter placeholders */
+	stmt = mysql_stmt_init(mysql);
+
+	if (!stmt)
+		{
+		$LOG(STS$K_INFO, "Could not initialize statement\n");
+		exit(1);
+		}
+
+	status = mysql_stmt_prepare(stmt, "CALL p1(?, ?, ?)", 16);
+	test_stmt_error(stmt, status);
+
+	/* initialize parameters: p_in, p_out, p_inout (all INT) */
+	memset(ps_params, 0, sizeof (ps_params));
+	ps_params[0].buffer_type = MYSQL_TYPE_LONG;
+	ps_params[0].buffer = (char *) &int_data[0];
+
+	ps_params[1].buffer_type = MYSQL_TYPE_LONG;
+	ps_params[1].buffer = (char *) &int_data[1];
+
+	ps_params[2].buffer_type = MYSQL_TYPE_LONG;
+	ps_params[2].buffer = (char *) &int_data[2];
+
+	/* bind parameters */
+	status = mysql_stmt_bind_param(stmt, ps_params);
+	test_stmt_error(stmt, status);
+
+	/* assign values to parameters and execute statement */
+	int_data[0]= 10; /* p_in */
+	int_data[1]= 20; /* p_out */
+	int_data[2]= 30; /* p_inout */
+	status = mysql_stmt_execute(stmt);
+	test_stmt_error(stmt, status);
+
+
+	/* process results until there are no more */
+	do {
+	int i;
+	int num_fields; /* number of columns in result */
+	MYSQL_FIELD *fields; /* for result set metadata */
+	MYSQL_BIND *rs_bind; /* for output buffers */
+
+	/* the column count is > 0 if there is a result set */
+	/* 0 if the result is only the final status packet */
+
+
+	num_fields = mysql_stmt_field_count(stmt);
+
+	if (num_fields > 0)
+		{
+		/* there is a result set to fetch */
+		$LOG(STS$K_INFO, "Number of columns in result: %d\n", (int) num_fields);
+
+		/* what kind of result set is this? */
+		$LOG(STS$K_INFO, "Data: ");
+
+		if(mysql->server_status & SERVER_PS_OUT_PARAMS)
+			$LOG(STS$K_INFO, "this result set contains OUT/INOUT parameters\n");
+		else	$LOG(STS$K_INFO, "this result set is produced by the procedure\n");
+
+		MYSQL_RES *rs_metadata = mysql_stmt_result_metadata(stmt);
+		test_stmt_error(stmt, rs_metadata == NULL);
+		fields = mysql_fetch_fields(rs_metadata);
+
+		if ( !(rs_bind = (MYSQL_BIND *) malloc(sizeof (MYSQL_BIND) * num_fields)) )
+			{
+			$LOG(STS$K_INFO, "Cannot allocate output buffers\n");
+			exit(1);
+			}
+
+		memset(rs_bind, 0, sizeof (MYSQL_BIND) * num_fields);
+
+		/* set up and bind result set output buffers */
+		for (i = 0; i < num_fields; ++i)
+			{
+			rs_bind[i].buffer_type = fields[i].type;
+			rs_bind[i].is_null = &is_null[i];
+
+			switch (fields[i].type)
+				{
+				case MYSQL_TYPE_LONG:
+					rs_bind[i].buffer = (char *) &(int_data[i]);
+					rs_bind[i].buffer_length = sizeof (int_data);
+					break;
+
+				default:
+					$LOG(STS$K_ERROR, "ERROR: unexpected type: %d.\n", fields[i].type);
+				exit(1);
+				}
+			}
+
+		status = mysql_stmt_bind_result(stmt, rs_bind);
+		test_stmt_error(stmt, status);
+
+
+		/* fetch and display result set rows */
+		while (1)
+			{
+			status = mysql_stmt_fetch(stmt);
+			if (status == 1 || status == MYSQL_NO_DATA)
+				break;
+
+			for (i = 0; i < num_fields; ++i)
+				{
+				switch (rs_bind[i].buffer_type)
+					{
+					case MYSQL_TYPE_LONG:
+						if (*rs_bind[i].is_null)
+							$LOG(STS$K_INFO, " val[%d] = NULL;", i);
+						else	$LOG(STS$K_INFO, " val[%d] = %ld;", i, (long) *((int *) rs_bind[i].buffer));
+						break;
+
+					default:	$LOG(STS$K_INFO, " unexpected type (%d)\n", rs_bind[i].buffer_type);
+					}
+				}
+
+			$LOG(STS$K_INFO, "\n");
+			}
+
+		mysql_free_result(rs_metadata); /* free metadata */
+		free(rs_bind); /* free output buffers */
+		}
+	else	{
+		/* no columns = final status packet */
+		$LOG(STS$K_INFO, "End of procedure output\n");
+		}
+
+
+		/* more results? -1 = no, >0 = error, 0 = yes (keep looking) */
+		if ( 0 < (status = mysql_stmt_next_result(stmt)) )
+			test_stmt_error(stmt, status);
+		} while ( !status);
+
+
+	mysql_stmt_reset(stmt);
+	exit(1);
+}
+#endif

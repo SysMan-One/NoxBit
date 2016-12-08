@@ -56,6 +56,7 @@
 **	25-JUL-2016	RRL	Added $REMQENT(), __starlet$remqent().
 **	28-JUL-2016	RRL	Added $CMP_STORE_LONG(src, old_val, new_val);
 **	20-NOV-2016	RRL	Added a logic to check that entry is belong (or not) to queue to be inserted in.
+**	 5-DEC-2016	RRL	Added $IFLOG to performs conditional logging, expiremental.
 **
 */
 
@@ -92,6 +93,7 @@ extern "C" {
 
 
 #define	CRLFCRLF	0x0a0d0a0d
+#define	CRLF		"\r\n"
 
 /*
  * A Macro to compute an arrays size in elements at compilation time
@@ -281,8 +283,11 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
 
 #ifdef	_DEBUG
 	#define $LOG(severity, fmt, ...)	starlet$logd(__FAC__, severity, fmt, __MODULE__, __FUNCTION__ , __LINE__ , ## __VA_ARGS__)
+	#define $IFLOG(f, severity, fmt, ...)	f ? starlet$logd(__FAC__, severity, fmt, __MODULE__, __FUNCTION__ , __LINE__ , ## __VA_ARGS__) : severity
 #else
 	#define $LOG(severity, fmt, ...)	starlet$log(__FAC__, severity, fmt, ## __VA_ARGS__)
+	#define $IFLOG(f, severity, fmt, ...)	f ? starlet$logd(__FAC__, severity, fmt, __MODULE__, __FUNCTION__ , __LINE__ , ## __VA_ARGS__)	: severity
+
 #endif
 
 
@@ -593,7 +598,9 @@ ENTRY *	_entleft, * _entright = NULL;
 	 */
 	__starlet$unlockspin(&_que->lock);
 
+#ifndef	WIN32
 	assert(_entright);
+#endif
 
 	return	_entright ? SS$_NORMAL : SS$_ABORT;
 }
@@ -644,8 +651,9 @@ ENTRY *	_entleft = NULL, * _entright;
 
 		_que->head = _entright;
 		}
-
+#ifndef	WIN32
 	assert(_entleft);
+#endif
 
 	*ent	= _entleft;
 	_entleft->left = _entleft->right = NULL;
@@ -662,7 +670,10 @@ ENTRY *	_entleft = NULL, * _entright;
 	 */
 	__starlet$unlockspin(&_que->lock);
 
+#ifndef	WIN32
 	assert(_entleft);
+#endif
+
 
 	return	_entleft ? SS$_NORMAL : SS$_ABORT;
 }
@@ -733,7 +744,10 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 	 */
 	if ( _entleft = entp->left )
 		_entleft->right = entp->right;
+#ifndef	WIN32
 	else	assert ( entp->left );	/* left link can be only on first entry! */
+#endif
+
 
 	if ( _entright= entp->right )
 		_entright->left = entp->left;
@@ -820,7 +834,9 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 
 	if ( _entright= entp->right )
 		_entright->left = _entleft;
+#ifndef	WIN32
 	else assert( entp->right );	/* Right link can be on the last entry ! */
+#endif
 
 	/*
 	 * Put has been found entry at tail of queue
@@ -945,8 +961,8 @@ void	starlet$trace	(const char *fmt, const char *mod, const char *func, unsigned
 		#define $IFTRACE(cond, fmt, ...)	if ( (cond) ) starlet$trace(fmt, __MODULE__, __FUNCTION__, __LINE__ , ## __VA_ARGS__)
 	#endif
 #else
-	#define $TRACE(fmt, ...)	;
-	#define $IFTRACE(fmt, ...)	;
+	#define $TRACE(fmt, ...)	{}
+	#define $IFTRACE(fmt, ...)	{}
 
 #endif
 
@@ -1031,30 +1047,31 @@ unsigned	__starlet$crc32c	(unsigned int crc, const void *buf, size_t buflen);
  *		to a hexadecimal string. It's expected that output buffer is
  *		enought to accept <source_length * 2> characters.
  *
- * @param src	-	An address of source data buffer to convert from
- * @param dst	-	An address of the output buffer to accept hex-string
- * @param len	-	A length of the source data
+ * @param srcbin	-	An address of source data buffer to convert from
+ * @param dsthex	-	An address of the output buffer to accept hex-string
+ * @param srcbinlen	-	A length of the source data
+ *
  * @return	-	A length of the data in the output buffer
  *
  */
 inline	static int __starlet$bin2hex
 		(
-		char * bin,
-		char * hex,
-		unsigned short  len
+		char * srcbin,
+		char * dsthex,
+		unsigned short  srcbinlen
 		)
 {
 unsigned char    l = 0, h = 0;
-int	retlen = len * 2;
+int	retlen = srcbinlen * 2;
 
-	for( ; len; len--, hex += 2, bin++)
+	for( ; srcbinlen; srcbinlen--, dsthex += 2, srcbin++)
 		{
-		h       = (*bin) >> 4;
+		h       = (*srcbin) >> 4;
 		h	&= 0x0F;
-		l       = (*bin) & 0x0F;
+		l       = (*srcbin) & 0x0F;
 
-		*hex    = (h < 10) ? h + '0' : h + 'a' - 10;
-		*(hex+1)= (l < 10) ? l + '0' : l + 'a' - 10;
+		*dsthex    = (h < 10) ? h + '0' : h + 'a' - 10;
+		*(dsthex+1)= (l < 10) ? l + '0' : l + 'a' - 10;
 		}
 
 	return	retlen;
@@ -1254,8 +1271,6 @@ KWDENT *	k = ktbl;
 
 	*kwd = k;
 }
-
-
 
 
 #ifdef	__TRACE__

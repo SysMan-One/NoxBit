@@ -66,6 +66,12 @@
 *				changes to maintain a number of stream consumers, see STMQR_STM.refcnt field.
 *	26-NOV-2016	RRL	Changed mode from "w+" to "a" for T4 stat file.
 *	29-NOV-2016	RRL	Changed _lock(sctxlist_mtx) to _timedlock in trying to find a STM-QInfo hung.
+*	 1-DEC-2016	RRL	Changed logging format according to new Peer Id session's attribute.
+*	 5-DEC-2016	RRL	Added a locking of sctx->lock in _t4_stat ().
+*	 7-DEC-2016	RRL	Added __sessctx.flags field, removed .bcast. Now we don't process authorization requests for StartCID
+*				with UAI$M_BYPASS bit set for the UID.
+*	 8-DEC-2016	RRL	Allow use UID for ordinary user request by switching session from broadcaster to user by
+*				clearing UAI$M_BCASTER bit in the __sessctx.flags.
 *
 *
 *--
@@ -109,7 +115,7 @@
 #endif
 
 #define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
-#define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
+#define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Utilities stuff		*/
 #include	"STM-QInfo.h"
 
@@ -132,8 +138,8 @@ char welcome []  = "StarLet-TV Query Info processor %x0DECBAD1 by StarLet Squad"
 */
 ASC	logfile = {$ASCINI("")},	/* Log file name				*/
 	spool = {$ASCINI("/tmp/")},	/* A directory root to keep accumulated files	*/
-	t4fspec = {0},			/* A file name to accamulate the statistic
-						in T4 format				*/
+	t4fspec = {0},			/* A file name to accamulate the statistic	*/
+					/* in T4 format					*/
 	dbuser,	dbpass, dbaddr, dbname;
 
 unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
@@ -144,8 +150,8 @@ unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
 	dbport = 0,
 	dbthreads = 5,			/* A size of connections pool to DB Server	*/
 	idletmo = 3;			/* A max Idle loops for the client context	*/
-unsigned short	port = STMQR$K_PORT;	/* A TCP port number to listen on		*/
 
+unsigned short	port = STMQR$K_PORT;	/* A TCP port number to listen on		*/
 
 OPTS	optstbl [] = {
 	{$ASCINI("config"),	NULL,	0,			OPTS$K_CONF},
@@ -179,6 +185,13 @@ OPTS	optstbl [] = {
 #define	IO_LENWORD	(1<<3)	/* Expect to read/send buffer length word	*/
 #define	IO_CLOSED	(1<<4)	/* Context is supposed to be closed		*/
 
+/* Definitions has been mapped from the noxbit.def$flags table			*/
+#define	UAI$M_BCASTER	(1<<0)
+#define	UAI$M_AUDIT	(1<<1)
+#define	UAI$M_BYPASS	(1<<2)
+
+
+
 struct	__sessctx	{
 	ENTRY		ioque;	/* Left & Right links in the queue		*/
 
@@ -192,7 +205,7 @@ struct	__sessctx	{
 	pthread_mutex_t	lock;	/* A lock to coordinate an access to the structure's fields */
 
 	unsigned int	uid,
-			bcast;
+			flags;	/* See UAI$M_*					*/
 
 	time_t		lastio,	/* A time stamp of the last I/O operation	*/
 			since ;	/* A time stamp of the last requested TI	*/
@@ -201,7 +214,7 @@ struct	__sessctx	{
 				/* the session					*/
 
 	char	nonce[SHA_DIGEST_LENGTH];
-	char	peer_id [ SHA_DIGEST_LENGTH ];
+	char	peer_id [ SHA_DIGEST_LENGTH ], peer_id_mbz;
 
 	struct sockaddr_in rsock;/* Remote socket				*/
 	unsigned short	boff,	/* An actual length of data in the <buf>	*/
@@ -217,6 +230,9 @@ volatile struct __sessctx *sctxlist = NULL;		/* Global list of all session conte
 pthread_mutex_t	sctxlist_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 QUEUE	iolist = QUEUE_INITIALIZER; /* A list of ready to I/O session contexts	*/
+
+
+pthread_mutexattr_t mattr;
 
 /*
  * EPOLL stuff
@@ -298,10 +314,10 @@ ASC	emptyudata = {0};
 
 	/* <proto>://[<user>:<pass>@]<host[:port]> */
 	if ( !(status = sscanf($ASCPTR(auth), "%31[^:\n]://%255[^/\n]/%255[^\n]", proto, tmp, path)) )
-		return	$LOG(STS$K_ERROR, "Illformed URL, cannot extract proto and host parts");
+		return	$LOG(STS$K_ERROR, "Illformed URL, cannot extract proto and host parts from '%.*s'", $ASC(auth));
 
 	if ( !(status = sscanf(tmp, "%255[^:\n]:%5[0-9^/\n]", host, sport)) )
-		return $LOG(STS$K_ERROR, "Illformed URL, cannot extract host and port parts");
+		return $LOG(STS$K_ERROR, "Illformed URL, cannot extract host and port parts from %s", tmp);
 
 	port = atoi(sport);
 	port = port ? port : 80;
@@ -357,7 +373,7 @@ ASC	emptyudata = {0};
 	static const char	urlfmt [] = "GET /%s"
 			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&udata='%.*s'&sn='%s:%u'&dig='%.*s' HTTP/1.1\r\n"
 			"Host: %s\r\n"
-			"User-Agent: QInfo X-01\r\n\r\n";
+			"User-Agent: QInfo X-35\r\n\r\n";
 
 	status = sprintf(urlreq, urlfmt, path, $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
 		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), diglen, dig, host);
@@ -426,7 +442,7 @@ STMQR_CID *	pcid = NULL;
 	cid = ntohl(cid);
 
 	/*
-	 * Lock changes to the CID/Streams index area , lookup with CID in the index
+	 * Lock changes to the CID/Streams index area, lookup with CID in the index
 	 */
 	if ( status = pthread_rwlock_rdlock (&cidsmtx) )
 		return	$LOG(STS$K_FATAL, "[#%d] pthread_rwlock_rdlock() -> %d, errno = %d", sctx->sd, status, errno);
@@ -439,6 +455,10 @@ STMQR_CID *	pcid = NULL;
 
 	if ( _pstm )
 		{
+		/*
+		 * We found a stream context has been created before, so we simply connect this
+		 * session context to the stream context.
+		 */
 		sctx->pdu.len = 0;
 		sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] %08x CID=%d, ReConnect UID=%d", sctx->sd, _pstm, _pstm->cid, sctx->uid);
 		sctx->pstm = _pstm;
@@ -631,7 +651,7 @@ ILE2	out_items [] = {
 
 /**
  * @brief chkauth - Perform authentication checks of the remote user with has been received
- *	credentials.
+ *	credentials, set the __sessctx.flags field by data from the UAI.
  *
  * @param chan	- Network I/O channel
  * @param nonce	- No Once has been generated at 'iniauth'
@@ -665,11 +685,15 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 	if ( !_uid || !diglen || !ulen || (diglen != SHA_DIGEST_LENGTH) )
 		return	$LOG(STS$K_FATAL, "[#%d] Zero length-credentials is detected", sctx->sd);
 
-	if ( !(1 & __db_chkauth (_uid, sctx->nonce, sizeof(sctx->nonce), digest, diglen)) )
+	if ( !(1 & __db_chkauth2 (_uid, sctx->nonce, sizeof(sctx->nonce), digest, diglen, &sctx->flags)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Invalid login information for UID=%d", sctx->sd, _uid);
 
 	sctx->uid = _uid;
-	memcpy(sctx->peer_id, peer_id, $MIN(sizeof(sctx->peer_id), pidlen));
+
+	if ( pidlen )
+		memcpy(sctx->peer_id, peer_id, $MIN(sizeof(sctx->peer_id), pidlen));
+
+	peer_id[pidlen] = '\0';
 
 	sctx->pdu.len = 0;
 	sctx->pdu.code = STS$K_SUCCESS;
@@ -739,7 +763,7 @@ int	startcid	(
 {
 unsigned status, cid = 0;
 short	cidlen = 0, vtidlen = 0, sidlen = 0, udatalen = 0;
-char	sid [ 64 ];
+char	sid [ 64 + 1];
 ASC	vtid = {0}, udata = {0};
 ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
 			{STMQR$ATTR_VTID, sizeof(vtid.sts), vtid.sts, &vtidlen},
@@ -780,10 +804,13 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 		return	status;
 		}
 
+
+	if ( sctx->flags & UAI$M_BYPASS )
+		$LOG(STS$K_SUCCESS, "[#%d] Bypassing authorization of CID=%d for UID=%d", sctx->sd, cid, sctx->uid);
 	/*
 	 * Is there an Authorization URL has been defined for the stream?
 	 */
-	if ( $ASCLEN(&_pstm->auth) )
+	else if ( $ASCLEN(&_pstm->auth) )
 		{
 		const ASC	r = {$ASCINI("StartCID")};
 
@@ -893,7 +920,7 @@ STMQR_STM * pstm = NULL;
 	sctx->pdu.len = 0;
 	sctx->pdu.code = SS$_NORMAL;
 
-	$IFTRACE(trace, __TFAC__ "UID=%d, CID=%d, udata='%.*s'', Auth='%.*s'", sctx->uid, cid, $ASC(&udata), $ASC( &pstm->auth) );
+	$IFTRACE(trace, __TFAC__ "UID=%d, CID=%d, udata='%.*s, Auth='%.*s'", sctx->uid, cid, $ASC(&udata), $ASC( &pstm->auth) );
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -905,17 +932,16 @@ int	accntng_start	(
 	struct __sessctx *sctx
 			)
 {
-int	status = SS$_NORMAL, sidlen = 0;
+int	status = SS$_NORMAL;
 
 	/*
 	 * Form Acccounting=Start
 	 */
 	if ( sctx && sctx->pstm )
 		{
-		char sid [ 96 ];
+		char sid [ 64 + 1 ];
 
-		sidlen = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
-
+		status  = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
 
 		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, STMQR$ACCT_BSTART)) )
 			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
@@ -931,20 +957,20 @@ int	accntng_stop	(
 	struct __sessctx *sctx
 			)
 {
-int	status = SS$_NORMAL, sidlen = 0;
+int	status = SS$_NORMAL;
 
 	/*
 	 * Form Acccounting=Stop
 	 */
 	if ( sctx && sctx->pstm )
 		{
-		char sid [ 96 ];
+		char sid [ 64 + 1 ];
 
-		sidlen = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
+		status = sprintf(sid, "%d:%s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
 
-		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP)) )
+		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, !(sctx->flags & UAI$M_BCASTER) ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP)) )
 			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Stop error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
-				sctx->sd, !sctx->bcast ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP,
+				sctx->sd, !(sctx->flags & UAI$M_BCASTER) ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP,
 				sctx->uid, sctx->pstm->cid, status, status, sid);
 		else	status = STS$K_SUCCESS;
 		}
@@ -971,7 +997,7 @@ int	status;
 	/*
 	 *  Mark the Stream context as "no publisher"
 	 */
-	if  ( sctx && sctx->pstm && sctx->bcast && (sctx->pstm->pubsess == sctx) )
+	if  ( sctx && sctx->pstm && (sctx->flags & UAI$M_BCASTER) && (sctx->pstm->pubsess == sctx) )
 		{
 		if ( !(status = $CMP_STORE_LONG(&sctx->pstm->pubsess, sctx, 0)) )
 			$LOG(STS$K_WARN, "[#%d] Error releasing of the CID=%d, sctx = %08x, .pstm = %08x, .pubsess = %08x, status = %d ",
@@ -983,18 +1009,21 @@ int	status;
 	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
 		$LOG(STS$K_FATAL, "[#%d] epoll_ctl(%d, EPOLL_CTL_DEL, %d, ... ), errno = %d", sctx->sd, epollfd, sctx->sd, errno);
 
-	status = accntng_stop (sctx);
+	/* Send accounting only for opened UID <> 0 session cotext	*/
+	if ( sctx->uid )
+		{
+		status = accntng_stop (sctx);
 
-
-	$LOG(STS$K_SUCCESS, "[#%d] Closed session for UID=%d (%s:%d)", sctx->sd, sctx->uid,
+		$LOG(STS$K_SUCCESS, "[#%d] Closed session for UID=%d (%.20s@%s:%d)", sctx->sd, sctx->uid, sctx->peer_id,
 					inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
+		}
 
 
 	/*
 	 * Is this user's contexts has been attached to any stream ?
 	 * if so - decrement reference count in the stream structure
 	 */
-	if ( sctx && !sctx->bcast && sctx->pstm && sctx->pstm->refcnt )
+	if ( sctx && !(sctx->flags & UAI$M_BCASTER) && sctx->pstm && sctx->pstm->refcnt )
 		$ATOMIC_DEC(sctx->pstm->refcnt);
 
 	_stmqr$shut(sctx->sd);
@@ -1139,10 +1168,10 @@ int	status;
 			/*
 			 * Registering stream with ContentId by UID
 			 */
-			if ( !sctx->pstm )
+			if ( (sctx->flags & UAI$M_BCASTER) && !sctx->pstm )
 				{
 				if ( 1 & (status = regcid(sctx)) )
-					sctx->bcast = $LOG(STS$K_SUCCESS, "[#%d] RegCID: CID=%d by UID=%d, pstm = %08x, sctx = %08x",
+					status =  $LOG(STS$K_SUCCESS, "[#%d] RegCID: CID=%d by UID=%d, pstm = %08x, sctx = %08x",
 						sctx->sd, sctx->pstm->cid, sctx->uid, sctx->pstm, sctx);
 				else	sctx->pstm = NULL;
 				}
@@ -1161,7 +1190,7 @@ int	status;
 			/*
 			 * Publishing Torrent Info
 			 */
-			if ( sctx->bcast && sctx->pstm )
+			if ( (sctx->flags & UAI$M_BCASTER) && sctx->pstm )
 				status = tiput(sctx);
 			else	{
 				sctx->pdu.len	= 0;
@@ -1173,7 +1202,6 @@ int	status;
 
 			break;
 
-
 		/* Client related requests	*/
 		case	STMQR$REQ_LINKUID:
 			if  ( !(1 & (status = linkuid(sctx))) )
@@ -1182,7 +1210,18 @@ int	status;
 			break;
 
 		case	STMQR$REQ_STARTCID:
-			if ( !sctx->bcast )
+			/*
+			 * If this is a first request of the StartCID (sctx->pstm == NULL) we allow to use this session context
+			 * to ordinary user by clearing 'Broadcaster bit' in the session's flags
+			 */
+			if ( !sctx->pstm && (sctx->flags & UAI$M_BCASTER) )
+				{
+				sctx->flags &= ~UAI$M_BCASTER;
+				$LOG(STS$K_WARN, "[#%d] Broadcaster flag has been cleared for the UID=%d", sctx->sd, sctx->uid);
+				}
+
+
+			if ( !(sctx->flags & UAI$M_BCASTER) )
 				{
 				if  ( !(1 & (status = startcid(sctx))) )
 					$LOG(status, "[#%d] Error processing StartCID for UID=%d, errno = %d", sctx->sd, sctx->uid, errno);
@@ -1200,7 +1239,7 @@ int	status;
 			break;
 
 		case	STMQR$REQ_GETI:
-			if ( sctx->bcast )
+			if ( sctx->flags & UAI$M_BCASTER )
 				{
 				sctx->pdu.len = 0;
 				sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] Ignored illegal GetTI request for UID=%d", sctx->sd, sctx->uid);
@@ -1418,7 +1457,7 @@ struct __sessctx *sctx;
 		/*
 		 * Prepare new session for EPOLL-ing
 		 */
-		if ( status = pthread_mutex_init (&sctx->lock, NULL) )
+		if ( status = pthread_mutex_init (&sctx->lock, &mattr) )
 			{
 			$LOG(STS$K_FATAL, "[#%d] pthread_mutex_init() -> %d, errno = %d", sd, status, errno);
 
@@ -1819,8 +1858,8 @@ time_t	curtime;
 
 		for ( allcount = purgedcount = lockedcount = ucount = bcount = 0, sctx = sctxlist, prev = NULL; !exit_flag && sctx; allcount++ )
 			{
-			ucount += !sctx->bcast;
-			bcount += sctx->bcast;
+			ucount += !(sctx->flags & UAI$M_BCASTER);
+			bcount += (sctx->flags & UAI$M_BCASTER);
 
 			//$IFTRACE(trace, __TFAC__ "%d, prev = %08x, sctx=%08x, .next = %08x, sd=%d", allcount, prev, sctx, sctx->next, sctx->sd);
 
@@ -1842,7 +1881,7 @@ time_t	curtime;
 
 
 			if ( (!(sctx->iostate & IO_CLOSED))
-				&& ((sctx->lastio > curtime) || (sctx->bcast)) )
+				&& ((sctx->lastio > curtime) || (sctx->flags & UAI$M_BCASTER)) )
 				{
 				if ( status = pthread_mutex_unlock(&sctx->lock) )
 					$LOG(STS$K_FATAL,"[#%d] pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", sctx->sd, &sctx->lock, sctx, status, errno);
@@ -1965,10 +2004,14 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 
 
 const char t4hdr [] =	"STM-QInfo - Consumers sessions statistics,\r\n%02d-%02d-%04d,\r\n%02d:%02d:%02d,\r\n",
-	t4rechdr [] =	"$$$ START COLUMN HEADERS $$$\r\n" \
-			"Sample Time\r\nOwner(UID)\r\nContent Id(CID)\r\nConsumers(a number of users)\r\n" \
-			"$$$ END COLUMN HEADERS $$$\r\n",
-	t4rec []  =	"%02d:%02d:%02d, %d, %d, %d\r\n";
+	t4rechdr [] =	"$$$ START COLUMN HEADERS $$$" CRLF \
+			"Sample Date" CRLF \
+			"Sample Time" CRLF \
+			"Owner (UID)" CRLF \
+			"Content Id (CID)" CRLF \
+			"Consumers (count)" CRLF \
+			"$$$ END COLUMN HEADERS $$$" CRLF ,
+	t4rec []  =	"%02d-%02d-%04d, %02d:%02d:%02d, %d, %d, %d" CRLF;
 
 /*
  *
@@ -1995,7 +2038,7 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 		if ( !ftell(t4fout) )
 			{
 			fprintf(t4fout, t4hdr,
-					_tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
+					_tm.tm_mday, _tm.tm_mon + 1, 1900 +_tm.tm_year,
 					_tm.tm_hour, _tm.tm_min, _tm.tm_sec);
 
 
@@ -2012,11 +2055,25 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 
 	for ( sctx = sctxlist; sctx; sctx = sctx->next)
 		{
-		if ( !sctx->bcast || !sctx->pstm || !sctx->pstm->refcnt )
+		/* Don't do anything with has being processing context */
+		if ( status = pthread_mutex_trylock(&sctx->lock) )
 			continue;
 
-		fprintf(t4fout, t4rec, _tm.tm_hour, _tm.tm_min, _tm.tm_sec,
+		if ( !(sctx->flags & UAI$M_BCASTER) || !sctx->pstm || !sctx->pstm->refcnt )
+			{
+			if ( status = pthread_mutex_unlock (&sctx->lock) )
+				$LOG(STS$K_FATAL, "pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", &sctx->lock, sctx, status, errno);
+
+			continue;
+			}
+
+		fprintf(t4fout, t4rec,
+				_tm.tm_mday, _tm.tm_mon + 1, 1900 +_tm.tm_year,
+				_tm.tm_hour, _tm.tm_min, _tm.tm_sec,
 				sctx->pstm->owner, sctx->pstm->cid, sctx->pstm->refcnt);
+
+		if ( status = pthread_mutex_unlock (&sctx->lock) )
+			$LOG(STS$K_FATAL, "pthread_mutex_unlock(%08x) sctx = %08x -> %d, errno = %d", &sctx->lock, sctx, status, errno);
 		}
 
 	if ( status = pthread_mutex_unlock(&sctxlist_mtx) )
@@ -2026,6 +2083,46 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {tmo, 0};
 
 	return	SS$_NORMAL;
 }
+
+
+
+#if	0
+int	__zz__		(void)
+{
+int	status, flags, uid = 316;
+short	nonlen = 0;
+char	nonce [] = "NoOnce$xDECx" ,pass [] ="kukkiwon", buf[512],
+	digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2 + 1];
+SHA_CTX	sha;
+
+	nonlen = sizeof(nonce)  -1;
+
+	/* UID + pwd */
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, buf, sprintf(buf, "%d%s", uid, pass) );
+	SHA1_Final (digest, &sha);
+	status = $BIN2HEX(digest, buf, SHA_DIGEST_LENGTH);
+
+	$IFTRACE(trace, "hash = %.*s", status, buf);
+
+	/* SHA1 (SHA1(UID + pwd) + NoOnce)	*/
+	SHA1_Init(&sha);
+	SHA1_Update (&sha, buf, SHA_DIGEST_LENGTH * 2);
+
+	status = $BIN2HEX(nonce, snonce, nonlen);
+
+	SHA1_Update (&sha, snonce, status);
+	SHA1_Final (digest, &sha);
+
+	status = __db_chkauth2(uid, nonce, nonlen, digest, SHA_DIGEST_LENGTH, &flags);
+
+	$IFTRACE(trace, "UID=%d, pass = %s, status = %d, flags = %08x", uid, pass, status, flags);
+}
+#endif
+
+
+
+
 
 
 int	main (int argc, char **argv)
@@ -2038,9 +2135,6 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 pthread_attr_t tattr;
 struct epoll_event *eventp;
 time_t	now = 0, last = 0;
-
-	status = pthread_attr_init (&tattr);
-	status = pthread_attr_setdetachstate (&tattr, PTHREAD_CREATE_DETACHED);
 
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
@@ -2064,10 +2158,37 @@ time_t	now = 0, last = 0;
 	if ( !(1 & (status = __db_init($ASCPTR(&dbuser), $ASCPTR(&dbpass), $ASCPTR(&dbaddr), dbport, $ASCPTR(&dbname), dbthreads))) )
 		return	status;
 
+	/* Some pthread's stuff initialization ...	*/
+	if ( status = pthread_attr_init (&tattr) )
+		return	$LOG(STS$K_FATAL, "pthread_attr_init() -> %d, errno = %d", status, errno);
+
+	if ( status = pthread_attr_setdetachstate (&tattr, PTHREAD_CREATE_DETACHED) )
+		return	$LOG(STS$K_FATAL, "pthread_attr_setdetachedstate() -> %d, errno = %d", status, errno);
+
+	if ( status = pthread_mutexattr_init (&mattr) )
+		return	$LOG(STS$K_FATAL, "pthread_mutex_init() -> %d, errno = %d", status, errno);
+
+	if ( status = pthread_mutexattr_settype (&mattr, PTHREAD_MUTEX_ERRORCHECK) )
+		return	$LOG(STS$K_FATAL, "pthread_mutex_init() -> %d, errno = %d", status, errno);
+
+	if ( status = pthread_mutex_init (&sctxlist_mtx, &mattr) )
+		return	$LOG(STS$K_FATAL, "pthread_mutex_init() -> %d, errno = %d", status, errno);
+
 
 	/*
-	 *
-	 **/
+	 * Debug stuff, can be removed at any moment w/o notification
+	 */
+#if	0
+	sleep(2);
+
+	while ( 1 )
+		{
+		__zz__();
+
+		sleep(7);
+		};
+#endif
+
 #if	0
 	while ( 1 ){
 
@@ -2080,9 +2201,6 @@ time_t	now = 0, last = 0;
 #endif
 	/*
 	** Initialize EPOLL stuff ...
-	*/
-	/*
-	 * Allocate a memory for CID-stream pair area
 	 */
 	if ( !(events = calloc(sizeof(struct epoll_event), maxevents)) )
 		return	$LOG(STS$K_FATAL, "Cannot allocate %u bytes for area for %d I/O events, errno = %d",
@@ -2147,7 +2265,7 @@ time_t	now = 0, last = 0;
 	  * Start 'simple client' thread for debuging purpose ...
 	  */
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < 1; i++)
 		if ( status = pthread_create(&ctid, 0, simpleclient, 0))
 			return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 #endif
@@ -2210,6 +2328,7 @@ time_t	now = 0, last = 0;
 				continue;
 
 			time(&last);
+
 			_t4_stat ();
 			}
 
@@ -2234,14 +2353,10 @@ time_t	now = 0, last = 0;
 			$LOG(STS$K_FATAL, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
 		}
 
-
-
 	shutdown_session ();
-
 
 	close(epollfd);
 	free(events);
-
 
 	for (i = 0; i < firstfreecid; i++)
 		free(cids[i].stm);

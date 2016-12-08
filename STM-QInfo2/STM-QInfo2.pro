@@ -23,11 +23,11 @@ USERLIB		+=/opt/local/mysql/lib
 
 CONFIG(debug, debug|release) {
 	LIBS		+= -lpthread $$USERLIB/libmysqlclient_r.a -ldl
-	DEFINES	+=_DEBUG=1 __TRACE__=1 MYSQL_DEBUG=1
+	DEFINES		+=_DEBUG=1 __TRACE__=1 MYSQL_DEBUG=1
 } else {
 	#CONFIG		+= -static
 	#LIBS		+= -static -static-libgcc -pthread $$USERLIB/libmysqlclient_r.a -ldl
-	LIBS		+= -pthread $$USERLIB/libmysqlclient_r.a -ldl
+	LIBS		+=  -lpthread $$USERLIB/libmysqlclient_r.a -ldl
 
 	INCLUDEPATH += $$SYSLIB
 	DEPENDPATH += $$SYSLIB

@@ -88,6 +88,7 @@
 *				hard restart!
 *	24-NOV-2016	RRL	Improved error diagnostic, reduced I/O timeout from 13 to 7;
 *				fixed bug with zero file handle (0 - it's STDIN);
+*	 2-DEC-2016	RRL	Improved incomplete write to disk file.
 *
 *
 *--
@@ -234,7 +235,7 @@ OPTS	optstbl [] = {
 	OPTS_NULL
 };
 
-int	iotmo = 7;		/* Global network I/O timeout, sec	*/
+const int	iotmo = 13;		/* Global network I/O timeout, sec	*/
 
 unsigned hashidx;
 char	hash[STMS$K_MAXCHUNKS + 5] [SHA_DIGEST_LENGTH],	/* Piece hashes	*/
@@ -385,13 +386,13 @@ static	short tiprolen = 0;
 	tibuf[retlen++] = 'e';
 	tibuf[retlen++] = 'e';
 
-	if ( retlen != write (fout, tibuf, retlen) )
-		$LOG(STS$K_ERROR, "write(%u bytes) -> %d", retlen, errno);
+	if ( retlen != (status = write (fout, tibuf, retlen)) )
+		$LOG(STS$K_ERROR, "write(%d, %u octets) -> %d, errno = %d", fout, retlen, status, errno);
 
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
 
-	$LOG(STS$K_SUCCESS, "'%s' (fd = %d, %u octets) has been created", tfspec, fout, retlen);
+	//$LOG(STS$K_SUCCESS, "'%s' (fd = %d, %u octets) has been created", tfspec, fout, retlen);
 
 	/*
 	 * Make a copy of the TI, signaling the TIput thread that new TI is ready to send
@@ -535,7 +536,7 @@ void	outparams	(void)
 	$LOG(STS$K_INFO, "keep           = %u sec", keep);
 
 
-	$LOG(STS$K_INFO, "bitrate        = %u bytes per sec", bitrate);
+	$LOG(STS$K_INFO, "bitrate        = %u octets per sec", bitrate);
 	$LOG(STS$K_INFO, "chunksz        = %u octets", chunksz);
 	$LOG(STS$K_INFO, "filesz         = %u octets", filesz);
 
@@ -931,7 +932,7 @@ char	host[256] = {0}, buf[256] = {0};
 		return	$LOG(STS$K_ERROR, "setsockopt(%d) -> %d, errno = %d", *sock, status, errno);
 		}
 
-	return	$LOG(STS$K_SUCCESS, "Linked with multicast group  %s", inet_ntoa(mreq.imr_multiaddr));
+	return	$LOG(STS$K_SUCCESS, "[#%d] Linked with multicast group  %s", *sock, inet_ntoa(mreq.imr_multiaddr));
 }
 
 
@@ -1007,8 +1008,9 @@ int	stream2file	(
 {
 static	int fout = -1;	/* don't use 0 - it's STDIN file number */
 static unsigned filelen = 0, chunklen = 0;
-static	struct timespec stime = {0,0}, etime = {0,0};
-unsigned restbytes = 0, status;
+static	struct timespec stime = {0, 0}, etime = {0, 0};
+unsigned restbytes = 0;
+int	status, count;
 static	SHA_CTX sha1;
 
 
@@ -1017,7 +1019,7 @@ static	SHA_CTX sha1;
 		/*
 		 * Save a timestamp of begining recording ...
 		 */
-		clock_gettime(CLOCK_MONOTONIC_RAW, &stime);
+		clock_gettime(CLOCK_REALTIME, &stime);
 
 		/*
 		 * Construct file name, open file, reset byte writtent counter
@@ -1043,7 +1045,7 @@ static	SHA_CTX sha1;
 
 		chmod(sfspec, fileprot);
 
-		$LOG(STS$K_SUCCESS, "'%s' (fd = %d) has been opened for writting", sfspec, fout);
+		//$LOG(STS$K_SUCCESS, "'%s' (fd = %d) has been opened for writting", sfspec, fout);
 
 		/*
 		 * Initialize/Reset SHA1 context
@@ -1063,7 +1065,7 @@ static	SHA_CTX sha1;
 		 * Add last source portion in the current hash
 		 */
 		if ( !SHA1_Update (&sha1, src, srclen - restbytes) )
-			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", srclen - restbytes);
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", srclen - restbytes);
 
 		/*
 		 * Store hash of the current piece
@@ -1093,11 +1095,11 @@ static	SHA_CTX sha1;
 			return	$LOG(STS$K_ERROR, "SHA_Init()", 1);
 
 		if ( !SHA1_Update (&sha1, src + srclen - restbytes, restbytes) )
-			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", restbytes);
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", restbytes);
 		}
 	else	{
 		if ( !SHA1_Update (&sha1, src, srclen) )
-			return	$LOG(STS$K_ERROR, "SHA_Update(%u bytes)", srclen);
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", srclen);
 
 		chunklen += srclen;
 		}
@@ -1108,15 +1110,30 @@ static	SHA_CTX sha1;
 	 */
 	filelen += srclen;
 
-	if ( srclen != write (fout, src, srclen) )
-		return	$LOG(STS$K_ERROR, "write(%u bytes) -> %d", srclen, errno);
+
+	for ( count; (count < 13) && srclen; count++ )
+		{
+		/*
+		 * We discover a problerm with incomplete writting buffer with errno = 0
+		 * so, we need to retry a wrtote a rest of data in the buffer
+		 */
+		if ( 0 > (status = write (fout, src, srclen)) )
+			return	$LOG(STS$K_ERROR, "write(%d, %u octets) -> %d, errno = %d", fout, srclen, status, errno);
+		else if ( status == srclen )
+			break;
+
+		$LOG(STS$K_WARN, "wrote(%d, %u octets) -> %d octets, errno = %d", fout, srclen, status, errno);
+
+		src	+= status;
+		srclen	-= status;
+		}
 
 	/*
 	 * We switching to a next file in 2 case: videofragment duration or a number of hash-es
 	 */
 	if ( hashidx < STMS$K_MAXCHUNKS )
 		{
-		clock_gettime(CLOCK_MONOTONIC_RAW, &etime);
+		clock_gettime(CLOCK_REALTIME, &etime);
 		if ( (etime.tv_sec - stime.tv_sec) < filedt )
 			return	STS$K_SUCCESS;
 		}
@@ -1126,7 +1143,7 @@ static	SHA_CTX sha1;
 	 *
 	 */
 	if ( !SHA1_Final (hash[hashidx], &sha1) )
-		return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
+		$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
 
 	/*
 	 * Close current file, we will start recording a new file
@@ -1134,7 +1151,7 @@ static	SHA_CTX sha1;
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
-	$LOG(STS$K_SUCCESS, "'%s' (fd = %d, %u octets, pieces = %u) has been created", sfspec, fout, filelen, hashidx);
+	//$LOG(STS$K_SUCCESS, "'%s' (fd = %d, %u octets, pieces = %u) has been created", sfspec, fout, filelen, hashidx);
 
 
 	fout = -1;
@@ -1226,7 +1243,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			else if( !(pfd.revents & POLLIN) )
 				{
 				$LOG(STS$K_ERROR, "pool(%d) -> revents = %08x", pfd.fd, pfd.revents);
-				$LOG(STS$K_WARN, "Did not get stream data in %d seconds, attempt %d/%d ...", idleloops+1, iotmo);
+				$LOG(STS$K_WARN, "Did not get stream data in %d seconds, attempt %d/%d ...", iotmo, idleloops, iotmo);
 				continue;
 				}
 
@@ -1240,12 +1257,12 @@ struct pollfd pfd = {0, POLLIN, 0};
 				}
 			else if ( !status )
 				continue;
-//			else	$IFTRACE(trace, __TFAC__ "Got %u bytes", status);
+//			else	$IFTRACE(trace, __TFAC__ "Got %u octets", status);
 
 
 			if ( !(1 & stream2file(buf, status)))
 				{
-				exit_flag = $LOG(STS$K_FATAL, "stream2file(%u bytes)", status);
+				exit_flag = $LOG(STS$K_FATAL, "stream2file(%u octets)", status);
 				break;
 				}
 
@@ -1602,6 +1619,9 @@ pid_t pid = 0, sid = 0;
 	/*
 	 * Establishning a signals handler
 	 */
+	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+
+
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
@@ -1637,6 +1657,7 @@ pid_t pid = 0, sid = 0;
 	while ( !exit_flag )
 		{
 		purger();
+
 		/*
 		 * Sleep for chunk delta time
 		 */
