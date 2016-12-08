@@ -63,6 +63,7 @@
  *				added to log peer id.
  *	 1-DEC-2016	RRL	Added /PEER_ID=<peer_id option string>;
  *	 2-DEC-2016	RRL	Improved Peer Id generation, fixed diagnostic messages.
+ *	 8-DEC-2016	RRL	Correct alerts setting for session to produce a more extensible diagnostics.
  *				
  *
  *--
@@ -244,7 +245,7 @@ DWORD WINAPI read_pipe(void *arg)
 {
 DWORD status, bytes;
 char *tmp;
-CID cid_info;
+CID	cid_info;
 
 	$LOG(STS$K_INFO, "Waiting for first CID ...");
 
@@ -337,7 +338,7 @@ CID cid_info;
  *	NONE
  *
  */
-int purge_files()
+int	purge_files	(void)
 {
 int status = 0, i = 0;
 char	buf[MAX_PATH], FileMask[MAX_PATH];
@@ -364,10 +365,8 @@ FILETIME ft;
 			UnixTimeToFileTime(now - keep, &ft);
 
 			if ( CompareFileTime(&ft, &fspec.ftLastWriteTime) >= 0 )
-			{
 				if ( !DeleteFile(buf) && (ERROR_SHARING_VIOLATION != (status = GetLastError())) )
 					$LOG (STS$K_ERROR, "DeleteFile('%s') : errno = %d", buf, status);
-			}
 		}
 		while ( FindNextFile(hFind, &fspec) && !exit_flag );
 	}
@@ -395,7 +394,7 @@ FILETIME ft;
  *	NONE
  *
  */
-int purge_torrents()
+int	purge_torrents	(void)
 {
 std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
@@ -454,7 +453,7 @@ std::vector<libtorrent::peer_info> peers;
  *
  *--
  */
-int qi_auth (CID *cid_info)
+int	qi_auth	(CID *cid_info)
 {
 int  status, i, chan = 0, port = 0, uid = 0;
 STMQR_PDU pdu;
@@ -491,11 +490,11 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
 
-		if ( (status = _stmqr$connect(&chan, addr, port, port)) == STS$K_SUCCESS )
+		if ( !(1 & (status = _stmqr$connect(&chan, addr, port, port))) )
 			break;
 	}
 
-	if ( status != STS$K_SUCCESS ) 
+	if ( !(1 & status) ) 
 		return status;
 
 	cid_info->chan = chan;
@@ -507,7 +506,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	*  Welcome message - its a just welcome message , no more
 	*  NoNonce - it's has been randomly generated sequence of octets
 	*/
-	if ( (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu))) != STS$K_SUCCESS )
+	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return $LOG(STS$K_FATAL, "Error reading 'welcome', status = %d, errno = %d", status, errno);
 
 	status = _stmqr$pdu2ile(&pdu, in_items);
@@ -625,7 +624,7 @@ ILE2  out [] = {{STMQR$ATTR_CID, sizeof(cid), (char *)&cid}, $ILENULL};
 
 	pdu.code = STMQR$REQ_STARTCID;
 
-	if ( (status = _stmqr$send_pdu(chan, &pdu)) != STS$K_SUCCESS )
+	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
 		return status;
 	
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
@@ -703,7 +702,7 @@ std::list<CID>::iterator pcid, oldpcid;
 			/* If channel is 0 - connect and login at QI server */
 			if ( !pcid->chan )
 			{
-				if ( qi_auth(&(*pcid)) != STS$K_SUCCESS )
+				if ( !(1 & (qi_auth(&(*pcid)))) )
 				{
 					$LOG(STS$K_ERROR, "Authentication to QI failed");				
 
@@ -712,7 +711,7 @@ std::list<CID>::iterator pcid, oldpcid;
 
 					continue;
 				}
-				else if ( start_cid(pcid->chan, pcid->cid) != STS$K_SUCCESS )
+				else if ( !(1 & start_cid(pcid->chan, pcid->cid)) )
 				{
 					$LOG(STS$K_INFO, "[#%d] Error Start CID=%d.", pcid->chan, pcid->cid);
 
@@ -795,7 +794,6 @@ struct timespec now;
 	}
 #endif
 
-
 	/*
 	 * Process command line arguments
 	 */
@@ -827,7 +825,7 @@ struct timespec now;
 		{
 		s.set_alert_mask (alert::error_notification
 			| alert::peer_notification
-			//| alert::port_mapping_notification
+			| alert::port_mapping_notification
 			| alert::storage_notification
 			| alert::tracker_notification
 			| alert::debug_notification
@@ -839,7 +837,9 @@ struct timespec now;
 			//| alert::stats_notification
 			);
 		}
+	else	s.set_alert_mask (alert::error_notification);
 
+	/* We don't need consume resources for high latency facilities	*/
 	s.stop_dht();
 	s.stop_lsd ();
 
@@ -848,7 +848,7 @@ struct timespec now;
 
 	s.listen_on(std::make_pair(port_min, port_max), ec);
 	if ( ec.value() != 0 )
-		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
+		return $LOG(STS$K_FATAL, "Error while starting session : %s", ec.message().c_str());
 
 	session_settings settings = s.settings();
 	
@@ -888,7 +888,7 @@ struct timespec now;
 	settings.active_downloads = 16;
 	settings.active_seeds = 2*16;
 
-	settings.upnp_ignore_nonrouters = false;	 
+	settings.upnp_ignore_nonrouters = true;	 
 
 	s.set_settings(settings);
 
@@ -905,7 +905,7 @@ struct timespec now;
 	}
 
 
-	$LOG(STS$K_SUCCESS, "Start listening on port: %d, peer id  = '%.*s'", s.listen_port (), $ASC(&speer_id));
+	$LOG(STS$K_INFO, "Start listening on port: %d, peer id  = '%.*s', agent = '%s'", s.listen_port (), $ASC(&speer_id), settings.user_agent.c_str());
 
 	/*
 	 * Launch thread which receive content_ids from pipe
