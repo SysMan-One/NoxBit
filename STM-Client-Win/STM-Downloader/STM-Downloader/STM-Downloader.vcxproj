@@ -142,7 +142,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\STM-QInfo2;C:\Devel\OpenSSL-Win32\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Devel\boost_1_59_0;C:\Devel\libtorrent-rasterbar-1.0.7\include;C:\Works\Demos\Streaming-System;C:\Works\Demos\Streaming-System\STM-QInfo2;C:\Devel\OpenSSL-Win64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeaderOutputFile>$(IntDir)$(TargetName).pch</PrecompiledHeaderOutputFile>
     </ClCompile>
     <Link>
