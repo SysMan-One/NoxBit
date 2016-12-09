@@ -38,7 +38,7 @@
  *	 8-NOV-2016	RRL	Correct diagnostic message.
  *	22-NOV-2016	RRL	Added shutdown() (before closesocket()) into the send_ans() to prevent destroy has been sent data.
  *	 1-DEC-2016	RRL	Added generation of the PEER_ID.
- *	 2-DEC-2016	RRL	Improved uniqy Peer Id generation to fixing:
+ *	 2-DEC-2016	RRL	Improved unique Peer Id generation to fixing:
  *				02-12-2016 14:07:49.296 0x118C %DWNLD-I: 614: peer_disconnected_alert 
  *				'3577---1480676806.dat peer (46.32.66.199:53148, libtorrent 1.0.0) disconnecting: [libtorrent error] duplicate peer-id'
  *				
@@ -287,7 +287,7 @@ int exit_flag = 0;				/* Global working flag						*/
 /*
  * Output usage syntactics
  */
-int usage ()
+int usage()
 {
 	puts(_usage);
 	return STS$K_WARN;
@@ -530,7 +530,7 @@ int len;
  *
  *--
  */
-DWORD WINAPI child_monitor (void *arg)
+DWORD WINAPI child_monitor(void *arg)
 {
 DWORD dTimeout = 2000, status = 0, DloaderKillTime = 0;
 int i, dwld_rest_count = 0;
@@ -691,7 +691,7 @@ int i, dwld_rest_count = 0;
  *      otherwise launch child process STM-Agent with specific content_id (channel id)
  *
  *  INPUT:
- *      hProc[out]	 -	Here will be stored Handle of started Agent process
+ *      hProc[out]	-	Here will be stored Handle of started Agent process
  *      client_sock[in]	-	socket descriptor of new connected client
  *	remote		-	contains IP and port of connected VT
  *	agent_type	-	STM-Agent for TV streams, STM-Movie - for archive/movie stream
@@ -762,21 +762,17 @@ int len;
  *++
  *
  *  DESCRIPTION:
- *      Check if STM-Agent process with specific content_id is stared and add new content_id to queue (using Named Pipe)
- *      otherwise launch child process STM-Agent with specific content_id (channel id)
+ *      Parse received HTTP Get request from any VT
  *
  *  INPUT:
- *      hProc[out]	 -	Here will be stored Handle of started Agent process
- *      client_sock[in]	-	socket descriptor of new connected client
- *		remote		-	contains IP and port of connected VT
- *		agent_type	-	STM-Agent for TV streams, STM-Movie - for archive/movie stream
- *		start_pos	-	start file reading position
+ *      client_sock[in]	-	VT session socket descriptor
+ *      buf[in]		-	HTTP request need to be parsed
  *
  *  OUTPUT:
- *		hProc[out]	 -	Here will be stored Handle of started Agent process
+ *	NONE
  *
  *  RETURN VALUE:
- *		Status code (See StarLet.h -> Logging facility (STS$K codes)
+ *	Status code (See StarLet.h -> Logging facility (STS$K codes)
  *
  *--
  */
@@ -907,7 +903,7 @@ char tmp[255], *ptr, param[255];
  *
  *--
  */
-int qi_auth (int *pchan, ASC *qi_ip)
+int qi_auth(int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -1039,7 +1035,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return status;
 
-	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
+	//$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
 	return pdu.code;
@@ -1068,7 +1064,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int qi_req (int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
+int qi_req(int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
 {
 int status = 0;
 STMQR_PDU pdu;
@@ -1077,6 +1073,8 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 		{STMQR$ATTR_VTID, $ASCLEN(&vtid), $ASCPTR(&vtid)},
 		{STMQR$ATTR_UDATA, $ASCLEN(&udata), $ASCPTR(&udata)},
 		$ILENULL};
+
+	
 
 	/*
 	 * StartCID / LinkUID
@@ -1093,7 +1091,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 
 	status = pdu.code;
 
-	$LOG(STS$K_INFO, " <-Answer: code = %08x", status);
+	$LOG(STS$K_INFO, "<-Answer: code = %08x", status);
 	
 	return status;
 }
@@ -1115,7 +1113,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
  *	Status code (not from StarLet.h)
  *--
  */
-int main (int argc, char* argv[])
+int main(int argc, char* argv[])
 {
 struct sockaddr_in remote;					
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
@@ -1138,7 +1136,27 @@ struct timespec now;
 	status++;
 	}
 
-#endif
+	{	
+		char *args, *arg; int client_sock = 56, cid = 3574;
+		/* Allocate memory for socket descriptor and cid */
+		args = (char*)malloc(2*sizeof(int));
+		memcpy(args, &client_sock, sizeof(int));
+		memcpy(&args[sizeof(int)], &cid, sizeof(int));
+
+		cid = 0;
+		arg = args;
+		chan = *(int*)arg;
+		cid = (int)((char*)arg)[sizeof(int)];
+
+		memcpy(&chan, arg, sizeof(int));
+		char *tmp = (char*)arg;
+
+		memcpy(&cid, &tmp[sizeof(int)], sizeof(int));
+
+		free(args);
+	}
+
+#endif	
 	
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
