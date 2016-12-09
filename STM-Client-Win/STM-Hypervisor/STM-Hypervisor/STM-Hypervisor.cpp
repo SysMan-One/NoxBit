@@ -287,7 +287,7 @@ int exit_flag = 0;				/* Global working flag						*/
 /*
  * Output usage syntactics
  */
-int usage()
+int usage ()
 {
 	puts(_usage);
 	return STS$K_WARN;
@@ -312,7 +312,7 @@ int usage()
  *
  *--
  */
-int create_and_listen(int *sock, unsigned int port)
+int create_and_listen (int *sock, unsigned int port)
 {
 struct sockaddr_in local;       /* server socket address structure  */
 char on = 1;
@@ -383,7 +383,7 @@ WSADATA WsaData;
  *
  *--
  */
-int send_ans(int client_sock, int code)
+int send_ans (int client_sock, int code)
 {
 int status = STS$K_SUCCESS, len;
 
@@ -422,7 +422,7 @@ int status = STS$K_SUCCESS, len;
  *
  *--
  */
-int start_downloader_process()
+int start_downloader_process ()
 {
 int status;
 STARTUPINFO si;
@@ -530,7 +530,7 @@ int len;
  *
  *--
  */
-DWORD WINAPI child_monitor(void *arg)
+DWORD WINAPI child_monitor (void *arg)
 {
 DWORD dTimeout = 2000, status = 0, DloaderKillTime = 0;
 int i, dwld_rest_count = 0;
@@ -705,7 +705,7 @@ int i, dwld_rest_count = 0;
  *
  *--
  */
-int start_streamer_process(HANDLE *hProc, int client_sock, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
+int start_streamer_process (HANDLE *hProc, int client_sock, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
 {
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
@@ -776,7 +776,7 @@ int len;
  *
  *--
  */
-int parse_request(int client_sock, char* buf, int len)
+int parse_request (int client_sock, char* buf, int len)
 {
 int i;
 char tmp[255], *ptr, param[255];
@@ -903,7 +903,7 @@ char tmp[255], *ptr, param[255];
  *
  *--
  */
-int qi_auth(int *pchan, ASC *qi_ip)
+int qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status = 0, i, chan = 0, port = 0;
 struct sockaddr_in  lsock;
@@ -1064,7 +1064,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int qi_req(int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
+int qi_req (int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
 {
 int status = 0;
 STMQR_PDU pdu;
@@ -1113,7 +1113,7 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
  *	Status code (not from StarLet.h)
  *--
  */
-int main(int argc, char* argv[])
+int main (int argc, char* argv[])
 {
 struct sockaddr_in remote;					
 int	len, sock, client_sock = 0, i, status = 0, chan, uid = 0;
