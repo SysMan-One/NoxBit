@@ -21,6 +21,7 @@ USERLIB		= /usr/local/lib
 
 CONFIG(debug, debug|release) {
 	LIBS		+= -lpthread -lboost_system -ltorrent-rasterbar
+	DEFINES	+= _DEBUG=1 __TRACE__=1
 } else {
 	CONFIG		+= -static
 	LIBS		+= -static -static-libgcc -pthread

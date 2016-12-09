@@ -44,6 +44,7 @@
 **	24-NOV-2016	RRL	Added flushing of file buffers at 15 seconds interval in the __starlet$rewindlogfile ();
 **				added a logic to __starlet$readconfig () and __starlet$getparams () to recognize shortened keywords.
 **	24-NOV-2016	RRL	Rollback changes related to allow abbreviation.
+**	 5-DEC-2016	RRL	Correct hex digits output.
 **
 **
 */
@@ -134,7 +135,7 @@ OPTS	*optp;
 				break;
 
 			case	OPTS$K_INT:
-				$LOG(STS$K_INFO, "%.*s = %d (0x0x%X)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
+				$LOG(STS$K_INFO, "%.*s = %d (0x%X)", $ASC(&optp->name), *((int *) optp->ptr), *((int *) optp->ptr));
 				break;
 
 			case	OPTS$K_STR:

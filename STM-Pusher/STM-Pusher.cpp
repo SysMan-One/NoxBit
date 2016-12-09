@@ -23,11 +23,6 @@
 *
 *  Usage:
 *	$STM-Pusher <options list>
-* 		-spool=./
-		-trace
-		-seeder
-		-rescan=13
-*
 *
 *  Modification history:
 *
@@ -53,6 +48,10 @@
 *	15-SEP-2016	RRL	Some code cleanuping, correct logic bug in the sig_handler () of switching TRACE mode.
 *	24-OCT-2016	RRL	Added configurable options for TCP/UDP ports range: portmin, portmax.
 *	14-NOV-2016	RRL	Added a logic to restart process due some memory leacking problem.
+*	28-NOV-2016	RRL	Changed to settings (min_memory_usage());
+*	29-NOV-2016	RRL	Added /MAX_UP /MAX_CONN options.
+*	 5-DEC-2016	RRL	Some code reorganazing.
+*	 8-DEC-2016	RRL	Increased restart interval from 7200 second to 2 * 7200.
 *
 *--
 */
@@ -95,9 +94,9 @@
 #pragma GCC diagnostic ignored  "-Wwrite-strings"
 #endif
 
-
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
+
 #define		__FAC__	"STMPUSH"
 #define		__TFAC__ __FAC__ ": "
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
@@ -108,16 +107,24 @@
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
 #define	STMS$K_PORTMIN	6881	/* A port range is supposed to be used as main port of the	*/
-#define	STMS$K_PORTMAX	6900	/* STM-Pusher							*/
+#define	STMS$K_PORTMAX	6889	/* STM-Pusher							*/
 
-ASC		flog = {$ASCINI("")},	/* Log file name				*/
+ASC		flog = {$ASCINI("")},	/* Log file name			*/
 				/* A directory root to keep accumulated files	*/
+		t4fspec = {0},	/* A file name to accamulate the statistic in T4 format		*/
+
 		spool = {$ASCINI("/tmp/")};
 
 unsigned	trace = 0,	/* Produce extensible diagnostic output		*/
+
+		max_up = -1,	/* Sets the maximum number of peers that's unchoked at the same time on this torrent. */
+		max_conn = -1,	/* Sets the maximum number of connection this torrent will open.*/
+
 		portmin = STMS$K_PORTMIN,
 		portmax = STMS$K_PORTMAX,
-		logsize = 0;	/* A limit log file size in octets		*/
+
+		logsize = 0,	/* A limit log file size in octets		*/
+		logging = 1;	/* /[NO]LOGGING					*/
 
 time_t		rescan = 13,	/* An interval to rescan .torrent files		*/
 		keep = 120;	/* Remove files oldest than <keep> seconds	*/
@@ -140,6 +147,11 @@ OPTS	optstbl [] = {
 
 		{$ASCINI("keep"),	&keep, 0,		OPTS$K_INT},
 
+		{$ASCINI("max_up"),	&max_up, 0,		OPTS$K_INT},
+		{$ASCINI("max_conn"),	&max_conn, 0,		OPTS$K_INT},
+
+		{$ASCINI("t4"),		&t4fspec, sizeof(t4fspec.sts),		OPTS$K_STR},
+
 		OPTS_NULL	/* EOL	*/
 };
 
@@ -153,7 +165,7 @@ bool yes(libtorrent::torrent_status const&) { return true; }
 
 
 /*
- * Description: initiali scan a 'spool' directory for .torrent files, load-up it,
+ * Description: initialy scan a 'spool' directory for .torrent files, load-up it,
  *	start monitoring for file events to catch new .torrent file and start recsaning/reload on this event.clear
  *
  * Implicit input:
@@ -217,10 +229,17 @@ struct pollfd pfd = {0, POLLIN, 0};
 		 * Initalize a new torrent object
 		 */
 		add_torrent_params tp;
+
 		tp.save_path = $ASCPTR(&spool);
 		tp.name = $ASCPTR(&spool);
 		tp.name += dent->d_name;
+
 		tp.flags = add_torrent_params::flag_seed_mode;
+		tp.flags |= add_torrent_params::flag_upload_mode;
+
+		tp.max_connections = max_conn;
+		tp.max_uploads = max_up;
+
 		//tp.flags |= add_torrent_params::flag_super_seeding;
 		//tp.flags |= add_torrent_params::flag_upload_mode;
 //		tp.flags |= add_torrent_params::flag_duplicate_is_error;
@@ -293,14 +312,11 @@ struct pollfd pfd = {0, POLLIN, 0};
 				tp.name = $ASCPTR(&spool);
 				tp.name += event->name;
 
-				tp.flags = 0;
-
-				//tp.flags = add_torrent_params::flag_update_subscribe | add_torrent_params::flag_auto_managed;
-				//tp.flags |= add_torrent_params::flag_auto_managed;
-				tp.flags |= add_torrent_params::flag_seed_mode;
-				//tp.flags |= add_torrent_params::flag_super_seeding;
+				tp.flags = add_torrent_params::flag_seed_mode;
 				tp.flags |= add_torrent_params::flag_upload_mode;
-				//tp.flags |= add_torrent_params::flag_duplicate_is_error;
+
+				tp.max_connections = max_conn;
+				tp.max_uploads = max_up;
 
 				/*
 				* Load torrent's intormation from a given file
@@ -318,7 +334,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 				s.add_torrent(tp, ec);
 				if ( ec )
 					$LOG(STS$K_FATAL, "add_torrent('%s') -> %s", tp.name.c_str (), ec.message().c_str());
-				else	$IFTRACE(trace, __TFAC__  "Loaded'%s'", tp.name.c_str ());
+				else	$IFTRACE(trace, __TFAC__  "Loaded '%s'", tp.name.c_str ());
 				}
 			}
 		}
@@ -332,14 +348,13 @@ struct pollfd pfd = {0, POLLIN, 0};
 	return	NULL;
 }
 
-int	show_peers(torrent_handle &h)
+int	show_peers(torrent_handle &th)
 {
 std::vector<libtorrent::peer_info> peers;
 error_code ec;
 int	i = 0;
 
-	h.get_peer_info(peers);
-
+	th.get_peer_info(peers);
 
 	for (std::vector<peer_info>::const_iterator p = peers.begin(); p != peers.end(); p++, i++)
 		{
@@ -369,6 +384,80 @@ int	i = 0;
  * Return:
  *	NONE
  */
+
+
+const char t4hdr [] =	"STM-Pusher - Torrents statistics,\r\n%02d-%02d-%04d,\r\n%02d:%02d:%02d,\r\n",
+	t4rechdr [] =	"$$$ START COLUMN HEADERS $$$" CRLF \
+			"Sample Date" CRLF \
+			"Sample Time" CRLF \
+			"TTH" CRLF \
+			"CID" CRLF \
+			"Uploaded (octets)" CRLF \
+			"Peers (count)" CRLF \
+			"Seeds (count)" CRLF \
+			"Complete (count)" CRLF \
+			"Uploads (count)"  CRLF \
+			"$$$ END COLUMN HEADERS $$$" CRLF ,
+	t4rec []  =	"%02d-%02d-%04d, %02d:%02d:%02d, %40.40s, %d, %d, %d, %d, %d, %d\r\n";
+
+
+/*
+ *
+ */
+
+#ifndef	SHA_DIGEST_LENGTH
+	#define	SHA_DIGEST_LENGTH	20
+#endif
+int	_t4_stat	(torrent_status &ts)
+{
+static	FILE	*t4fout = NULL;
+struct tm _tm;
+struct timespec now;
+char	stth[2*SHA_DIGEST_LENGTH + 1];
+int	cid = 0;
+
+	if ( !$ASCLEN(&t4fspec) )
+		return	SS$_NORMAL;
+
+	clock_gettime(CLOCK_REALTIME, &now);
+	localtime_r((time_t *)&now, &_tm);
+
+	if ( !t4fout )
+		{
+		if ( !(t4fout = fopen($ASCPTR(&t4fspec), "a")) )
+			return $LOG(STS$K_ERROR, "Error open T4 file '%.*s', errno = %d.", $ASC(&t4fspec), errno);
+
+		/* Skip writting of the file header for existen file */
+		if ( !ftell(t4fout) )
+			{
+			fprintf(t4fout, t4hdr,
+					_tm.tm_mday, _tm.tm_mon + 1, 1900 + _tm.tm_year,
+					_tm.tm_hour, _tm.tm_min, _tm.tm_sec);
+
+			fprintf(t4fout, t4rechdr);
+
+			fflush(t4fout);
+			}
+		}
+
+	if ( !ts.total_upload )
+		return	SS$_NORMAL;
+
+	__starlet$bin2hex ((char *) &ts.info_hash[0], stth, SHA_DIGEST_LENGTH);
+
+	sscanf(ts.name.c_str (), "%d", &cid);
+
+	fprintf(t4fout, t4rec,
+			_tm.tm_mday, _tm.tm_mon + 1, 1900 + _tm.tm_year,
+			_tm.tm_hour, _tm.tm_min, _tm.tm_sec,
+			stth, cid, ts.total_upload, ts.num_peers, ts.num_seeds, ts.num_complete, ts.num_uploads);
+
+	fflush(t4fout);
+
+	return	SS$_NORMAL;
+}
+
+
 void	unloader	(void)
 {
 int	i = 0;
@@ -405,7 +494,7 @@ char	fspec[NAME_MAX];
 		$IFTRACE(trace, __TFAC__  "<<<<<<<<<<<<<<<<<<<<<<<<<<< End of dump of peer table");
 #endif
 
-		torrent_status st = th->status(torrent_handle::query_save_path | torrent_handle::query_name);
+		torrent_status ts = th->status(torrent_handle::query_save_path | torrent_handle::query_name);
 
 #if	0
 		$IFTRACE(trace, __TFAC__ "[#%03.3u]: name = '%s', total_upload = %u, all_time_upload = %u, num_connections = %u, num_seeds = %u,"\
@@ -421,9 +510,13 @@ char	fspec[NAME_MAX];
 		/*
 		 * Query 'stat block' for the data file of the torrent
 		 */
-		sprintf(fspec, "%s%s", st.save_path.c_str (), st.name.c_str ());
+		sprintf(fspec, "%s%s", ts.save_path.c_str (), ts.name.c_str ());
+
 		if ( stat(fspec, &sb) )
 			{
+			if ( $ASCLEN(&t4fspec) )
+			       _t4_stat (ts);
+
 			/*
 			 * In case of any error - remove this torrent, assume that it has been deleted,
 			 * we request to delete torrent's files also
@@ -513,7 +606,6 @@ int	chkparams	(void)
 	portmin = $MIN(portmin, portmax);
 	portmax = $MAX(portmin, portmax);
 
-
 	return	STS$K_SUCCESS;
 }
 
@@ -563,28 +655,34 @@ time_t	rtime, now;
 	if ( $ASCLEN(&flog) )
 		__starlet$setlogfile($ASCPTR(&flog));
 
+	__starlet$showparams(optstbl);
+
 	/*
 	* Initalize BitTorrent session
 	*/
-	s.set_alert_mask (alert::error_notification
-		| alert::peer_notification
-		| alert::port_mapping_notification
-		| alert::storage_notification
-		| alert::tracker_notification
-		| alert::debug_notification
-		| alert::status_notification
-		| alert::progress_notification
-		| alert::ip_block_notification
-		//| alert::performance_warning
-		//| alert::dht_notification
-		//| alert::stats_notification
-		);
+	if ( trace )
+		{
+		s.set_alert_mask (alert::error_notification
+			| alert::peer_notification
+			//| alert::port_mapping_notification
+			| alert::storage_notification
+			//| alert::tracker_notification
+			| alert::debug_notification
+			| alert::status_notification
+			| alert::progress_notification
+			| alert::ip_block_notification
+			//| alert::performance_warning
+			//| alert::dht_notification
+			//| alert::stats_notification
+			);
+		}
+	else	s.set_alert_mask (alert::error_notification);
 
 	s.stop_natpmp ();
 	s.stop_upnp ();
 
-	//s.stop_dht ();	/* Stop unused features to reduce resources usage	*/
-	//s.stop_lsd ();
+	s.stop_dht ();	/* Stop unused features to reduce resources usage	*/
+	s.stop_lsd ();
 
 
 	/* Initalize and start network listener	*/
@@ -597,7 +695,9 @@ time_t	rtime, now;
 	s.set_max_uploads (8192);
 
 	/* Set session level parameters for optimal quality */
-	session_settings settings (high_performance_seed());
+	//session_settings settings (high_performance_seed());
+	session_settings settings (min_memory_usage());
+
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
 	settings.announce_to_all_trackers = true;
@@ -616,7 +716,7 @@ time_t	rtime, now;
 	settings.dht_announce_interval = 13;
 
 	settings.always_send_user_agent = true;
-	settings.user_agent = "StarLet TV Pusher/X.01/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV Pusher/X.35/built at " __DATE__ " " __TIME__ ;
 
 	//settings.active_downloads = -1;
 	settings.active_seeds = -1;
@@ -630,8 +730,12 @@ time_t	rtime, now;
 
 	{
 	char spid[32];
+	struct timespec stime = {0, 0};
 
-	sprintf(spid, "%XStarLet-TV%X", getpid(), rand());
+	clock_gettime(CLOCK_REALTIME, &stime);
+
+	sprintf(spid, "%XStarLet$%X", getpid(), stime.tv_nsec);
+
 	peer_id	pid (spid);
 	s.set_peer_id (pid);
 	}
@@ -663,39 +767,42 @@ time_t	rtime, now;
 	* Planning a restart time
 	*/
 	time(&rtime);
-	rtime += 7200;
+	rtime += 2 * 7200;
 
 	while ( !exit_flag )
 		{
 		/* Rewind logfile ... */
 		__starlet$rewindlogfile(logsize);
 
-		if ( trace )
+		alerts.clear();
+
+		/*
+		 * Display alerts ...
+		 */
+		s.wait_for_alert(libtorrent::time_duration(7000));
+		s.pop_alerts(&alerts);
+
+		for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
 			{
-			/*
-			 * Display alerts ...
-			 */
-			alerts.clear();
-			s.wait_for_alert(libtorrent::time_duration(7000));
-			s.pop_alerts(&alerts);
+			if ( ! (trace & logging) )
+				continue;
 
+			switch( (*a)->type() )
+				{
+				case	153:	// torrent_removed_alert
+				case	1351:	// cache_flushed_alert
+				case	717:
+				case	733:
+				case	1308:
+				case	1200:	// portmap_log_alert
+				case	383:	// tracker_error_alert
+					break;
 
-			for (std::deque<alert*>::iterator  a = alerts.begin(); a != alerts.end(); ++a)
-				switch( (*a)->type() )
-					{
-					case	717:
-					case	733:
-					case	1308:
-						break;
+				default:
+					$IFLOG(logging, STS$K_WARN, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
+				}
 
-					default:
-						$IFTRACE(trace, __TFAC__ "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
-					}
 			}
-		else	{
-			for (status = rescan + 3; status = ::sleep(status); );
-			}
-
 
 		/* Purge/unload has been expiried torrents, dump some statistics */
 		if (keep)
