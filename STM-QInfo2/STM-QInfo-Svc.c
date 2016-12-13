@@ -72,6 +72,7 @@
 *				with UAI$M_BYPASS bit set for the UID.
 *	 8-DEC-2016	RRL	Allow use UID for ordinary user request by switching session from broadcaster to user by
 *				clearing UAI$M_BCASTER bit in the __sessctx.flags.
+*	13-DEC-2016	RRL	Switching to use _db_getstream3().
 *
 *
 *--
@@ -114,7 +115,7 @@
 #pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
 #endif
 
-#define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
+#define		__FAC__	"STMQIS"	/* FAC prefix			*/
 #define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Utilities stuff		*/
 #include	"STM-QInfo.h"
@@ -189,8 +190,6 @@ OPTS	optstbl [] = {
 #define	UAI$M_BCASTER	(1<<0)
 #define	UAI$M_AUDIT	(1<<1)
 #define	UAI$M_BYPASS	(1<<2)
-
-
 
 struct	__sessctx	{
 	ENTRY		ioque;	/* Left & Right links in the queue		*/
@@ -487,7 +486,7 @@ STMQR_CID *	pcid = NULL;
 	/*
 	 * Get/Update from DB data for the stream
 	 */
-	if ( !(1 & __db_getstream (sctx->uid, cid, &auth)) )
+	if ( !(1 & __db_getstream3 (sctx->uid, cid, &auth)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Cannot get stream information for UID=%d, CID=%d", sctx->sd, sctx->uid, cid);
 
 //	$IFTRACE(trace, __TFAC__ "[#%d] UID=%d, CID=%d, auth='%.*s'", chan, uid, _cid, $ASC(&auth));
@@ -2193,9 +2192,9 @@ time_t	now = 0, last = 0;
 	while ( 1 ){
 
 	ASC	auth = {0};
-	status = __db_getstream(316, 68, &auth);
+	//status = __db_getstream3(316, 68, &auth);
 
-	//status = __db_getstream3(52249673, 89, &auth);
+	status = __db_getstream3(52249673, 79, &auth);
 	sleep(2);
 	}
 #endif

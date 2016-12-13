@@ -81,8 +81,8 @@
 #endif
 
 
-#define		__FAC__	"STMQR"		/* Enable empty FAC prefix	*/
-#define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
+#define		__FAC__	"STMQIR"	/* Enable empty FAC prefix	*/
+#define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Trace and logging utils	*/
 #include	"STM-QInfo.h"
 

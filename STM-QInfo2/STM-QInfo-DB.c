@@ -9,7 +9,6 @@
 *
 *  Description: a set of utility routines to perfroms queries to MySQL RDBMS.
 *
-*
 *  Author: Ruslan R. Laishev
 *
 *  Environment: *ix-ish ...
@@ -22,6 +21,7 @@
 *	 6-SEP-2016	RRL	Fixed SIGSEGV in the __db_shut	().
 *	15-NOV-2016	RRL	Removed unused diagnostic.
 *	 7-DEC-2016	RRL	Resolved a problem with using SP.
+*	13-DEC-2016	RRL	Recoded __db_getstream3 ()
 *
 *--
 */
@@ -52,8 +52,8 @@
 #pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
 #endif
 
-#define		__FAC__	"STMQRSVC"	/* FAC prefix			*/
-#define		__TFAC__	__FAC__ ": "	/* Special prefix for $TRACE	*/
+#define		__FAC__	"STMQIS"	/* FAC prefix			*/
+#define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE	*/
 #include	"StarLet.h"		/* Utilities stuff		*/
 #include	"STM-QInfo.h"
 
@@ -61,22 +61,20 @@
 
 extern int	exit_flag;
 
-enum	{QR_CHKAUTH, QR_GETSTREAM, QR_SIGNREQ, QR_ACCTNG, QR_GETSTREAM3, QR_CHKAUTH2};
+enum	{/* QR_CHKAUTH, QR_GETSTREAM,*/ QR_SIGNREQ, QR_ACCTNG, QR_GETSTREAM3, QR_CHKAUTH2};
 
 #define	PREPARED_SQL_STATEMENT	1
 //#undef	PREPARED_SQL_STATEMENT
 
 
 ASC	stmts [] = {
-	{$ASCINI("SELECT uai_chkauth(?, ?, ?)")},
-	{$ASCINI("SELECT uai_getstream2(?, ?)")},
+//	{$ASCINI("SELECT uai_chkauth(?, ?, ?)")},
+//	{$ASCINI("SELECT uai_getstream2(?, ?)")},
 	{$ASCINI("SELECT uai_signreq(?, ?)")},
 	{$ASCINI("SELECT uai_acctng(?, ?, ?, ?)")},	/* rc = (uid, cid, sid, <type>);
 							 type = 1: Start, 2: Stop;		*/
 	{$ASCINI("CALL uai_getstream3(?, ?, ?, ?)")},
 	{$ASCINI("CALL uai_chkauth2(?, ?, ?, ?, ?)")},
-
-
 };
 #define	QR_ENDOFLIST ($ARRSZ(stmts))
 
@@ -145,8 +143,6 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 
 	return	status;
 }
-
-
 
 /**
  * @brief __db_retctx	- Release has been allocated DB context and put it into the pool.
@@ -278,7 +274,7 @@ unsigned 	i, i2;
 	return	SS$_NORMAL;
 }
 
-
+#if	0
 /**
  * @brief __db_chkauth - Authenticate a user by calling SP with uid, nonce, digest.
  *
@@ -310,8 +306,6 @@ char		snonce[128], sdigest[128];
 	 */
 	nonlen = $BIN2HEX(nonce, snonce, nonlen);
 	diglen = $BIN2HEX(digest, sdigest, diglen);
-
-	//$TRACE("nonce[0:20] = '%.*s', digest[0:20] = '%.*s'", nonlen, snonce, diglen, sdigest);
 
 	/* Declare input & output parameters ... */
 	memset(&in, 0, sizeof(in));
@@ -391,6 +385,11 @@ char		snonce[128], sdigest[128];
 
 	return	status;
 }
+
+
+#endif
+
+#if	0
 
 /**
  * @brief __db_getstream - Retreive an information for the stream with a given UID and CID;
@@ -490,6 +489,7 @@ char url [ 512 ];
 	return	status;
 }
 
+#endif
 
 
 /**
@@ -507,35 +507,34 @@ int	__db_getstream3	(
 		ASC	*	auth
 			)
 {
-unsigned status = SS$_NORMAL, count = 0, is_null = 0, is_error = 0, p_status;
+int status = SS$_NORMAL, argc = 0, p_status = SS$_CANCEL, authlen = 0, is_error = 0, is_null = 0;
 DB_CTX *	dbctx;
-MYSQL_BIND	in[4], out[2];
+MYSQL_BIND	argv[4];
 MYSQL_RES *	res;
 MYSQL_STMT *	stmt;
-MYSQL_FIELD *	fields;
-
-char url [ 512 ];
+char p_auth [ ASC$K_SZ ];
 
 	/* Declare input & output parameters ... */
-	memset(&in, 0, sizeof(in));
-	memset(&out, 0, sizeof(out));
+	memset(&argv, 0, sizeof(argv));
 
-	in[0].buffer_type =	in[1].buffer_type = MYSQL_TYPE_LONG;
-	in[0].buffer = &uid;	in[1].buffer = &cid;
-	in[0].is_unsigned =	in[1].is_unsigned = 1;
+	argv[argc = 0].buffer_type =	MYSQL_TYPE_LONG;
+	argv[argc].buffer =		&p_status;
 
+	/* Using the MYSQL_TYPE_VARCHAR generate an error like Unsupported type */
+	argv[++argc].buffer_type =	MYSQL_TYPE_STRING;
+	argv[argc].buffer	=	&p_auth;
+	argv[argc].buffer_length =	sizeof(p_auth);
+	argv[argc].length	=	&authlen;
+	argv[argc].error = &is_error;
+	argv[argc].is_null = &is_null;
 
-	out[0].buffer_type = MYSQL_TYPE_LONG;
-	out[0].buffer = &p_status;
-	out[0].is_unsigned = 1;
+	argv[++argc].buffer_type =	MYSQL_TYPE_LONG;
+	argv[argc].buffer =		&uid;
+	argv[argc].is_unsigned =	1;
 
-	out[1].buffer_type = MYSQL_TYPE_STRING;
-	out[1].buffer_length = sizeof(url);
-	out[1].buffer = url;
-	out[1].length = &count;
-
-	out[1].is_null= &is_null;
-	out[1].error = &is_error;
+	argv[++argc].buffer_type =	MYSQL_TYPE_LONG;
+	argv[argc].buffer =		&cid;
+	argv[argc].is_unsigned =	1;
 
 	/* Allocate DB context		*/
 	if ( !(1 & __db_getctx(&dbctx)) )
@@ -550,12 +549,12 @@ char url [ 512 ];
 	if ( mysql_stmt_prepare(stmt, $ASCPTR(&stmts[QR_GETSTREAM3]), $ASCLEN(&stmts[QR_GETSTREAM3])) )
 		return	$LOG(STS$K_ERROR, "stmt_prepare('%.*s') : %s", $ASC(&stmts[QR_GETSTREAM3]), mysql_error(dbctx->mysql));
 #endif
-	//$TRACE("dbctx:%08X, mysql:%08X, stmt:%08X, UID = %d, CID = %d", dbctx, dbctx->mysql, stmt, uid, cid);
+	//$TRACE("dbctx:%08X, mysql:%08X, stmt:%08X ('%.*s'), UID = %d, CID = %d", dbctx, dbctx->mysql, stmt, $ASC(&stmts[QR_GETSTREAM3]), uid, cid);
 
 	/*
 	 * Bind local variable to input argument of the SQL' routine
 	 */
-	if ( mysql_stmt_bind_param(stmt, in) )
+	if ( mysql_stmt_bind_param(stmt, argv) )
 		status = $LOG(STS$K_ERROR, "dbctx:%08X : %s", dbctx, mysql_stmt_error (stmt));
 
 	/*
@@ -563,37 +562,36 @@ char url [ 512 ];
 	 */
 	if ( mysql_stmt_execute(stmt) )
 		status = $LOG(STS$K_ERROR, "execute(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
-	else if ( res = mysql_stmt_result_metadata(stmt) )
-		{
 
-		fields = mysql_fetch_fields(res);
-		status = mysql_stmt_field_count(stmt);
+	do	{
+		if ( !dbctx->mysql->server_status & SERVER_PS_OUT_PARAMS )
+			{
+			status = $LOG(STS$K_WARN, "No data is returned for UID=%d, CID=%d, execute(dbctx:%08X, stmt:%08X)", uid, cid, dbctx, stmt);
+			continue;
+			}
+
+		if ( ! (res = mysql_stmt_result_metadata(stmt)) )
+			break;
 
 		/*
 		 * We got some result - performs a binding OUTput parameters
 		 * to local variables and fetch it
 		 */
-		if ( mysql_stmt_bind_result(stmt, &out) )
+		if ( mysql_stmt_bind_result(stmt, argv) )
 			status = $LOG(STS$K_ERROR, "bind_result(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 
-		if ( mysql_stmt_fetch(stmt) )
-			status = $LOG(STS$K_ERROR, "fetch(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
-		else	{
-			$TRACE("url[0:%u] = '%.*s'", count, count, url);
+		while ( !(status = mysql_stmt_fetch(stmt)) );
 
-			status = SS$_NORMAL;
-			memcpy($ASCPTR(auth), url, $ASCLEN(auth) = (unsigned char) count );
-			}
+		if ( 0 > status )
+			$LOG(STS$K_ERROR, "fetch(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
 
 		mysql_free_result(res);
 
+		/* more results? -1 = no, >0 = error, 0 = yes (keep looking) */
+		if ( 0 < (status = mysql_stmt_next_result(stmt)) )
+			status = $LOG(STS$K_ERROR, "MySQL Statement errno %d : %s", mysql_stmt_errno(stmt), mysql_stmt_error(stmt));
 
-		status = mysql_stmt_next_result(stmt);
-		$TRACE("status = %d, %s", status, mysql_stmt_error (stmt));
-
-
-		}
-	else	status = $LOG(STS$K_ERROR, "No data is returned for UID=%d, execute(dbctx:%08X, stmt:%08X)", uid, dbctx, stmt);
+		} while ( !status );
 
 #if	PREPARED_SQL_STATEMENT
 	if ( mysql_stmt_reset(stmt) )
@@ -604,13 +602,13 @@ char url [ 512 ];
 
 	/* Release DB context		*/
 	if ( !(1 & __db_retctx(dbctx)) )
-		return	$LOG(STS$K_FATAL, "dbctx:%08X : Cannot release!", dbctx);
+		exit_flag = $LOG(STS$K_FATAL, "dbctx:%08X : Cannot release!", dbctx);
 
-	return	status;
+	if ( 1 & p_status)
+		memcpy($ASCPTR(auth), p_auth, $ASCLEN(auth)  = $MIN(authlen, ASC$K_SZ));
+
+	return	p_status;
 }
-
-
-
 
 /**
  * @brief __db_signreq - Calling SP to performs a "signing" the given data buffer with a 'key' of the specified UID.
@@ -809,7 +807,7 @@ MYSQL_STMT *	stmt;
 
 
 /**
- * @brief __db_chkauth - Authenticate a user by calling SP with uid, nonce, digest.
+ * @brief __db_chkauth2 - Authenticate a user by calling SP with uid, nonce, digest.
  *
  * @param uid	- UID, longword unsigned
  * @param nonce	- NoOnce, byte array
@@ -829,24 +827,24 @@ int	__db_chkauth2	(
 	unsigned *	flags
 			)
 {
-int	status = SS$_NORMAL, rc = SS$_ABORT, argc, is_null = 0;
+int	status = SS$_NORMAL, p_status = SS$_ABORT, argc, is_null = 0;
 DB_CTX *	dbctx;
 MYSQL_BIND	argv[5];
 MYSQL_RES *	res;
 MYSQL_STMT *	stmt;
-char		snonce[128], sdigest[128];
+char		p_nonce[128], p_digest[128];
 
 	/*
 	 * Convert NoOnce and Digest from internal binary representative into the hex string
 	 */
-	nonlen = $BIN2HEX(nonce, snonce, nonlen);
-	diglen = $BIN2HEX(digest, sdigest, diglen);
+	nonlen = $BIN2HEX(nonce, p_nonce, nonlen);
+	diglen = $BIN2HEX(digest, p_digest, diglen);
 
 	/* Declare input & output parameters ... */
 	memset(&argv, 0, sizeof(argv));
 
 	argv[argc = 0].buffer_type =	MYSQL_TYPE_LONG;
-	argv[argc].buffer =		&rc;
+	argv[argc].buffer =		&p_status;
 	argv[argc].is_null =		&is_null;
 
 	argv[++argc].buffer_type =	MYSQL_TYPE_LONG;
@@ -859,12 +857,12 @@ char		snonce[128], sdigest[128];
 	argv[argc].is_unsigned		= 1;
 
 	argv[++argc].buffer_type =	MYSQL_TYPE_VARCHAR;
-	argv[argc].buffer =		snonce;
+	argv[argc].buffer =		p_nonce;
 	argv[argc].buffer_length =	nonlen;
 	argv[argc].is_null =		&is_null;
 
 	argv[++argc].buffer_type =	MYSQL_TYPE_VARCHAR;
-	argv[argc].buffer	=	sdigest;
+	argv[argc].buffer	=	p_digest;
 	argv[argc].buffer_length =	diglen;
 	argv[argc].is_null =		&is_null;
 
@@ -894,8 +892,6 @@ char		snonce[128], sdigest[128];
 	 */
 	if ( mysql_stmt_execute(stmt) )
 		status = $LOG(STS$K_ERROR, "execute(dbctx:%08X, stmt:%08X) : %s", dbctx, stmt, mysql_stmt_error (stmt));
-
-
 
 	do	{
 		if ( !dbctx->mysql->server_status & SERVER_PS_OUT_PARAMS )
@@ -938,7 +934,7 @@ char		snonce[128], sdigest[128];
 	if ( !(1 & __db_retctx(dbctx)) )
 		$LOG(STS$K_FATAL, "dbctx:%08X : Cannot release!", dbctx);
 
-	return	rc;
+	return	p_status;
 }
 
 
