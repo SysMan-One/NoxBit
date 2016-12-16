@@ -41,6 +41,8 @@
  *	 2-DEC-2016	RRL	Improved unique Peer Id generation to fixing:
  *				02-12-2016 14:07:49.296 0x118C %DWNLD-I: 614: peer_disconnected_alert 
  *				'3577---1480676806.dat peer (46.32.66.199:53148, libtorrent 1.0.0) disconnecting: [libtorrent error] duplicate peer-id'
+ *	16-DEC-2016	RRL	Improved a peer id generation by using OpenSSL's routine;
+ *				some code reformating;
  *				
  *
  * --
@@ -50,6 +52,8 @@
 #include	<WinSock2.h>
 #include	<list>
 #include	<openssl/sha.h>
+#include	<openssl/rand.h>
+
 
 /*
  * Defines and includes for enable extend trace and logging
@@ -120,64 +124,32 @@ OPTS params[PARAMS_COUNT] =
 /*
  * HTTP responses 
  */
-#define HTTP_200        0
-#define HTTP_400	1
-#define HTTP_401	2
-#define HTTP_401_AUTH	3
-#define HTTP_403	4
-#define HTTP_408	5
-#define HTTP_500	6
-#define HTTP_CRSDMN	7
-const char http_ans [8][512] = {	
-{"HTTP/1.1 200 OK\r\n"
-"Version: HTTP/1.1\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"\r\n"},
+enum	{
+	HTTP_200,
+	HTTP_400,
+	HTTP_401,
+	HTTP_403,
+	HTTP_408,
+	HTTP_500,
+	HTTP_CRSDMN
+};
+const char http_ans [][512] = {	
+{"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF "Access-Control-Allow-Origin: *" CRLF CRLF},
+{"HTTP/1.1 400 Bad Request" CRLF "Access-Control-Allow-Origin: *" CRLF "Version: HTTP/1.1" CRLF CRLF},
+{"HTTP/1.1 401 Unauthorized" CRLF "Access-Control-Allow-Origin: *" CRLF "Version: HTTP/1.1" CRLF CRLF},
+{"HTTP/1.1 403 Forbidden" CRLF "Version: HTTP/1.1" CRLF "Access-Control-Allow-Origin: *" CRLF CRLF},
+{"HTTP/1.1 408 Request Timeout" CRLF "Version: HTTP/1.1" CRLF "Access-Control-Allow-Origin: *" CRLF CRLF},
+{"HTTP/1.1 500 Internal PeerAgent Error" CRLF "Version: HTTP/1.1" CRLF "Access-Control-Allow-Origin: *" CRLF CRLF},
+{"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF "Access-Control-Allow-Origin: *" CRLF
+	"Cache-Control: max-age=1209600" CRLF "Connection: keep-alive" CRLF
+	"Content-Type: text/xml"  CRLF
+	"Server: StarLet-TV/Peer-Agent/X.35/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
-{"HTTP/1.1 400 Bad Request\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"Version: HTTP/1.1\r\n"
-"\r\n"},
-
-{"HTTP/1.1 401 Unauthorized\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"Version: HTTP/1.1\r\n"
-"\r\n"},
-
-{"HTTP/1.1 401 Unauthorized\r\n"
-"Version: HTTP/1.1\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"WWW-Authenticate: Digest realm=\"StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\", nonce=\"8b84a3b789283a8bea8da7fa7d41f08b\"\r\n"
-"\r\n"},
-
-{"HTTP/1.1 403 Forbidden\r\n"
-"Version: HTTP/1.1\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"\r\n"},
-
-{"HTTP/1.1 408 Request Timeout\r\n"
-"Version: HTTP/1.1\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"\r\n"},
-
-{"HTTP/1.1 500 Internal PeerAgent Error\r\n"
-"Version: HTTP/1.1\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"\r\n"},
-
-{"HTTP/1.1 200 OK\r\n"
-"Version: HTTP/1.1\r\n"
-"Access-Control-Allow-Origin: *\r\n"
-"Cache-Control: max-age=1209600\r\n"
-"Connection: keep-alive\r\n"
-"Content-Type: text/xml\r\n"
-"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
-"\r\n"
-"<?xml version=\"1.0\"?>\r\n"
-"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">\r\n"
-"<cross-domain-policy>\r\n"
-"<allow-access-from domain=\"*\"/>\r\n"
-"</cross-domain-policy>"}};
+	"<?xml version=\"1.0\"?>" CRLF
+	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
+	"<cross-domain-policy>" CRLF
+	"<allow-access-from domain=\"*\"/>" CRLF
+	"</cross-domain-policy>"}};
 
 const size_t http_ans_sz = $ARRSZ(http_ans);
 char m3u8_ans[1024]; 
@@ -201,7 +173,7 @@ ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
 time_t		keep = 240;			/* A time to keep torrent/*.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
-		port_max = 6900,		/* Top border of rang listen ports for libTorrent	*/
+		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
 		time_update = 7,		/* Interval for update torrent files on RPC		*/
 		delay = 5;			/* Delay in seconds before start streaming		*/
 
@@ -1074,8 +1046,6 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 		{STMQR$ATTR_UDATA, $ASCLEN(&udata), $ASCPTR(&udata)},
 		$ILENULL};
 
-	
-
 	/*
 	 * StartCID / LinkUID
 	 * So, at this point we expect that authentication is OK,
@@ -1123,7 +1093,6 @@ HANDLE	monitor_tid,
 	hMutex;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
-struct timespec now;
 
 #if	0
 	{
@@ -1257,8 +1226,11 @@ struct timespec now;
 	$IFTRACE(trace, __TFAC__ "Directory %.*s was created", $ASC(&dir));
 
 	/* Generate Peer Id		*/
-	____time(&now);
-	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", now.tv_sec, now.tv_nsec);
+	{
+	unsigned	r[2];
+	RAND_pseudo_bytes((unsigned char *) &r, sizeof(r));
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", r[0], r[1]);
+	}
 
 	/* Start downloader process	*/	
 	if ( start_downloader_process() != STS$K_SUCCESS )

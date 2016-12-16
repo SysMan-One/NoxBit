@@ -64,6 +64,9 @@
  *	 1-DEC-2016	RRL	Added /PEER_ID=<peer_id option string>;
  *	 2-DEC-2016	RRL	Improved Peer Id generation, fixed diagnostic messages.
  *	 8-DEC-2016	RRL	Correct alerts setting for session to produce a more extensible diagnostics.
+ *	16-DEC-2016	RRL	Improved a peer id generation by using OpenSSL's routine;
+ *				correct an alert set to reduce unusable information.
+ *	
  *				
  *
  *--
@@ -74,6 +77,7 @@
 #include	<list>
 #include	<WinSock2.h>
 #include	<openssl/sha.h>
+#include	<openssl/rand.h>
 
 /*
  * libTorrent
@@ -785,14 +789,6 @@ WSADATA WsaData;
 time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
 CID	cid = {0};
-struct timespec now;
-
-#if	0	/* Only for debug purpose	*/
-	{
-	CID	_test_cid = {0, 0, 0, $ASCINI("50.7.141.10"), {0} };
-	qi_auth(&_test_cid);
-	}
-#endif
 
 	/*
 	 * Process command line arguments
@@ -825,8 +821,8 @@ struct timespec now;
 		{
 		s.set_alert_mask (alert::error_notification
 			| alert::peer_notification
-			| alert::port_mapping_notification
-			| alert::storage_notification
+			//| alert::port_mapping_notification
+			//| alert::storage_notification
 			| alert::tracker_notification
 			| alert::debug_notification
 			| alert::status_notification
@@ -896,8 +892,9 @@ struct timespec now;
 	{
 	if ( !$ASCLEN(&speer_id) )
 		{
-		____time(&now);
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", now.tv_nsec, now.tv_sec);
+		unsigned	r[2];
+		RAND_pseudo_bytes((unsigned char *) &r, sizeof(r));
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", r[0], r[1]);
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));
@@ -942,12 +939,12 @@ struct timespec now;
 		s.pop_alerts(&alerts);
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
-		{
+			{
 			switch( (*a)->type() )
-			{				
+				{				
 				//case	651:	//torrent_finished					
 				case	717:
-				case	733:
+				case	733:	// block_downloading_alert
 				case	1308:
 				case	1392:	//lsd_peer_alert: 1392
 				//case	614:	//peer_disconnected_alert:
@@ -955,7 +952,7 @@ struct timespec now;
 				//case	501:	//tracker_announce_alert
 				case	667:	//piece_finished_alert
 				case	1351:	//cache_flushed_alert: ' - '
-				case	153:	//torrent_removed_alert: ' -  removed'
+				//case	153:	//torrent_removed_alert: ' -  removed'
 					break;
 
 				case	1553:
@@ -963,8 +960,8 @@ struct timespec now;
 
 				default:
 					$LOG(STS$K_INFO, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());														
+				}
 			}
-		}
 	}		
 
 	/*

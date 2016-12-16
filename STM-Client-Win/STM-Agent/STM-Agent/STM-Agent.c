@@ -35,6 +35,9 @@
  *					read_stream () redesigned file sequence checking,
  *					fixed a bug in matching file against CID;
  *					some other non-principal cosmetic changes;
+ *	16-DEC-2016	RRL	Changed I/O granularity (I/O read/write size) to align to MPEG TS's packet size (188 bytes);
+ *				IOTMO from 1000 mseconds to 1500 mseconds;
+ *				increased a number of buffers from 1024 -> 1536;
  *					
  * --
  */
@@ -52,6 +55,10 @@
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
 #define		__TFAC__ "AGENT: "		/* Special prefix for $TRACE			*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
+
+/* MPEGDEFS.H	*/
+#define MPEG2TS$K_SYNCBYTE	0x47
+#define MPEG2TS$K_PKTSZ		188
 
 /* Global configuration parameters  */
 ASC		dir = {$ASCINI("%TEMP\\vcache")};/* A directory to keep accumulated files	*/
@@ -93,17 +100,20 @@ static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
 				"Accept-Ranges: bytes\r\n"
 				"Cache-Control: no-cache, max-age=0\r\n"				
 				"Expires: Mon, 17 Nov 1958 00:00:01\r\n"
-				"Server: StarLet-TV/Peer-Agent/X.01/Build at " __DATE__ " " __TIME__ "\r\n"
+				"Server: StarLet-TV/Peer-Agent/X.35/Build at " __DATE__ " " __TIME__ "\r\n"
 				"\r\n"
 			  };
 
 DWORD	pid;					/* pid of process				*/
 int	exit_flag, 				/* Global 'stop working' flag			*/
 	idle_flag;				/* A global idle flag				*/
+						/* A size of single buffer			*/
 
-#define	IOBUFSZ		4096			/* A size of single buffer			*/
-#define	IOBUFCNT	1024			/* A total number of buffers			*/
-#define	IOTMO		1000			/* I/O timeout in milliseconds			*/
+#define	IOBUFSZ		4096			/* An I/O buffers size				*/
+						/* An I/O size alignet to MPEG TS packet size	*/
+#define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
+#define	IOBUFCNT	(512+1024)		/* A total number of buffers			*/
+#define	IOTMO		1500			/* I/O timeout in milliseconds			*/
 #define	RETRYCOUNT	3
 #define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
 
@@ -171,16 +181,15 @@ struct _stm_buf	*sbuf = NULL;
 			
 				if ( !status && ((status = GetLastError()) != ERROR_TIMEOUT) )
 					return exit_flag = $LOG(STS$K_FATAL, "CID=%d : SleepConditionVariableCS() -> %d", cid, status);
-
 			}
 		}
 
 		if ( exit_flag )
 			break;
 
-		if ( !ReadFile(hFile, sbuf->buf, IOBUFSZ, (LPDWORD ) &sbuf->len, NULL) ) 
+		if ( !ReadFile(hFile, sbuf->buf, IOREADSZ, (LPDWORD ) &sbuf->len, NULL) ) 
 			return $LOG(STS$K_ERROR, "CID=%d : ReadFile() error : %d", cid, GetLastError());	
-		else if ( sbuf->len < IOBUFSZ )
+		else if ( sbuf->len < IOREADSZ )
 		{	/* EOF */
 			if ( (status = $INSQTAIL(&busy_bufs, sbuf, &i)) != SS$_NORMAL )			
 				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error -> %d", cid, status);
@@ -192,7 +201,7 @@ struct _stm_buf	*sbuf = NULL;
 		 * Check a data in the buffer for a consecution of zero octets (we don't expect so in the real multimedia stream),
 		 * for performance reason  stepping by 4 bytes.
 		 */
-		for (i = 64, iptr = (int *) &sbuf->buf[IOBUFSZ - i*sizeof(int)]; i && !(*iptr); i--, iptr++);
+		for (i = MPEG2TS$K_PKTSZ, iptr = (int *) &sbuf->buf[IOREADSZ - i*sizeof(int)]; i && !(*iptr); i--, iptr++);
 
 		if ( i )
 		{
@@ -226,7 +235,6 @@ struct _stm_buf	*sbuf = NULL;
 			continue;
 		}
 
-
 		/*
 		 * Move file pointer back to previous position (before read first buffer),
 		 * wait 0,5 seconds for incomming data from a network ...
@@ -241,9 +249,6 @@ struct _stm_buf	*sbuf = NULL;
 
 	return status;
 }
-
-
-
 
 /*
  *++
@@ -373,7 +378,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 */
 			if ( !(1 & __starlet$pattern_match(FileName, FileMask)) )
 			{
-				$IFTRACE(trace, __TFAC__ "'%s' did not match to '%s, skip.", FileName, FileMask);
+				$IFTRACE(trace, __TFAC__ "'%s' did not match to '%s', skip.", FileName, FileMask);
 				continue;			
 			}
 
@@ -382,7 +387,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 */
 			if ( (2 == sscanf(FileName, "%d---%d", &status, &status)) && !(status == fseq) )
 			{					
-				if ( !$ISINRANGE(status , fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
+				if ( !$ISINRANGE(status, fseq - MAXDEVIATION, fseq + MAXDEVIATION) )
 				{
 					/*
 					* A sequence of the new file is out of range - we need to resynchronizing
@@ -585,7 +590,7 @@ WSADATA WsaData;
 	
 	/* Looping ... waiting for something ... */
 	while ( !exit_flag && ((idle_flag++)  < 60) )
-		Sleep(3*1000);
+		Sleep(3 * 1000);
 
 	exit_flag = exit_flag ? exit_flag : idle_flag;
 
