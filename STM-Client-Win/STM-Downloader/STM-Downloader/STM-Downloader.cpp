@@ -66,6 +66,8 @@
  *	 8-DEC-2016	RRL	Correct alerts setting for session to produce a more extensible diagnostics.
  *	16-DEC-2016	RRL	Improved a peer id generation by using OpenSSL's routine;
  *				correct an alert set to reduce unusable information.
+ *	20-DEC-2016	RRL	Improved error diagnostics;
+ *				fixed a logic bug ith the qi_auth() with  connection to next  QI from the list.
  *	
  *				
  *
@@ -291,7 +293,6 @@ CID	cid_info;
 					
 					$IFTRACE(trace, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - already here.",
 							pcid->chan, pcid->cid, $ASC(&pcid->qi_ip), pcid->state);
-
 					break;						
 				}
 			}
@@ -377,7 +378,6 @@ FILETIME ft;
 	else if ( GetLastError() != ERROR_FILE_NOT_FOUND) 
 		return $LOG(STS$K_ERROR, "FindFirstFile('%s') failure : %d", $ASCPTR(&dir), GetLastError());
 
-
 	FindClose(hFind);
 	return STS$K_SUCCESS;
 }
@@ -416,7 +416,7 @@ std::vector<libtorrent::peer_info> peers;
 	{
 		st = th->status();
 
-#if trace
+#if	0
 		$IFTRACE(trace, __TFAC__ "#%-2d %-40s Size: %9I64d bytes  Dn: %9I64d (%8d b/s)  Up: %9I64d (%8d b/s)  Time: %3d sec", i,
 			st.name.c_str (), st.total_wanted, st.all_time_download, st.download_rate, st.all_time_upload, st.upload_rate, (st.completed_time ? st.completed_time - st.added_time : -1));
 
@@ -480,7 +480,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 	{
 		if ( !( qi = strtok_s(ctx ? NULL : qilist, ",", &ctx)) )
-			return	STS$K_ERROR;
+			return	$LOG(STS$K_ERROR, "Illformed QI List");
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
@@ -494,14 +494,20 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
 
-		if ( !(1 & (status = _stmqr$connect(&chan, addr, port, port))) )
+		/* 
+		 * If connection is established break loop, 
+		 * in other case get a next IP from list and try ...
+		 */
+		if ( 1 & (status = _stmqr$connect(&chan, addr, port, port)) )
 			break;
 	}
 
 	if ( !(1 & status) ) 
-		return status;
+		return $LOG(status, "Cannot connect to '%s:%d'", addr, port);
 
 	cid_info->chan = chan;
+
+	$IFTRACE(trace, __TFAC__ "Connected to '%s:%d', sd=%d", addr, port, chan);
 
 	/*
 	*
@@ -556,16 +562,6 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
 		$ILENULL };
 
-#if	0
-	  /* UID + pwd */
-	SHA1_Init(&sha);
-	SHA1_Update(&sha, user, sprintf(user, "%d%.*s", uid, sizeof(pass) - 1, pass) );
-	SHA1_Final((unsigned char*)&digest[0], &sha);
-
-	//$BIN2HEX(digest, buf, SHA_DIGEST_LENGTH);
-	__starlet$bin2hex(digest, buf, SHA_DIGEST_LENGTH);
-
-#endif
 	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
 	SHA1_Init(&sha);
 	SHA1_Update(&sha, buf, SHA_DIGEST_LENGTH * 2);
@@ -581,20 +577,19 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
 	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
-		return status;
+		return	$LOG(status, "Sending authentication request is failed");
 
 	/*
 	 * Wait and read an answer, check Authentication condition status
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return status;
+		return	$LOG(status, "Reading an answer to authentication request is failed");
 
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
 	return pdu.code;
 }
-
 
 /*
  *++
@@ -629,10 +624,10 @@ ILE2  out [] = {{STMQR$ATTR_CID, sizeof(cid), (char *)&cid}, $ILENULL};
 	pdu.code = STMQR$REQ_STARTCID;
 
 	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
-		return status;
+		return	$LOG(status, "Sending of StartCID request is failed");
 	
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return status;
+		return	$LOG(status, "Answer to StartCID request is failed");
 
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	
@@ -717,7 +712,7 @@ std::list<CID>::iterator pcid, oldpcid;
 				}
 				else if ( !(1 & start_cid(pcid->chan, pcid->cid)) )
 				{
-					$LOG(STS$K_INFO, "[#%d] Error Start CID=%d.", pcid->chan, pcid->cid);
+					$LOG(STS$K_INFO, "[#%d] Error Start CID=%d", pcid->chan, pcid->cid);
 
 					_stmqr$shut(pcid->chan);
 					pcid->chan = 0;
@@ -732,6 +727,8 @@ std::list<CID>::iterator pcid, oldpcid;
 			if ( !(1 & (status = _stmqr$send_pdu(pcid->chan, &pdu)))
 				|| !(1 & (status = _stmqr$read_pdu(pcid->chan, &pdu, sizeof(pdu)))) )
 			{
+				$LOG(status, "[#%d] Error GetTI CID=%d", pcid->chan, pcid->cid);
+
 				_stmqr$shut(pcid->chan);
 				pcid->chan = 0;
 
@@ -892,9 +889,9 @@ CID	cid = {0};
 	{
 	if ( !$ASCLEN(&speer_id) )
 		{
-		unsigned	r[2];
-		RAND_pseudo_bytes((unsigned char *) &r, sizeof(r));
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", r[0], r[1]);
+		unsigned	r[2], i;
+		for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTM$", r[0], r[1]);
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));

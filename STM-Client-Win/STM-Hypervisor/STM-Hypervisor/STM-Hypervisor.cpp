@@ -43,6 +43,8 @@
  *				'3577---1480676806.dat peer (46.32.66.199:53148, libtorrent 1.0.0) disconnecting: [libtorrent error] duplicate peer-id'
  *	16-DEC-2016	RRL	Improved a peer id generation by using OpenSSL's routine;
  *				some code reformating;
+ *	20-DEC-2016	RRL	Improved error diagnostic; replace RAND_pseudo_bytes by RAND_bytes,
+ *				calling RAND_bytes() in loop.
  *				
  *
  * --
@@ -898,7 +900,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 	{
 		if ( !( qi = strtok_s(ctx ? NULL : qilist, ",", &ctx)) )
-			return	STS$K_ERROR;
+			return	$LOG(STS$K_ERROR, "Illformed QI List");
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
@@ -912,12 +914,16 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
 
-		if ( (status = _stmqr$connect(&chan, addr, port, port)) == STS$K_SUCCESS )
+		/* 
+		 * If connection is established break loop, 
+		 * in other case get a next IP from list and try ...
+		 */
+		if ( 1 & (status = _stmqr$connect(&chan, addr, port, port)) )
 			break;
 	}
 
-	if ( status != STS$K_SUCCESS ) 
-		return status;
+	if ( !(1 & status) ) 
+		return $LOG(status, "Cannot connect to '%s:%d'", addr, port);
 
 	*pchan = chan;
 
@@ -929,7 +935,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	*  Welcome message - its a just welcome message , no more
 	*  NoNonce - it's has been randomly generated sequence of octets
 	*/
-	if ( (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu))) != STS$K_SUCCESS )
+	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return $LOG(STS$K_FATAL, "Error reading 'welcome', status = %d, errno = %d", status, errno);
 
 	status = _stmqr$pdu2ile(&pdu, in_items);
@@ -999,19 +1005,18 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
 	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
-		return status;
+		return	$LOG(status, "Sending authentication request is failed");
 
 	/*
 	 * Wait and read an answer, check Authentication condition status
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return status;
+		return	$LOG(status, "Reading an answer to authentication request is failed");
 
-	//$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
+	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 
 	return pdu.code;
-
 }
 
 
@@ -1053,17 +1058,15 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 	 */	
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = req_type;
-	if ( (status = _stmqr$send_pdu(chan, &pdu)) != STS$K_SUCCESS )
-		return $LOG(STS$K_FATAL," Error sending request, status = %d, errno = %d", status, errno);
+	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
+		return $LOG(STS$K_FATAL,"Error sending request, status = %d, errno = %d", status, errno);
 	
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return $LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+		return $LOG(STS$K_FATAL,"Error reading answer, status = %d, errno = %d", status, errno);
 
-	status = pdu.code;
-
-	$LOG(STS$K_INFO, "<-Answer: code = %08x", status);
+	$IFTRACE(trace, __TFAC__ "<-Answer: code = %08x", pdu.code);
 	
-	return status;
+	return pdu.code;
 }
 
 
@@ -1094,39 +1097,6 @@ HANDLE	monitor_tid,
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
 
-#if	0
-	{
-	//char sts [] = "http://127.0.0.1:6689/login?uid=261204013&pwd=\"5d920235f87d259dcc8698ff1b7d03bbea61e19f\"",
-	char sts [] = "GET /login?uid=261204013&pwd=5d920235f87d259dcc8698ff1b7d03bbea61e19f",
-		suid[32], pwd[48];
-	//status = sscanf(sts, "%[^?\n]?uid=%[^&\n]&pwd=\"%40[^\"\n]", buf, suid, pwd);
-	status = sscanf(sts, "GET /login?uid=%[^&\n]&pwd=%40[^&\n ]", &suid, &pwd);
-
-	status++;
-	}
-
-	{	
-		char *args, *arg; int client_sock = 56, cid = 3574;
-		/* Allocate memory for socket descriptor and cid */
-		args = (char*)malloc(2*sizeof(int));
-		memcpy(args, &client_sock, sizeof(int));
-		memcpy(&args[sizeof(int)], &cid, sizeof(int));
-
-		cid = 0;
-		arg = args;
-		chan = *(int*)arg;
-		cid = (int)((char*)arg)[sizeof(int)];
-
-		memcpy(&chan, arg, sizeof(int));
-		char *tmp = (char*)arg;
-
-		memcpy(&cid, &tmp[sizeof(int)], sizeof(int));
-
-		free(args);
-	}
-
-#endif	
-	
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
 		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
@@ -1228,12 +1198,12 @@ HKEY runp_key;
 	/* Generate Peer Id		*/
 	{
 	unsigned	r[2];
-	RAND_pseudo_bytes((unsigned char *) &r, sizeof(r));
-	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "STM$%X%X", r[0], r[1]);
+	for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTM$", r[0], r[1]);
 	}
 
 	/* Start downloader process	*/	
-	if ( start_downloader_process() != STS$K_SUCCESS )
+	if ( !(1 & start_downloader_process()) )
 		return $LOG(STS$K_FATAL, "Failed to start STM-Downloader");
 
 	/* Start monitor of child processes */
@@ -1241,7 +1211,7 @@ HKEY runp_key;
 		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
 
 	 /* Create a passive TCP-socket	*/
-	if ( create_and_listen(&sock, port) != STS$K_SUCCESS )
+	if ( !(1 & create_and_listen(&sock, port)) )
 		return $LOG(STS$K_FATAL, "Error creation passive socket on port %d", port);
 
 	/*
@@ -1285,7 +1255,7 @@ HKEY runp_key;
 		/*
 		 * Any error while reading header - it is not fatal, skip request
 		 */
-		if ( status == STS$K_ERROR )
+		if ( !(1 & status) )
 		{
 			closesocket(client_sock);
 			continue;
@@ -1296,7 +1266,7 @@ HKEY runp_key;
 		/*
 		 * Parse URL request
 		 */
-		if ( parse_request(client_sock, buf, i) != STS$K_SUCCESS )
+		if ( !(1 & parse_request(client_sock, buf, i)) )
 			continue;
 
 		/*
@@ -1317,7 +1287,7 @@ HKEY runp_key;
 				continue;
 			}
 					
-			if ( qi_req(chan, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata) != STS$K_SUCCESS )
+			if ( !(1 & (qi_req(chan, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata))) )
 			{
 				$LOG(STS$K_ERROR, "Error Link UID %d", req.cid);
 				send_ans(client_sock, HTTP_500);
@@ -1352,7 +1322,7 @@ HKEY runp_key;
 		EnterCriticalSection(&proc_handles_lock);
 		if ( proc_handles_cnt < CHLD_COUNT )
 		{
-			if ( (status = start_streamer_process(&hProc, client_sock, req.cid, remote, REQ$K_STREAM, req.start_pos)) != STS$K_SUCCESS )
+			if ( !(1 & (status = start_streamer_process(&hProc, client_sock, req.cid, remote, REQ$K_STREAM, req.start_pos))) )
 				exit_flag = $LOG(STS$K_FATAL, "Start Agent process failure");					
 		}
 		else status = $LOG(STS$K_WARN, "Failed to start agent, process count limit %d", CHLD_COUNT);
@@ -1360,7 +1330,7 @@ HKEY runp_key;
 		/*
 		 * Check status of starting Agent
 		 */
-		if ( status != STS$K_SUCCESS )
+		if ( !(1 & status) )
 		{
 			LeaveCriticalSection(&proc_handles_lock);
 			closesocket(client_sock);
@@ -1396,7 +1366,7 @@ HKEY runp_key;
 		/*
 		 * Opening QI session
 		 */
-		if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
+		if ( !(1 & qi_auth(&chan, &req.qi_ip)) )
 		{
 			$LOG(STS$K_ERROR, "Authentication to QI failed");
 			send_ans(client_sock, HTTP_401);
@@ -1407,7 +1377,7 @@ HKEY runp_key;
 		/*
 		 * Sent START_CID request to QI
 		 */				
-		if ( qi_req(chan, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata) != STS$K_SUCCESS )
+		if ( !(1 & qi_req(chan, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata)) )
 		{
 			$LOG(STS$K_INFO, "Error Start CID %d", req.cid);
 			closesocket(chan);
@@ -1446,13 +1416,13 @@ HKEY runp_key;
 		proc_handles[proc_handles_cnt++] = hProc;
 		LeaveCriticalSection(&proc_handles_lock);
 
-		$LOG(STS$K_INFO, "Sent 'start downloading' CID %d (%d bytes)", req.cid, cid_sz);		
+		$LOG(STS$K_INFO, "Sent 'start downloading' CID=%d (%d bytes)", req.cid, cid_sz);		
 		EnterCriticalSection(&crsec_dloader);	
 		WriteFile(downloader.hPipe, &cid_info, cid_sz, (LPDWORD)&status, NULL);
 		LeaveCriticalSection(&crsec_dloader);	
 
 		if ( status != cid_sz )		
-			exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());			
+			exit_flag = $LOG(STS$K_FATAL, "Writing CID=%d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());			
 
 		closesocket(client_sock);
 	}
