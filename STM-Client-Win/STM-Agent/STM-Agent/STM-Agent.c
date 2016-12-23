@@ -38,6 +38,7 @@
  *	16-DEC-2016	RRL	Changed I/O granularity (I/O read/write size) to align to MPEG TS's packet size (188 bytes);
  *				IOTMO from 1000 mseconds to 1500 mseconds;
  *				increased a number of buffers from 1024 -> 1536;
+ *	23-DEC-2016	RRL	Improved diagnostic messages.
  *					
  * --
  */
@@ -93,15 +94,14 @@ const char _usage [] =
 /*
  * Header of answer which will be sent to client
  */
-static const char ans[] = {	"HTTP/1.1 200 OK\r\n"
-				"Version: HTTP/1.1\r\n"
-				//"Content-Type: application/octet-stream\r\n"
-				"Content-Type: video/mp2t\r\n"
-				"Accept-Ranges: bytes\r\n"
-				"Cache-Control: no-cache, max-age=0\r\n"				
-				"Expires: Mon, 17 Nov 1958 00:00:01\r\n"
-				"Server: StarLet-TV/Peer-Agent/X.35/Build at " __DATE__ " " __TIME__ "\r\n"
-				"\r\n"
+static const char ans[] = {	"HTTP/1.1 200 OK" CRLF 
+				"Version: HTTP/1.1" CRLF 
+				"Content-Type: video/mp2t" CRLF 
+				"Accept-Ranges: bytes" CRLF 
+				"Cache-Control: no-cache, max-age=0" CRLF 				
+				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
+				"Server: StarLet-TV/Peer-Agent/X.35/Build at " __DATE__ " " __TIME__ 
+				CRLF CRLF 
 			  };
 
 DWORD	pid;					/* pid of process				*/
@@ -465,7 +465,7 @@ DWORD	BytesReturned, dwOffset = 0;
  */
 DWORD WINAPI send_stream(void *arg)
 {
-int status = 0, i, client_sock = *(int*)arg;
+int status = 0, i, client_sock = *(int*) arg;
 DWORD dTimeout = IOTMO;
 struct _stm_buf	*sbuf = NULL;
 
@@ -474,8 +474,10 @@ struct _stm_buf	*sbuf = NULL;
 	/*
 	 * Send HTTP's header of answer to client
 	 */
-	if ( (status = send(client_sock, ans, sizeof(ans)-1, 0)) != (sizeof(ans)-1) )
-		return	exit_flag = $LOG(STS$K_ERROR, "CID=%d : Error while sending answer header to client -> %d", cid, GetLastError());
+	i = sizeof(ans)-1;
+	if ( (i != (status = send(client_sock, ans, i, 0))) )
+		return	exit_flag = $LOG(STS$K_ERROR, "CID=%d : Error send header, send(%d, %d octets) -> %d, errno = %d", 
+			cid, client_sock, i, status, GetLastError());
 
 	/*
 	 * Start sending video stream
