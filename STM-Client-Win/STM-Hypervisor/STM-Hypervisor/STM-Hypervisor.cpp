@@ -48,6 +48,7 @@
  *	23-DEC-2016	RRL	Fixed bug with sending double HTTP answer 200 and 403;
  *				improved error handling and diagnistics;
  *				added a number of currently served CIDs into the VTID string.
+ *	26-DEC-2016	RRL	Fixed a logic bug in the parse_request(), improved error handling in the main loop.
  *				
  *
  * --
@@ -371,7 +372,7 @@ int status = STS$K_SUCCESS, len;
 
 	if ( send(clnt_sd, http_ans[code], len, 0) != len )
 		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", clnt_sd, len, code, WSAGetLastError());
-	else {$IFTRACE(trace, __TFAC__ "Sent answer[0:%d] = \n%.*s", len, len, http_ans[code]);}
+	else	$IFTRACE(trace, __TFAC__ "Sent answer[0:%d] = \n%.*s", len, len, http_ans[code]);
 
 	shutdown(clnt_sd, SD_BOTH);
 	closesocket(clnt_sd);
@@ -438,7 +439,7 @@ char dwnld_path[MAX_PATH];
 			$ASC(&dir), $ASC(&pipe_name), keep, time_update, $ASC(&speer_id) );
 
 	if ( trace )
-		sprintf(&args[len], " -trace");
+		len += sprintf(&args[len], " -trace");
 
 	$IFTRACE(trace, __TFAC__ "Command Line for STM-Downloader: %s", args);	
 
@@ -796,7 +797,9 @@ char tmp[255], *ptr, param[255];
 		return $LOG(STS$K_ERROR, "Unrecognized or illformed request '%.*s'", len, buf);
 		}	
 
-	$IFTRACE(trace, __TFAC__ "Request = %.*s", $ASC(&reqs[req.req_type = i]));
+	req.req_type = i;
+
+	$IFTRACE(trace, "Got request = %.*s", $ASC(&reqs[req.req_type]));
 
 	/*
 	 * Get VT User-Agent and form VTID - <[cids]ip:port,"User-Agent">
@@ -821,7 +824,7 @@ char tmp[255], *ptr, param[255];
 	 */
 	sscanf(buf, "GET /%*16[^?]?%255[^\n ]", &tmp);
 	for (i = 0; i < PARAMS_COUNT; i++)
-	{
+		{
 		if ( !(ptr = strstr(tmp, $ASCPTR(&params[i].name))) )
 			continue;
 
@@ -830,16 +833,16 @@ char tmp[255], *ptr, param[255];
 		if ( sscanf(ptr, "=%%22%255[^%%]%%22", param) ||
 		     sscanf(ptr, "=\"%255[^\"]", param) ||		     
 		     sscanf(ptr, "=%255[^& \n]", param)  )	
-		{
+			{
 			$IFTRACE(trace, "%.*s=%s", $ASC(&params[i].name), param);
 
 			if ( params[i].type == OPTS$K_INT ) 
 				*((int*)params[i].ptr) = atoi(param);				
 			else /* OPTS$K_STR */
 				$ASCLEN(params[i].ptr) = sprintf($ASCPTR(params[i].ptr), "%s", param);			
+			}
 		}
-	}
-
+	
 	switch ( req.req_type )
 	{
 		case REQ$K_VERIFY:
@@ -863,16 +866,18 @@ char tmp[255], *ptr, param[255];
 			if ( !$ASCLEN(&req.qi_ip) )
 				$ASCLEN(&req.qi_ip) = sprintf(&$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)], "%.*s", $ASC(&host));			
 
-			$IFTRACE(trace, __TFAC__ "Requested CID = %d", req.cid);
+			$IFTRACE(trace, "Requested CID = %d", req.cid);
 			return STS$K_SUCCESS;
 
 		case REQ$K_PLAYLIST:
 			//Send_playlist(clnt_sd, tmp);
 			send_ans(clnt_sd, HTTP_200);
 			return STS$K_WARN;
+		default:
+			$LOG(STS$K_ERROR,"Illegal/unrecognized request code = %d", req.req_type);
 	}
 
-	return STS$K_WARN;
+	return STS$K_ERROR;
 }
 
 
@@ -1000,7 +1005,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
 		$ILENULL };
 
-		/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
+	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
 	SHA1_Init(&sha);
 	SHA1_Update(&sha, buf, SHA_DIGEST_LENGTH * 2);
 
@@ -1230,7 +1235,7 @@ CID	cid_info;
 		if ( ( clnt_sd = accept(sock, (sockaddr*)&remote, &len) ) ==  INVALID_SOCKET )
 			return $LOG(STS$K_FATAL, "Accepting connection failure : %d", WSAGetLastError());
 
-		$LOG(STS$K_INFO, "Accepted new connection on port %d from %s:%d, qi_sd = %d", port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), clnt_sd);
+		$LOG(STS$K_INFO, "Accepted new connection on port %d from %s:%d, sd = %d", port, inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), clnt_sd);
 
 		/*
 		 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
@@ -1265,9 +1270,11 @@ CID	cid_info;
 		/*
 		 * Parse URL request
 		 */
-		if ( !(1 & parse_request(clnt_sd, buf, i, &remote)) )
+		if ( !(1 & (status = parse_request(clnt_sd, buf, i, &remote))) )
 			{
-			closesocket(clnt_sd);
+			$LOG(STS$K_ERROR, "Illegal/Unrecognized request [0:%u]\n%.*s", i, i, buf);
+			
+			send_ans(clnt_sd, HTTP_400);
 			continue;
 			}
 
@@ -1300,6 +1307,8 @@ CID	cid_info;
 		 */
 		if ( (req.req_type != REQ$K_STREAM) && (req.req_type != REQ$K_MOVIE) )
 			{
+			$LOG(STS$K_ERROR, "Illegal/Unrecognized request");
+
 			send_ans(clnt_sd, HTTP_400);
 			continue;
 			}

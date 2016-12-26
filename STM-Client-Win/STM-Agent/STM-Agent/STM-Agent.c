@@ -66,7 +66,7 @@ ASC		dir = {$ASCINI("%TEMP\\vcache")};/* A directory to keep accumulated files	*
 int		trace = 0,			/* Produce extensible diagnostic output		*/
 		chan = -1,			/* Descriptor of I/O network channel		*/
 		cid = 0,			/* A channel id, used internally		*/
-		delay = 0;			/* Delay in seconds before start streaming	*/
+		delay = 7;			/* Delay in seconds before start streaming	*/
 
 OPTS optstbl [] =
 {
