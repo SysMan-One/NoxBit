@@ -36,6 +36,9 @@
 *	15-NOV-2016	RRL	Changed POSIX-branch stmqr$connect () to using I/O connect's timeout and replacing gethostbyname() shit
 *				with getaddrinfo() shit.
 *	24-NOV-2016	RRL	Reduced a number of diagnostic messages.
+*	22-DEC-2016	RRL	Fixed incorrect call in the _stmqr$connect (); removed has been commented stuff;
+*				added some logging in the _stmqr$connect ();
+*	26-DEC-2016	RRL	Added implicite set/clrea Non-Blocking IO mode in the _stmqr$read/send routines.
 *
 *--
 */
@@ -87,14 +90,34 @@
 #include	"STM-QInfo.h"
 
 
-static const int on	= 1,
+static const int on	= 1, off = 0,
 		iotmo	= 5;		/* I/O timeout = 5 seconds	*/
 
-
-
-
-
 #ifndef		WIN32
+
+static inline int	__set_nonbio_flag	(
+		int	sd,
+		int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+
+	if ( flag && !(status & O_NONBLOCK) )
+		{
+		if ( 0 > (status = fcntl(sd, F_SETFL, status | O_NONBLOCK)) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status | flag);
+		}
+	else if ( !flag && (status & O_NONBLOCK) )
+		{
+		if ( 0 > (status = fcntl(sd, F_SETFL, status & (~O_NONBLOCK))) )
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status & (~O_NONBLOCK) );
+		}
+
+	return	STS$K_SUCCESS;
+}
 
 static inline int	__setsockflag	(
 		int	sd,
@@ -113,7 +136,6 @@ int	status;
 	return	STS$K_SUCCESS;
 }
 
-
 static inline int	__clrsockflag	(
 		int	sd,
 		int	flag
@@ -131,7 +153,6 @@ int	status;
 	return	STS$K_SUCCESS;
 }
 
-
 static void *	__get_in_addr(struct sockaddr *sa)
 {
 	if (sa->sa_family == AF_INET)
@@ -139,8 +160,6 @@ static void *	__get_in_addr(struct sockaddr *sa)
 
 	return &(((struct sockaddr_in6*)sa)->sin6_addr);
 }
-
-
 
 
 /**
@@ -176,7 +195,7 @@ char	buf[512], service[32];
 	if ( portend )
 		{
 		for ( i = $MIN(port, portend); i < $MAX(port, portend); i++ )
-			if ( 1 & (status = __connect(sd, host, i, 0)) )
+			if ( 1 & (status  = _stmqr$connect(sd, host, i, 0)) )
 				return	status;
 		}
 
@@ -211,7 +230,7 @@ char	buf[512], service[32];
 		{
 		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
 
-		$TRACE(__TFAC__ "Connecting to %s (%s:%u) ...", host, buf, port);
+		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, buf, port);
 
 		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
 			&& (errno != EINPROGRESS) && (errno !=EALREADY) )
@@ -244,7 +263,7 @@ char	buf[512], service[32];
 		return STS$K_ERROR;
 		}
 
-	$TRACE(__TFAC__ "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
+	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
 
 	*sd = pfd.fd;
 
@@ -252,6 +271,20 @@ char	buf[512], service[32];
 }
 #else		/* if WIN32	*/
 
+static	inline int	__set_nonbio_flag
+			(
+			int	sd,
+			int	flag
+			)
+{
+int	status;
+
+	if ( 0 > (status = ioctlsocket(sd, FIONBIO, (DWORD*) &flag)) )
+		return	$LOG(STS$K_ERROR, "fcntl/ioctlsocket(%d, %s) -> %d",
+				sd, status, flag ? "ON" : "OFF", errno);
+
+	return	STS$K_SUCCESS;
+}
 
 
 /**
@@ -347,6 +380,8 @@ WSADATA WsaData;
 		return STS$K_ERROR;
 		}
 
+
+#if	0	//???
 	/*
 	 * Set socket mode to non-BLOCKED mode to performs a timeout handling
 	 */
@@ -358,8 +393,7 @@ WSADATA WsaData;
 
 	if ( setsockopt(sd, SOL_SOCKET, SO_KEEPALIVE, (char *) &on, sizeof(on)) == -1 )
 		$LOG(STS$K_ERROR, "setsockopt(%d, SO_KEEPALIVE) -> %d", sd, errno);
-
-	status = sizeof(struct sockaddr);
+#endif
 
 	*chan = sd;
 
@@ -502,8 +536,6 @@ int	status, i;
 }
 #endif
 
-
-
 /**
  * @brief ___read_n_bytes - read n bytes from the network buffer, wait if not all data has been get
  *		but no more then 13 loops with specified timeout.
@@ -534,6 +566,8 @@ fd_set	fds;
 struct timeval	tmos;
 #endif
 
+	__set_nonbio_flag(sd, on);
+
 	for ( retrycount = 13; restbytes && retrycount; )
 		{
 		/*
@@ -543,7 +577,6 @@ struct timeval	tmos;
 			return	STS$K_SUCCESS;
 
 		stv = errno;
-
 
 #ifndef	WIN32
 		if ( (status < 0) && (stv != EAGAIN) )
@@ -585,8 +618,6 @@ struct timeval	tmos;
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d bytes %d times, rest %d bytes", sd, bufsz, 13, restbytes);
 }
 
-
-
 /**
  * @brief _stmqr$read_pdu - Read from network buffer a Protocol Data Unit,
  *	get firstly word-length-prefix, check buffers space  for whole PDU, read PDU into the has been allocated
@@ -607,6 +638,8 @@ int	_stmqr$read_pdu	(
 {
 int	status;
 unsigned short len;
+
+	status = __set_nonbio_flag(chan, on);
 
 	/*
 	 * Try to read word-length-prefix
@@ -630,10 +663,6 @@ unsigned short len;
 
 	pdu->code	= ntohl(pdu->code);
 
-//	$TRACE(__TFAC__ "PDU:%d octets, code = %08x from %s:%d", ppdu->len, ppdu->code,
-//			inet_ntoa(_ctx->sock.sin_addr), ntohs(_ctx->sock.sin_port) );
-//	$DUMPHEX(ppdu, ppdu->len + STMQR_PDU_SZ);
-
 	return	STS$K_SUCCESS;
 }
 
@@ -654,6 +683,8 @@ int	_stmqr$send_pdu	(
 			)
 {
 int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
+
+	status = __set_nonbio_flag(chan, off);
 
 	/*
 	 * Host -> NBO
