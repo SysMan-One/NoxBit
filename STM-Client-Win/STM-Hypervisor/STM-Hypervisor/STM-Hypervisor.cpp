@@ -49,6 +49,7 @@
  *				improved error handling and diagnistics;
  *				added a number of currently served CIDs into the VTID string.
  *	26-DEC-2016	RRL	Fixed a logic bug in the parse_request(), improved error handling in the main loop.
+ *	27-DEC-2016	RRL	Fixed incorrect branching in the main loop in case when CID already has been streamed.
  *				
  *
  * --
@@ -561,7 +562,7 @@ int i, dwld_rest_count = 0;
 
 			for (dwld_rest_count++; dwld_rest_count <= 13; dwld_rest_count++)
 			{
-				if ( start_downloader_process() == STS$K_SUCCESS )
+				if ( 1 & start_downloader_process() )
 				{
 					dwld_rest_count = 0;
 					break;
@@ -723,7 +724,6 @@ int len;
 	if ( !CreateProcess((LPTSTR)agent_path, (LPTSTR)args, NULL, NULL, TRUE, NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi) )
 		return $LOG(STS$K_FATAL, "Starting %s process failure : %d", ((agent_type == REQ$K_STREAM) ? "STM-Agent" : "STM-Movie"), GetLastError());		
 
-	$IFTRACE(trace, __TFAC__ "chan = %d closed", clnt_sd);
 
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
@@ -1370,27 +1370,37 @@ CID	cid_info;
 		 * Add started agent to associated cid and continue listening or connect to QI and start downloading new cid
 		 */
 		status = 0;
-		for (std::list<CID>::iterator it = cids.begin(); it != cids.end(); ++it)
+		for (std::list<CID>::iterator cidp = cids.begin(); cidp != cids.end(); ++cidp)
 			{
-			if ( status = (it->cid == req.cid) )
+			if ( status = (cidp->cid == req.cid) )
 				{	
 				/*
 				 * If requested cid is already exist in list, just add Agent`s process handle to cid and register handle in child process monitor
 				 */
-				it->state = 1;
-				it->agents.push_back(hProc);
+				cidp->state = 1;
+				cidp->agents.push_back(hProc);
 				proc_handles[proc_handles_cnt++] = hProc;
 				break;
 				}
+			}
+
+		if ( !status )
+			{
+			/* Add new CID to list and register Agent handle process in process monitor */
+			cids.push_back(cid_info);
+			proc_handles[proc_handles_cnt++] = hProc;
 			}
 
 		LeaveCriticalSection(&proc_handles_lock);
 		
 		if ( status )
 			{
-			send_ans(clnt_sd, HTTP_500);			
+			$LOG(STS$K_WARN, "CID=%d already has been streamed", req.cid);
+
+			closesocket(qi_sd);
 			continue;
-			}	
+			}
+
 
 		/*
 		 * Create shared socket for Downloader
@@ -1399,17 +1409,10 @@ CID	cid_info;
 			{
 			$LOG(STS$K_ERROR, "WSADuplicateSocket failure : %d", WSAGetLastError());
 			TerminateProcess(hProc, STS$K_SUCCESS);
+
 			send_ans(clnt_sd, HTTP_500);		
 			continue;
 			}
-
-		/*
-		 * Add new CID to list and register Agent handle process in process monitor
-		 */
-		EnterCriticalSection(&proc_handles_lock);
-		cids.push_back(cid_info);
-		proc_handles[proc_handles_cnt++] = hProc;
-		LeaveCriticalSection(&proc_handles_lock);
 
 		$IFTRACE(trace, __TFAC__ "Sent 'start downloading' CID=%d (%d bytes)", req.cid, cid_sz);		
 		EnterCriticalSection(&crsec_dloader);	
@@ -1419,7 +1422,7 @@ CID	cid_info;
 		if ( status != cid_sz )		
 			exit_flag = $LOG(STS$K_FATAL, "Writing CID=%d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());			
 
-		closesocket(clnt_sd);
+		//closesocket(clnt_sd);
 		}
 
 	WaitForSingleObject(monitor_tid, 5000);

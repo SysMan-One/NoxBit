@@ -39,6 +39,8 @@
  *				IOTMO from 1000 mseconds to 1500 mseconds;
  *				increased a number of buffers from 1024 -> 1536;
  *	23-DEC-2016	RRL	Improved diagnostic messages.
+ *	27-DEC-2016	RRL	Replaced "FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN" with 0 due error 87 during
+ *				ReadFile().
  *					
  * --
  */
@@ -325,25 +327,24 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * Is there has been found existen file - send it to VT ...
 	 */
 	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, 
-			OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, NULL)) != INVALID_HANDLE_VALUE) )
-	{
+			OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) ) // FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN
+		{
 		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "CID=%d : '%s', Seq. No = %d", cid, fname, fseq);
 	
 		$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid, fname, idle_flag);
 		idle_flag = 0;
 
-		if ( read_stream_file(hFile, fname) != STS$K_SUCCESS )
+		if ( !(1 & read_stream_file(hFile, fname)) )
 			$LOG(STS$K_ERROR, "CID=%d : Error while reading from file '%s' -> %d", cid, fname, GetLastError());
 
 		CloseHandle(hFile);
 		$LOG(STS$K_INFO, "CID=%d : Transferring '%s' finished", cid, fname);
-	}
-	else	
-	{
+		}
+	else	{
 		$LOG(STS$K_INFO, "CID=%d : Delay %d sec ... ", cid, delay);
 		Sleep(delay * 1000);	
-	}
+		}
 
 	$LOG(STS$K_INFO, "CID=%d : Start waiting new files ...", cid);
 	
@@ -429,7 +430,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			$LOG(STS$K_INFO, "CID=%d : Start transferring '%s', idle_flag = %d", cid,  fname, idle_flag);
 			idle_flag = 0;
 
-			if ( read_stream_file(hFile, fname) != STS$K_SUCCESS )
+			if ( !(1 & read_stream_file(hFile, fname)) )
 				$LOG(STS$K_ERROR, "CID=%d : Reading from file '%s' failure -> %d", cid, fname, GetLastError());
 
 			CloseHandle(hFile);
