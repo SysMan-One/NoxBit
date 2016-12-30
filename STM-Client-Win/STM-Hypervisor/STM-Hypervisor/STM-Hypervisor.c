@@ -54,6 +54,8 @@
  *	28-DEC-2016	RRL	Fixed incorrect VERIFY request handling in the parse_request(); simplified and improved
  *				logic in the main loop;
  *	29-DEC-2016	RRL	Replaced STL stuff by plain-C. STM-Hypervisor.CPP renamed to .C
+ *	30-DEC-2016	RRL	Resolved incorrect CID deletion after STM-Agent termination;
+ *				correct number of STM-Agents for one CID;
  *				
  *
  * --
@@ -518,7 +520,7 @@ DWORD WINAPI child_monitor (void *arg)
 {
 DWORD dTimeout = 2000, status = 0, DloaderKillTime = 0;
 int	pind, dwld_rest_count = 0, i, cid;
-CID *	cidp;
+CID *	cidp, oldcid;
 
 	$LOG(STS$K_SUCCESS, "Child processes monitor was started");
 
@@ -612,6 +614,8 @@ CID *	cidp;
 			$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped, PID = %d", GetProcessId(proc_handles[pind]));
 
 			cidp = &cids_tbl[pind];
+			oldcid = *cidp;
+
 			/*
 			 * Find process with specific Handle in list of cids and delete
 			 */
@@ -626,24 +630,24 @@ CID *	cidp;
 			/*
 			* If no more agents associated with cid, sent it to Downloader and stop
 			*/
-			for ( i = 1, status = 0; (i < proc_handles_cnt) && (status = (cid == cidp->cid)); i++);
+			for ( i = 1, status = 0; (i < proc_handles_cnt) && !(status = (cid == cidp->cid)); i++);
 
 			if ( !status )
 				{
-				$IFTRACE(trace, __TFAC__ "No Agents served CID=%d", cidp->cid);
+				$IFTRACE(trace, __TFAC__ "No Agents served CID=%d", oldcid.cid);
 
-				closesocket(cidp->qi_sd);
-				cidp->qi_sd = cidp->state = 0;
+				closesocket(oldcid.qi_sd);
+				oldcid.qi_sd = oldcid.state = 0;
 
-				$LOG(STS$K_INFO, "Sent 'stop downloading' CID=%d (%d bytes)", cidp->cid, cid_sz);
+				$LOG(STS$K_INFO, "Sent 'stop downloading' CID=%d (%d bytes)", oldcid.cid, cid_sz);
 
 				EnterCriticalSection(&crsec_dloader);
-				WriteFile(downloader.hPipe, &(*cidp), cid_sz, &status, NULL);
+				WriteFile(downloader.hPipe, &oldcid, cid_sz, &status, NULL);
 				LeaveCriticalSection(&crsec_dloader);
 
 				if ( status != cid_sz )
 					{			
-					exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", cidp->cid, status, GetLastError());
+					exit_flag = $LOG(STS$K_FATAL, "Writing CID %d to Named pipe failure (%d bytes) : %d", oldcid.cid, status, GetLastError());
 					break;
 					}
 				}		
@@ -756,7 +760,7 @@ int	parse_request	(
 	struct sockaddr_in * rsock
 			)
 {
-int i;
+int	i, status;
 char tmp[255], *ptr, param[255];
 
 	/*
@@ -795,18 +799,6 @@ char tmp[255], *ptr, param[255];
 	req.req_type = i;
 
 	$IFTRACE(trace, __TFAC__ "[#%d] Got request code %d (%.*s)",clnt_sd, req.req_type, $ASC(&reqs[req.req_type]));
-
-	/*
-	 * Get VT User-Agent and form VTID - <[cids]ip:port,"User-Agent">
-	 */
-	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(tmp, "User-Agent: %s[^\n]",  tmp) )
-		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d,\"%s\"", 
-		proc_handles_cnt, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), tmp);
-	else	$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d", 
-		proc_handles_cnt, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
-
-	$IFTRACE(trace, __TFAC__ "[#%d] VTID[0:%u] = ('%.*s')",clnt_sd, $ASCLEN(&req.vtid), $ASC(&req.vtid) );
-
 	
 	/*
 	* Get start position Range: bytes=<start_position>-
@@ -842,7 +834,22 @@ char tmp[255], *ptr, param[255];
 				$ASCLEN(params[i].ptr) = sprintf($ASCPTR(params[i].ptr), "%s", param);			
 			}
 		}
-	
+
+	/*
+	 * Get VT User-Agent and form VTID - <[cids]ip:port,"User-Agent">
+	 */
+	for ( i = 1, status = 0; req.cid && (i < proc_handles_cnt); i++)
+		status += (req.cid == cids_tbl[i].cid);
+
+	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(tmp, "User-Agent: %s[^\n]",  tmp) )
+		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d,\"%s\"", 
+		status, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), tmp);
+	else	$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d", 
+		status, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
+
+	$IFTRACE(trace, __TFAC__ "[#%d] VTID[0:%u] = ('%.*s')",clnt_sd, $ASCLEN(&req.vtid), $ASC(&req.vtid) );
+
+
 	switch ( req.req_type )
 	{
 		case REQ$K_VERIFY:

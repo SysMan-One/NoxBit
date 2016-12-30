@@ -71,7 +71,8 @@
  *	30-DEC-2016	RRL	Added a logic to check that STM-Agent for the CID - is up and running;
  *				improved error handling and diagnostic messages;
  *				fixed a problem with consuming CPU by main thread;
- *				added CID.rsock member for debug purpose.
+ *				added CID.rsock member for debug purpose;
+ *				resolved incorrect decativation of the CID;
  *	
  *				
  *
@@ -295,9 +296,13 @@ CID	cid_info;
 					 * close channel, break loop ...
 					 */
 					_stmqr$shut(cid_info.qi_sd);
-					
-					$IFTRACE(trace, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - already here on [#%d], skip.",
+
+					$IFTRACE(trace & pcid->state, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - already here on [#%d], skip.",
 						cid_info.qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
+
+					$IFTRACE(trace & (!pcid->state), __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - switched off.",
+						pcid->qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
+
 					break;						
 				}
 			}

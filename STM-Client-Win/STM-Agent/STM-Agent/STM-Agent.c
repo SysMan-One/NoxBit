@@ -42,7 +42,8 @@
  *	23-DEC-2016	RRL	Improved diagnostic messages.
  *	27-DEC-2016	RRL	Replaced "FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN" with 0 due error 87 during
  *				ReadFile().
- *	30-DEC-2016	RRL	Create a system's wide semaphore to help Downloader checking a reader of the CID.
+ *	30-DEC-2016	RRL	Create a system's wide semaphore to help Downloader checking a reader of the CID;
+ *				commented some unuseful stuff.
  *					
  * --
  */
@@ -381,7 +382,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			 */
 			if ( !(1 & __starlet$pattern_match(FileName, FileMask)) )
 			{
-				$IFTRACE(trace, __TFAC__ "'%s' did not match to '%s', skip.", FileName, FileMask);
+				//$IFTRACE(trace, __TFAC__ "'%s' did not match to '%s', skip.", FileName, FileMask);
 				continue;			
 			}
 
