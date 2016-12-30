@@ -52,6 +52,7 @@
 *	29-NOV-2016	RRL	Added /MAX_UP /MAX_CONN options.
 *	 5-DEC-2016	RRL	Some code reorganazing.
 *	 8-DEC-2016	RRL	Increased restart interval from 7200 second to 2 * 7200.
+*	30-DEC-2016	RRL	Added sleep() in the main loop to prevent CPU consuming.
 *
 *--
 */
@@ -94,8 +95,8 @@
 #pragma GCC diagnostic ignored  "-Wwrite-strings"
 #endif
 
-#define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
-#define		__TRACE__	/* Enable $TRACE facility macro				*/
+//#define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
+//#define		__TRACE__	/* Enable $TRACE facility macro				*/
 
 #define		__FAC__	"STMPUSH"
 #define		__TFAC__ __FAC__ ": "
@@ -771,6 +772,10 @@ time_t	rtime, now;
 
 	while ( !exit_flag )
 		{
+		/* To prevent consuming CPU!!!	*/
+		for(status = 3; status = ::sleep(status); );
+
+
 		/* Rewind logfile ... */
 		__starlet$rewindlogfile(logsize);
 
@@ -797,6 +802,9 @@ time_t	rtime, now;
 				case	1200:	// portmap_log_alert
 				case	383:	// tracker_error_alert
 					break;
+
+				case	1553:	// add_torrent_alert
+					$IFLOG(logging, STS$K_WARN, "-----------------------------------------------------");
 
 				default:
 					$IFLOG(logging, STS$K_WARN, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
