@@ -45,6 +45,7 @@
 **				added a logic to __starlet$readconfig () and __starlet$getparams () to recognize shortened keywords.
 **	24-NOV-2016	RRL	Rollback changes related to allow abbreviation.
 **	 5-DEC-2016	RRL	Correct hex digits output.
+**	30-DEC-2016	RRL	Changed format specifier for the PID/TID to be more human readable and useful.
 **
 **
 */
@@ -74,11 +75,17 @@
 #include	<execinfo.h>
 #include	<arpa/inet.h>
 #include	<pthread.h>
+#include	<syslog.h>
+
+#define	PID_FMT	"0x%08X"
+
 
 	#define	TIMSPECDEVIDER	1000000	/* Used to convert timespec's nanosec tro miliseconds */
 #elif	WIN32
-	#define	pthread_self()	GetCurrentThreadId()
+	//#define	pthread_self()	GetCurrentThreadId()
+	#define	pthread_self()	GetCurrentProcessId()
 	#define	TIMSPECDEVIDER	1000	/* Used to convert timeval's microseconds to miliseconds */
+	#define	PID_FMT	"%6d"
 #else
 	#define	pthread_self()	(0xDEADBEEF)
 #endif
@@ -664,8 +671,8 @@ void	starlet$trace	(
 {
 va_list arglist;
 
-const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] "},
-	mfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] "};
+const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u " PID_FMT " [%s\\%u] "},
+	mfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u " PID_FMT " [%s\\%s\\%u] "};
 char	out[1024];
 
 unsigned olen;
@@ -722,9 +729,9 @@ unsigned	starlet$log
 
 {
 va_list arglist;
-const char lfmt [] = "%02u-%02u-%04u %02u:%02u:%02u.%03u 0x%X %%%s%3s";
+const char lfmt [] = "%02u-%02u-%04u %02u:%02u:%02u.%03u " PID_FMT " %%%s%3s";
 char	out[1024];
-unsigned olen, _sev = sev;
+unsigned olen, _sev = sev, opcom = sev & STS$K_SYSLOG;
 struct tm _tm;
 struct timespec now;
 
@@ -763,6 +770,17 @@ struct timespec now;
 	if ( _sev != STS$K_SUCCESS )
 		fflush (logoutput ? logoutput : stdout);
 
+#ifndef	WIN32
+	if ( opcom )
+		{
+		va_start (arglist, fmt);
+		olen = vsnprintf(out, sizeof(out), fmt, arglist);
+		va_end (arglist);
+
+		syslog( LOG_PID | ((sev & 1) ? LOG_INFO : LOG_ERR), "%.*s", olen, out);
+		}
+#endif
+
 	return	_sev;
 }
 
@@ -780,12 +798,14 @@ unsigned	starlet$logd
 
 {
 va_list arglist;
-const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%u] %%%s%3s"},
-	mfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u [0x%X %s\\%s\\%u] %%%s%3s"};
+const char	lfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u " PID_FMT " [%s\\%u] %%%s%3s"},
+	mfmt [] = {"%02u-%02u-%04u %02u:%02u:%02u.%03u " PID_FMT " [%s\\%s\\%u] %%%s%3s"};
 char	out[1024];
-unsigned olen, _sev = sev;
+unsigned olen, _sev = sev, opcom = sev & STS$K_SYSLOG;
 struct tm _tm;
 struct timespec now;
+
+	sev &= ~STS$K_SYSLOG;
 
 	/*
 	** Some sanity check
@@ -824,6 +844,17 @@ struct timespec now;
 
 	if ( _sev != STS$K_SUCCESS )
 		fflush (logoutput ? logoutput : stdout);
+
+#ifndef	WIN32
+	if ( opcom )
+		{
+		va_start (arglist, __li);
+		olen = vsnprintf(out, sizeof(out), fmt, arglist);
+		va_end (arglist);
+
+		syslog( LOG_PID | ((sev & 1) ? LOG_INFO : LOG_ERR), "%.*s", olen, out);
+		}
+#endif
 
 	return	_sev;
 }

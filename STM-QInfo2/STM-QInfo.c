@@ -38,7 +38,7 @@
 *	24-NOV-2016	RRL	Reduced a number of diagnostic messages.
 *	22-DEC-2016	RRL	Fixed incorrect call in the _stmqr$connect (); removed has been commented stuff;
 *				added some logging in the _stmqr$connect ();
-*	26-DEC-2016	RRL	Added implicite set/clrea Non-Blocking IO mode in the _stmqr$read/send routines.
+*	26-DEC-2016	RRL	Added explicite set/clear Non-Blocking IO mode in the _stmqr$read/send routines.
 *
 *--
 */
@@ -72,7 +72,6 @@
 
 
 #include	<openssl/sha.h>
-
 
 #ifndef	WIN32
 #pragma GCC diagnostic push
@@ -115,40 +114,6 @@ int	status;
 		if ( 0 > (status = fcntl(sd, F_SETFL, status & (~O_NONBLOCK))) )
 			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status & (~O_NONBLOCK) );
 		}
-
-	return	STS$K_SUCCESS;
-}
-
-static inline int	__setsockflag	(
-		int	sd,
-		int	flag
-			)
-{
-int	status;
-
-	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
-		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
-
-	if ( !(status & flag) )
-		if ( 0 > (status = fcntl(sd, F_SETFL, status | flag)) )
-			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status | flag);
-
-	return	STS$K_SUCCESS;
-}
-
-static inline int	__clrsockflag	(
-		int	sd,
-		int	flag
-			)
-{
-int	status;
-
-	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
-		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
-
-	if ( (status & flag) )
-		if ( 0 > (status = fcntl(sd, F_SETFL, status  & (~flag))) )
-			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status  & (~flag) );
 
 	return	STS$K_SUCCESS;
 }
@@ -216,7 +181,7 @@ char	buf[512], service[32];
 	if ( 0 > (pfd.fd = socket(AF_INET, SOCK_STREAM, 0)) )
 		return	$LOG(STS$K_FATAL, "socket(AF_INET, SOCK_STREAM) -> %d", errno);
 
-	if ( !( 1 & __setsockflag (pfd.fd, O_NONBLOCK)) )
+	if ( !( 1 & __set_nonbio_flag (pfd.fd, on)) )
 		{
 		close (pfd.fd);
 		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
@@ -609,7 +574,7 @@ struct timeval	tmos;
 
 		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
 #endif
-			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, requested %d bytes, rest %d bytes", sd, errno, bufsz, restbytes);
+			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno = %d, requested %d bytes, rest %d bytes", sd, errno, status, bufsz, restbytes);
 
 		retrycount--;
 		}
@@ -650,8 +615,8 @@ unsigned short len;
 	len	= ntohs(len);
 
 	if ( maxlen < (sizeof(pdu->len) + sizeof(pdu->code) + len ) )
-		return	$LOG(STS$K_ERROR, "Not enough space (%d bytes) to place whole PDU (%d bytes) ",
-			maxlen, sizeof(pdu->len) + sizeof(pdu->code) + len);
+		return	$LOG(STS$K_ERROR, "[#%d] Not enough space (%d bytes) to place whole PDU (%d bytes) ",
+			chan, maxlen, sizeof(pdu->len) + sizeof(pdu->code) + len);
 
 	pdu->len = len;
 
@@ -693,7 +658,7 @@ int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
 	pdu->code= htonl(pdu->code);
 
 	if ( (status = send(chan, (char *) pdu, len, 0 )) != len )
-		return	$LOG(STS$K_ERROR, "send(%d, %d from %d bytes) -> %d", chan, status, len, errno);
+		return	$LOG(STS$K_ERROR, "[#%d] send(%d from %d bytes) -> %d", chan, status, len, status,  errno);
 
 	return	STS$K_SUCCESS;
 }

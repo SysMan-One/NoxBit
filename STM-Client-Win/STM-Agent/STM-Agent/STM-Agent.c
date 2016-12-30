@@ -1,3 +1,4 @@
+#define	__MODULE__	"STM-AGENT"
 /*
  * ++
  *
@@ -41,6 +42,7 @@
  *	23-DEC-2016	RRL	Improved diagnostic messages.
  *	27-DEC-2016	RRL	Replaced "FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN" with 0 due error 87 during
  *				ReadFile().
+ *	30-DEC-2016	RRL	Create a system's wide semaphore to help Downloader checking a reader of the CID.
  *					
  * --
  */
@@ -56,7 +58,7 @@
 #define		_DEBUG
 
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
-#define		__TFAC__ "AGENT: "		/* Special prefix for $TRACE			*/
+#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils			*/
 
 /* MPEGDEFS.H	*/
@@ -542,6 +544,31 @@ struct _stm_buf	*sbuf = NULL;
 }
 
 
+struct security_attributes
+{
+	SECURITY_ATTRIBUTES sa;
+	SECURITY_DESCRIPTOR sd;
+} sa;
+
+
+int	init_security_attributes_allow_all (struct security_attributes *obj)
+{
+
+	memset(obj, 0, sizeof(struct security_attributes));
+
+	obj->sa.nLength = sizeof (SECURITY_ATTRIBUTES);
+	obj->sa.lpSecurityDescriptor = &obj->sd;
+	obj->sa.bInheritHandle = FALSE;
+
+	if ( !InitializeSecurityDescriptor (&obj->sd, SECURITY_DESCRIPTOR_REVISION) )
+		return 0;
+	if ( !SetSecurityDescriptorDacl (&obj->sd, TRUE, NULL, FALSE) )
+		return 0;
+
+	return	1;
+} 
+
+
 /*
  * Main function: start scanning and streaming threads
  */
@@ -550,6 +577,8 @@ int main (int argc, char *argv[])
 int status, i;
 HANDLE scan_tid, strm_tid;
 WSADATA WsaData;
+char	sema_name [MAX_PATH];
+HANDLE	sema_hnd;
 
 	/*
 	 * Process command line arguments
@@ -557,7 +586,16 @@ WSADATA WsaData;
 	__starlet$getparams(argc, argv, optstbl);
 	__starlet$showparams(optstbl);
 
-	$LOG(STS$K_INFO, "CID=%d : Started, net I/O chan = %d", cid, chan);
+	/**
+	*/
+	init_security_attributes_allow_all (&sa);
+
+	sprintf(sema_name, "Global\\StarLet-TV-CID=%d", cid);
+
+	if ( !(sema_hnd = CreateSemaphore(&sa.sa, 1, 1, sema_name)) )
+		return	$LOG(STS$K_ERROR, "CreateSemaphore(%s), errno = %d", sema_name, GetLastError());
+
+	$LOG(STS$K_INFO, "CID=%d : Started, net I/O chan = %d, sema = %s/%d", cid, chan, sema_name, sema_hnd);
 
 	/*
 	 * Initialize WSA
@@ -576,20 +614,20 @@ WSADATA WsaData;
 	 */
 	InitializeCriticalSection(&read_crsec);
 	if ( (scan_tid = CreateThread(NULL, 0, read_stream, (void*)$ASCPTR(&dir), 0, NULL)) == NULL )
-	{
+		{
 		closesocket(chan);
 		return $LOG(STS$K_FATAL, "CID=%d : Creation scanning thread was failed -> %d", cid, GetLastError());
-	}
+		}
 
 	/*
 	 * Start streaming thread
 	 */
 	InitializeCriticalSection(&send_crsec);
 	if ( (strm_tid = CreateThread(NULL, 0, send_stream, (void*)&chan, 0, NULL)) == NULL )
-	{
+		{
 		closesocket(chan);
 		return $LOG(STS$K_FATAL, "CID=%d : Creation streaming thread was failed -> %d", cid, GetLastError());
-	}
+		}
 	
 	/* Looping ... waiting for something ... */
 	while ( !exit_flag && ((idle_flag++)  < 60) )

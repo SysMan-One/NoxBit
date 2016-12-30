@@ -57,6 +57,8 @@
 **	28-JUL-2016	RRL	Added $CMP_STORE_LONG(src, old_val, new_val);
 **	20-NOV-2016	RRL	Added a logic to check that entry is belong (or not) to queue to be inserted in.
 **	 5-DEC-2016	RRL	Added $IFLOG to performs conditional logging, expiremental.
+**	22-DEC-2016	RRL	Added STS$K_SYSLOG option to send copy of message to the SYSLOG service .
+**	27-DEC-2016	RRL	Added __starlet$clrqueue () routine.
 **
 */
 
@@ -274,6 +276,7 @@ typedef	struct	__queue	{
 #define STS$K_INFO	3
 #define STS$K_FATAL	4
 #define STS$K_UNDEF	8
+#define	STS$K_SYSLOG	16	/* This option forc sending message to the syslog service	*/
 
 #define $STATUS_ERROR(code) 	( ((code) & STS$K_ERROR ) || ((code) & STS$K_FATAL) )
 
@@ -352,6 +355,60 @@ inline	static	int __starlet$unlockspin (void * lock)
 
 
 #define	$UNLOCK_LONG(lock)	__starlet$unlockspin(lock)
+
+
+
+
+/*
+ * Description: Remove all entries from the given queue
+ *
+ * Input:
+ *	que:	A pointer to QUEUE structure
+ *
+ * Output:
+ *	count:	A count of entries in the QUEUE before cleanuping
+ *
+ * Return:
+ *	condition code
+ */
+inline static int __starlet$clrqueue (void * que,  unsigned * count)
+{
+QUEUE * _que = (QUEUE *) que;
+ENTRY *	_ent;
+int	nums;
+
+	/*
+	 * Sanity check
+	 */
+	if ( !_que || !count )
+		return	SS$_ACCVIO;
+
+	if ( !_que->count )
+		return	LIB$_QUEWASEMP;
+
+	/*
+	 * Acquire lock
+	 */
+	if ( !(1 & __starlet$lockspin( &_que->lock)) )
+		return	SS$_CANCEL;
+
+	/* Store entries counter */
+	*count = nums = _que->count;
+
+	/* Run over all entries, zeroing link to queue ... */
+	for ( _ent = _que->head; nums; nums--, _ent = _ent->right)
+		_ent->queue = NULL;
+
+	_que->count = 0;
+	_que->head = _que->tail = NULL;
+
+
+	/*
+	 * Release the spinlock
+	 */
+	return	__starlet$unlockspin(&_que->lock);
+}
+
 
 
 
@@ -909,6 +966,11 @@ ENTRY *	entp, * _entleft = NULL, * _entright = NULL;
 /*	Remove a givent entry from the queueue.
  */
 #define	$REMQENT(que, ent, count)	__starlet$remqent ((QUEUE *) que, (void **)ent, (unsigned *) count)
+
+
+/*	Remove all entries form the queue.
+ */
+#define	$CLRQUE(que, count)	__starlet$clrqueue ((QUEUE *) que, (unsigned *) count)
 
 
 /* Macros to return minimal/maximum value from two given integers		*/
