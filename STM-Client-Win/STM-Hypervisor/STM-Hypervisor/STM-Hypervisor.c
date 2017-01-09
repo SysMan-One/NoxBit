@@ -56,6 +56,7 @@
  *	29-DEC-2016	RRL	Replaced STL stuff by plain-C. STM-Hypervisor.CPP renamed to .C
  *	30-DEC-2016	RRL	Resolved incorrect CID deletion after STM-Agent termination;
  *				correct number of STM-Agents for one CID;
+ *	 9-JAN-2017	RRL	Corrected diagnostic messages; added a delay to prevent sending of  Start CID too frequently;
  *				
  *
  * --
@@ -929,7 +930,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 		{
 		if ( !( qi = strtok_s(ctx ? NULL : qilist, ",", &ctx)) )
-			return	$LOG(STS$K_ERROR, "Illformed QI List");
+			return	$LOG(STS$K_ERROR, ctx ? "No more QI" : "Illformed QI List");
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
@@ -1074,6 +1075,9 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 		{STMQR$ATTR_VTID, $ASCLEN(&vtid), $ASCPTR(&vtid)},
 		{STMQR$ATTR_UDATA, $ASCLEN(&udata), $ASCPTR(&udata)},
 		$ILENULL};
+
+
+	Sleep(1000);	/* Try to reduce a rate of requests	*/
 
 	/*
 	 * StartCID / LinkUID
@@ -1329,7 +1333,7 @@ CID	cid_info;
 			}
 		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata)) )
 			{
-			$LOG(STS$K_INFO, "Error Start CID %d", req.cid);
+			$LOG(STS$K_INFO, "Error Start CID=%d", req.cid);
 
 			closesocket(qi_sd);
 			send_ans(clnt_sd, HTTP_403);
