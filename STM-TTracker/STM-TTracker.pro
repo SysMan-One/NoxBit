@@ -11,7 +11,7 @@ CONFIG(release, debug|release)	{
 
 
 LIBS	+= -lpthread -lcrypto
-LIBS	+= -static -static-libgcc
+
 
 INCLUDEPATH	+= ../
 

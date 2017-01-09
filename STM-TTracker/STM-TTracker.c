@@ -16,7 +16,7 @@
 *
 *  Usage:
 *	$STM-TTracker <options list>
-*	$STM-TTracker	[/tport=<DUP port number>]
+*	$STM-TTracker	[/tport=<UDP port number>]
 *
 *  Modification history:
 *	 5-JUL-2016	RRL	Some code redesigning.
@@ -29,6 +29,7 @@
 *	 7-DEC-2016	RRL	Added tth/peer record hits counters.
 *	 8-DEC-2016	RRL	Recoded __lookup () to start lookuping from newest -> oldest entries order;
 *				added /MAXWANT=<a_maximum_returned_peers_count>
+*	 9-JAN-2017	RRL	Recoded by using pointers instead of array's index.
 *
 *--
 */
@@ -76,21 +77,29 @@
 
 typedef struct	_peer {
 	int	seq;		/* An order number of the record	*/
-	char	tth [SHA_DIGEST_LENGTH];	/* Info Hash of torrent	*/
-	char	peerid[SHA_DIGEST_LENGTH];	/* Peer Id		*/
+	char	tth [SHA_DIGEST_LENGTH],	/* Info Hash of torrent	*/
+		tth_mbz;
+	char	peerid[SHA_DIGEST_LENGTH],	/* Peer Id		*/
+		peerid_mbz;
+
 	struct in_addr	ip;	/* Peer's IP v4 address			*/
 	unsigned short port;	/* TCP port of the peer			*/
 	int	state,		/* Comming from event			*/
 		tothits,	/* Total hits count for all time	*/
 		lasthits;	/* Hits since last statistics flush	*/
+
 	int	down[2],
 		left[2],
 		up[2];
 } PEER;
 
-PEER	*peers;
+PEER	*peers,		/* Peers table				*/
+	*epeers,	/* End of peers table address		*/
+	*ffpeer,	/* First Free peer			*/
+	*mvpeer,	/* A start area to be moved up		*/
+	*lfpeer;	/* A firts free peer after cleanuping	*/
 
-int	peeridx = 0, peerseq = 0, peersmvsz = 0, peersfree = 0;
+int	peerseq = 0, mvpeersz = 0;
 
 
 /*
@@ -171,71 +180,30 @@ struct tor$_cans  ans;
 	return status == sizeof(ans) ? STS$K_SUCCESS : STS$K_ERROR;
 }
 
-#if	0
+
 struct _peer * __lookup	(
 	struct tor$_areq * req
 			)
 {
 struct	_peer *p;
-int	i;
 
 	$IFTRACE(trace, __TFAC__ "Looking for pid: '%20s' ...", req->areq$b_peer_id);
 
-	p = (struct _peer *) ((void *) peers) + (peeridx  * sizeof(struct _peer);
-
-	for (i = 0; i < peeridx; i++, p--)
+	for (p = ffpeer; p > peers; p--)
 		{
-/*
 		if ( !memcmp(&p->ip, &req->areq$r_ip4, sizeof(struct in_addr))
 			&& (p->port == req->areq$w_port)
 			&& !memcmp(&p->peerid, req->areq$b_peer_id, sizeof(p->peerid))
-			&& !memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
-*/
-		if ( !memcmp(&p->peerid, req->areq$b_peer_id, sizeof(p->peerid))
-			&& !memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
-			break;
-		}
-
-	if ( i >= peeridx )
-		return	NULL;
-
-	$IFTRACE(trace, __TFAC__ "Found at pos #%u, seq #%u", i, p->seq);
-
-	return	p;
-}
-#endif
-
-
-struct _peer * __lookup	(
-	struct tor$_areq * req
-			)
-{
-struct	_peer *p = peers;
-int	i;
-
-	$IFTRACE(trace, __TFAC__ "Looking for pid: '%20s' ...", req->areq$b_peer_id);
-
-	p += peeridx;
-
-	for (i = 0; i < peeridx; i++, p--)
-		{
-/*
-		if ( !memcmp(&p->ip, &req->areq$r_ip4, sizeof(struct in_addr))
-			&& (p->port == req->areq$w_port)
-			&& !memcmp(&p->peerid, req->areq$b_peer_id, sizeof(p->peerid))
-			&& !memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
-*/
-		if ( !memcmp(&p->peerid, req->areq$b_peer_id, sizeof(p->peerid))
 			&& !memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
 			{
-			$IFTRACE(trace, __TFAC__ "Found at pos #%u, seq #%u", peeridx - i - 1, p->seq);
+			$IFTRACE(trace, __TFAC__ "Record has been found at %08x with seq #%u", p, p->seq);
+
 			return	p;
 			}
 		}
 
 	return	NULL;
 }
-
 
 
 
@@ -248,20 +216,20 @@ struct _peer *p = NULL;
 	/*
 	 * Is there free slots ?
 	 */
-	if ( peeridx < maxpeers )
-		p = &peers[peeridx++];
-	else	{
+	if ( ffpeer >= epeers )
+		{
 		/* Flush statistics for records to be removed	*/
-		_t4_stat(peersfree);
+		_t4_stat(mvpeer);
 
 
-		/* Shift records up to one position;		*/
-		$IFTRACE(trace, __TFAC__ "Remove oldest %d records, starting from seq #%u", peersfree, peers[0].seq);
+		$IFTRACE(trace, __TFAC__ "Moving from %08x to %08x %d octets, ffpeer %08x -> %08x", mvpeer, peers, mvpeersz, ffpeer, lfpeer);
 
-		memmove(peers, &peers[peersfree], peersmvsz);
-		peeridx -= peersfree;
-		p = &peers[peeridx++];
+		memmove(peers, mvpeer, mvpeersz);
+		ffpeer = lfpeer;
+
 		}
+
+	p = ffpeer++;
 
 	memset(p, 0, sizeof(PEER));
 	p->seq = peerseq++;
@@ -277,7 +245,7 @@ struct _peer *p = NULL;
 	memcpy(p->peerid, req->areq$b_peer_id, sizeof(p->peerid) );
 
 
-	$IFTRACE(trace, __TFAC__ "New record has been inserted at pos #%u with seq #%u", peeridx, p->seq);
+	$IFTRACE(trace, __TFAC__ "New record has been inserted at %08x with seq #%u", p, p->seq);
 
 	return	p;
 }
@@ -290,7 +258,7 @@ int	rq_announce	(
 			int	 bufl
 			)
 {
-int	status, i, outlen = 0, j, nwant = 0;
+int	status, outlen = 0, j, nwant = 0;
 char	out[1400];
 struct tor$_areq *req = (struct tor$_creq *) buf;
 struct tor$_aans *ans = (struct tor$_aans *) out;
@@ -336,7 +304,7 @@ struct _peer *p;
 	outlen = AANS$K_SZ;
 	nwant = ntohl(req->areq$l_event) == EVT$TOR$_STOPPED ? 0 : $MIN(maxwant, ntohl(req->areq$l_num_want) );
 
-	for ( i = j = 0, p = peers; (i < peeridx) && (j < nwant); i++, p++ )
+	for ( j = 0, p = peers; (p < ffpeer) && (j < nwant); p++ )
 		{
 		if ( memcmp(p->tth, req->areq$b_info_hash, sizeof(p->tth)) )
 			continue;
@@ -366,7 +334,9 @@ struct _peer *p;
 	return status == outlen ? STS$K_SUCCESS : STS$K_ERROR;
 }
 
-const char t4hdr [] =	"STM-TTracker - TTH/Peers statistics,\r\n%02d-%02d-%04d,\r\n%02d:%02d:%02d,\r\n",
+const char t4hdr [] =	"STM-TTracker - TTH/Peers statistics," CRLF \
+			"%02d-%02d-%04d," CRLF \
+			"%02d:%02d:%02d," CRLF ,
 	t4rechdr [] =	"$$$ START COLUMN HEADERS $$$" CRLF \
 			"Sample Date" CRLF \
 			"Sample Time" CRLF \
@@ -377,13 +347,13 @@ const char t4hdr [] =	"STM-TTracker - TTH/Peers statistics,\r\n%02d-%02d-%04d,\r
 			"Uploaded(octets)" CRLF \
 			"Hits total(count)" CRLF \
 			"Hits(count)" CRLF \
-			"$$$ END COLUMN HEADERS $$$\r\n",
-	t4rec []  =	"%02d-%02d-%04d, %02d:%02d:%02d, %40.40s, %20.20s, %s:%d, %d, %d, %d, %d\r\n";
+			"$$$ END COLUMN HEADERS $$$" CRLF,
+	t4rec []  =	"%02d-%02d-%04d, %02d:%02d:%02d, %40.40s, %20.20s, %s:%d, %d, %d, %d, %d" CRLF;
 
 /*
  *
  */
-int	_t4_stat	(int	nrecs)
+int	_t4_stat	(struct _peer *lastpeer)
 {
 int	i;
 static	FILE	*t4fout = NULL;
@@ -415,7 +385,7 @@ PEER	*p = peers;
 			}
 		}
 
-	for ( p = peers, i = nrecs; i; i--, p++ )
+	for ( p = peers; p < lastpeer; p++ )
 		{
 		/* Skip records with zero counters	*/
 		if ( !(p->down[1] | p->up[1]) )
@@ -523,7 +493,7 @@ struct tor$_rqh *rqh = (struct tor$_rqh *) &buf;
 
 int	main	(int argc, char *argv[])
 {
-int	status, sd;
+int	status, sd, peersareasz = 0;
 pthread_t rtid;
 struct sockaddr_in local;       /* server socket address structure  */
 int on = 1;
@@ -575,15 +545,21 @@ time_t	now = 0, last = 0;
 	/*
 	 * Allocate a memory for peers
 	 */
-	if ( !(peers = calloc(maxpeers, sizeof(struct _peer))) )
+	peersareasz = sizeof(struct _peer) * maxpeers;
+	if ( !(ffpeer = peers = calloc(maxpeers, sizeof(struct _peer))) )
 		return $LOG(STS$K_FATAL, "Cannot allocate a memory (%u octets) for %u peers, errno = %d", sizeof(struct _peer), maxpeers, errno);
 
-	$LOG(STS$K_SUCCESS, "Allocated area for %d peers %d octets", maxpeers,  maxpeers * sizeof(struct _peer) );
+	epeers	= peers  + maxpeers;	/* End of peers table address			*/
 
-	peersfree = $MAX(1, maxpeers/20);
-	peersmvsz = sizeof(struct _peer) * (maxpeers - peersfree);
+	$LOG(STS$K_SUCCESS, "Allocated area for %d peers %d octets", maxpeers,  peersareasz );
 
-	$IFTRACE(trace, "peersfree = %d, peersmvsz = %d", peersfree, peersmvsz);
+	status = $MAX(1, maxpeers/10);	/* A number of peers to be dropped at once upon filling table	*/
+	mvpeer = peers + status;
+	mvpeersz = (char *) epeers - (char *) mvpeer;
+
+	lfpeer	= peers + (maxpeers - status);
+
+	$IFTRACE(trace, "peers = %08x, ffpeer = %08x, lfpeer = %08x, mvpeer = %08x, mvpeersz = %d", peers, ffpeer, lfpeer, mvpeer, mvpeersz);
 
 	/*
 	 * Start UDP receiver
@@ -610,7 +586,7 @@ time_t	now = 0, last = 0;
 
 		time(&last);
 
-		_t4_stat (peeridx);
+		_t4_stat (ffpeer);
 		}
 
 	$LOG(STS$K_INFO, " Stopping ..., exit_flag = %d", exit_flag);
