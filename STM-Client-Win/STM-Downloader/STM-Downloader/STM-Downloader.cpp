@@ -300,7 +300,7 @@ CID	cid_info;
 					$IFTRACE(trace & pcid->state, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - already here on [#%d], skip.",
 						cid_info.qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
 
-					$IFTRACE(trace & (!pcid->state), __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - switched off.",
+					$IFTRACE(trace & (!pcid->state), __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - should be switched off.",
 						pcid->qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
 
 					break;						
@@ -424,9 +424,58 @@ torrent_status st;
 int i = 0, cid = 0, status;
 time_t now;
 std::vector<libtorrent::peer_info> peers;
+std::list<CID>::iterator pcid;
+char	sema_name [MAX_PATH];
+HANDLE	sema_hnd;
 	
 	if ( ths.empty() )
 		return STS$K_SUCCESS;
+
+	time(&now);
+
+	EnterCriticalSection(&cids_lock);
+
+	for (pcid = cids.begin(); (pcid != cids.cend()) && !exit_flag; ++pcid)
+		{
+		/*
+		* Staget I : check for inactive and too old torrents
+		*/
+		if ( !pcid->state && (pcid->tstamp < (now - keep)) )
+			{
+			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds state = %d",
+				pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);				
+
+			_stmqr$shut(pcid->qi_sd);
+			pcid = cids.erase(pcid);
+
+			continue;
+			}
+
+		if ( pcid->state && (pcid->tstamp < (now - 13)) )
+			{
+			/*
+			** We expect that 13 seconds is enough time to start the STM-Agent for the CID
+			** Check an existen semaphore for the CID, and killing torrents has not served by
+			** died STM-Agents
+			*/
+			sprintf(sema_name, "Global\\StarLet-TV-CID=%d", pcid->cid);
+	
+			if ( !(sema_hnd = OpenSemaphore(NULL, FALSE, sema_name))
+					&& (GetLastError() != ERROR_ACCESS_DENIED) )
+				{
+				$IFTRACE(trace, __TFAC__ "No STM-Agent for the CID=%d (%s), errno = %d", pcid->cid, sema_name, GetLastError());
+
+				_stmqr$shut(pcid->qi_sd);
+				pcid = cids.erase(pcid);
+
+				continue;
+				}
+
+			CloseHandle(sema_hnd);
+			}
+		}
+
+	LeaveCriticalSection(&cids_lock);
 
 	/*
 	 * Check for expired torrents/.dat files
@@ -449,8 +498,6 @@ std::vector<libtorrent::peer_info> peers;
 		/*
 		 * Remove old torrent
 		 */
-		time(&now);
-			
 		if ( (now - keep) >= st.added_time ) // && st.is_finished && torrent does_not_seeding
 			s.remove_torrent(*th);
 		}
@@ -708,6 +755,7 @@ HANDLE	sema_hnd;
 
 		for (pcid = cids.begin(); (pcid != cids.cend()) && !exit_flag; ++pcid)
 			{
+#if	0 //???
 			/*
 			* Staget I : check for inactive and too old torrents
 			*/
@@ -744,6 +792,7 @@ HANDLE	sema_hnd;
 
 				CloseHandle(sema_hnd);
 				}
+#endif	//???
 
 			/*
 			** Do we need to restore a session to the QI-server ?
