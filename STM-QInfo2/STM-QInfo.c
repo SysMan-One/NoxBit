@@ -39,6 +39,7 @@
 *	22-DEC-2016	RRL	Fixed incorrect call in the _stmqr$connect (); removed has been commented stuff;
 *				added some logging in the _stmqr$connect ();
 *	26-DEC-2016	RRL	Added explicite set/clear Non-Blocking IO mode in the _stmqr$read/send routines.
+*	10-JAN-2017	RRL	Improved error handling in the _stmqr$connect ().
 *
 *--
 */
@@ -90,7 +91,7 @@
 
 
 static const int on	= 1, off = 0,
-		iotmo	= 5;		/* I/O timeout = 5 seconds	*/
+		iotmo	= 13;		/* I/O timeout = 5 seconds	*/
 
 #ifndef		WIN32
 
@@ -102,17 +103,17 @@ static inline int	__set_nonbio_flag	(
 int	status;
 
 	if ( 0 > (status = fcntl(sd, F_GETFL, 0)) )
-		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d", sd, errno);
+		return	$LOG(STS$K_FATAL, "fcntl(%d, F_GETFL) -> %d, errno = %d", sd, status, errno);
 
 	if ( flag && !(status & O_NONBLOCK) )
 		{
 		if ( 0 > (status = fcntl(sd, F_SETFL, status | O_NONBLOCK)) )
-			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status | flag);
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d, errno = %d", sd, errno, status | flag, errno);
 		}
 	else if ( !flag && (status & O_NONBLOCK) )
 		{
 		if ( 0 > (status = fcntl(sd, F_SETFL, status & (~O_NONBLOCK))) )
-			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d", sd, errno, status & (~O_NONBLOCK) );
+			return	$LOG(STS$K_FATAL, "fcntl(%d, F_SETFL, 0x%08x) -> %d, errno = %d", sd, errno, status & (~O_NONBLOCK), errno );
 		}
 
 	return	STS$K_SUCCESS;
@@ -149,9 +150,10 @@ int	_stmqr$connect	(
 			)
 {
 int	status, i;
-struct pollfd pfd = {0, POLLIN | POLLOUT | POLLPRI, 0};
+struct pollfd pfd = {0, POLLOUT, 0};
 struct addrinfo hints, *adilist, *adip;
 char	buf[512], service[32];
+struct	sockaddr_in	lsock;
 
 	/*
 	 * If there is a port range has been defined by 'portend'
@@ -187,19 +189,18 @@ char	buf[512], service[32];
 		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
 		}
 
-
 	/*
-	 * Try to connect a remote host
+	 * Try to connect to remote host
 	 */
 	for(adip = adilist; adip; adip = adip->ai_next)
 		{
 		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
 
-		$LOG(STS$K_INFO, "Connecting to %s (%s:%u) ...", host, buf, port);
+		$LOG(STS$K_INFO, "Connecting sd=%d to %s (%s:%u) ...", pfd.fd, host, buf, port);
 
 		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
-			&& (errno != EINPROGRESS) && (errno !=EALREADY) )
-			$LOG(STS$K_ERROR, "connect(%s:%u) -> status = %d, %d", buf , port, status, errno);
+			&& (errno != EINPROGRESS) && (errno != EALREADY) )
+			$LOG(STS$K_ERROR, "connect(%s:%u) -> sd = %d, errno = %d", buf , port, status, errno);
 		else	{
 			/* Start waiting for establishing TCP-connection ... */
 			if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
@@ -211,7 +212,10 @@ char	buf[512], service[32];
 				break;
 				}
 			else	{
-				status = $LOG(STS$K_ERROR, "Connection request to %s (%s:%u) timeout.", host, buf, port);
+				$TRACE("sd=%d, status = %d, errno = %d, pfd.revents = %08x, POLLOUT = %08x",
+					pfd.fd, status, errno, pfd.revents, POLLOUT);
+
+				status = $LOG(STS$K_ERROR, "Connection request sd=%d to %s (%s:%u) timeout.", pfd.fd, host, buf, port);
 				errno = ETIMEDOUT;
 				}
 			}
@@ -228,7 +232,10 @@ char	buf[512], service[32];
 		return STS$K_ERROR;
 		}
 
-	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%u)", pfd.fd, host, buf, port);
+	i = sizeof(struct sockaddr);
+	getsockname (pfd.fd, (struct sockaddr *) &lsock, &i);
+	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%d -> %s:%u)", pfd.fd, host,
+		inet_ntoa(lsock.sin_addr), ntohs(lsock.sin_port), buf, port);
 
 	*sd = pfd.fd;
 
@@ -236,7 +243,7 @@ char	buf[512], service[32];
 }
 #else		/* if WIN32	*/
 
-static	inline int	__set_nonbio_flag
+inline int	__set_nonbio_flag
 			(
 			int	sd,
 			int	flag
@@ -657,8 +664,12 @@ int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
 	pdu->len = htons(pdu->len);
 	pdu->code= htonl(pdu->code);
 
-	if ( (status = send(chan, (char *) pdu, len, 0 )) != len )
-		return	$LOG(STS$K_ERROR, "[#%d] send(%d from %d bytes) -> %d", chan, status, len, status,  errno);
+#if	WIN32
+	if ( (status = send(chan, (char *) pdu, len, 0)) != len )
+#else
+	if ( (status = send(chan, (char *) pdu, len, MSG_NOSIGNAL )) != len )
+#endif
+		return	$LOG(STS$K_ERROR, "[#%d] send(%d octets) -> %d, errno = %d", chan, len, status,  errno);
 
 	return	STS$K_SUCCESS;
 }
