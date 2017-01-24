@@ -352,7 +352,7 @@ struct _stm_buf	*sbuf = NULL;
 		Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 		}
 
-	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Loaded from '%s' %d from %d octets", clnt_sd, cid, fname, bcnt, chunklen);
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Loaded from '%s' %d octets", clnt_sd, cid, fname, bcnt);
 }
 
 
