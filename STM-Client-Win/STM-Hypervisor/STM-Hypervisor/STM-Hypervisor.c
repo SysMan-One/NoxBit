@@ -60,7 +60,9 @@
  *	12-JAN-2017	RRL	Fixed bug with CID counting.
  *	20-JAN-2017	RRL	Added supoort of HTML5/HLS requests; improced diagnostic messaging;
  *				moved reading http request from main lopp into the read_request() routine;
-
+*	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
+ *
+ *
  *				
  *
  * --
@@ -373,6 +375,8 @@ WSADATA WsaData;
 int send_ans (int clnt_sd, int code)
 {
 int status = STS$K_SUCCESS, len;
+
+	__set_nonbio_flag (clnt_sd, 0);
 
 	if ( code > $ARRSZ(http_ans) )
 		return	 $LOG(STS$K_ERROR, "code = %d is out of range (%d)", code, $ARRSZ(http_ans));
@@ -1143,10 +1147,11 @@ struct timeval	tmos = {5, 0};
 		if ( __tmo < time(&__now) )
 			break;
 
-		if ( 0 < (status = recv(sd, buf, bufsz - len, 0)) )
+		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
 			{
 			cp	+= status;
 			len	+= status;
+
 
 			/* <CR><LF><CR><LF> ? */
 			if ( (len >= sizeof(CRLFCRLF))

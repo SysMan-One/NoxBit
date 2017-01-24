@@ -53,6 +53,8 @@
  *				correct ReadFile's EOF handling;
  *				added /DUARTION=<seconds> to designate a duration of a videofragment (chunk)
  *				this is supposed to be used in HLS mode to form correct 'duration' .M3U8 attributes.
+ *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
+ **				
  *					
  * --
  */
@@ -183,7 +185,7 @@ static const char ans[] = {	"HTTP/1.1 200 OK" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV/Peer-Agent/X.35/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF 
 			  };
 
@@ -197,7 +199,7 @@ static const char ans_hls[] = {"HTTP/1.1 200 OK" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV/Peer-Agent/X.35/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF 
 			  };
 
@@ -298,7 +300,7 @@ struct _stm_buf	*sbuf = NULL;
 		if ( sbuf->len < IOREADSZ )
 			{/* Last portion of data from the file, EOF */	
 			if ( !(1 & (status = $INSQTAIL(&busy_bufs, sbuf, &i))) )			
-				exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : Insert to busy buffers pool, status = %08x", clnt_sd, cid, status);
+				return	exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : Insert to busy buffers pool, status = %08x", clnt_sd, cid, status);
 
 			break;
 			}
@@ -313,10 +315,7 @@ struct _stm_buf	*sbuf = NULL;
 			{
 			/* Put ready buffer into the 'ready buffers pool'	*/
 			if ( !(1 & (status = $INSQTAIL(&busy_bufs, sbuf, &i))) )
-				{
-				exit_flag = status = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to busy buffers pool, status = %08x", clnt_sd, cid, status);
-				break;
-				}
+				return	exit_flag = status = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to busy buffers pool, status = %08x", clnt_sd, cid, status);
 			
 			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
 			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
@@ -389,7 +388,7 @@ char	buf[IOREADSZ];
 
 	if ( (len != (status = send(clnt_sd, buf, len, 0))) )
 		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets) -> %d, errno = %d", 
-			cid, clnt_sd, len, status, GetLastError());
+				cid, clnt_sd, len, status, GetLastError());
 
 	/* Main reading - send loop .... */
 	while ( !exit_flag )
@@ -407,7 +406,7 @@ char	buf[IOREADSZ];
 		if ( len < IOREADSZ )
 			{/* Last portion of data from the file, EOF */	
 			if ( len != (status = send(clnt_sd, buf, len, 0)) )
-				status = $LOG(STS$K_INFO, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, GetLastError());
+				status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, GetLastError());
 			else	status = SS$_NORMAL;
 
 			break;
@@ -441,7 +440,7 @@ char	buf[IOREADSZ];
 
 			if ( len != (status = send(clnt_sd, buf, len, 0)) )
 				{
-				status = $LOG(STS$K_INFO, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, GetLastError());
+				status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, GetLastError());
 				break;
 				}
 
@@ -729,10 +728,10 @@ DWORD	BytesReturned, dwOffset = 0;
 	 * Scan directory for latest <cid>---*.dat files ...
 	 */
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
-		return exit_flag = $LOG(STS$K_FATAL,	"[#%d] CID=%d : FindFirstFile('%s'), errno = %d", clnt_sd, cid, PathMask, status);	
+		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : FindFirstFile('%s'), errno = %d", clnt_sd, cid, PathMask, status);	
 
 	for (status = 1; hFile != INVALID_HANDLE_VALUE && status; status = FindNextFile(hFile, &fspec))
-	{
+		{
 		/* Is the current file oldest then previous - skip ?  */
 		if ( CompareFileTime(&fspec.ftLastWriteTime, &fspec2.ftLastWriteTime) == -1 )
 			continue;
@@ -740,7 +739,7 @@ DWORD	BytesReturned, dwOffset = 0;
 		/* Store status block of the current file */
 		fspec2 = fspec;
 		sprintf(fname, "%s\\%s", dirname, fspec2.cFileName);
-	}
+		}
 
 	FindClose(hFile);
 
@@ -893,9 +892,7 @@ struct _stm_buf	*sbuf = NULL;
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start sending video data on net I/O chan = %d ...", clnt_sd, cid, clnt_sd);
 
-	/*
-	 * Send HTTP's header of answer to client
-	 */
+	/* Send HTTP's header of answer to client	*/
 	i = sizeof(ans)-1;
 	if ( (i != (status = send(clnt_sd, ans, i, 0))) )
 		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets) -> %d, errno = %d", 
@@ -905,9 +902,9 @@ struct _stm_buf	*sbuf = NULL;
 	 * 
 	 */
 	while ( !exit_flag )
-	{
+		{
 		/*
-		 * Wait and get chunk/portion of data from stream buffer
+		 * Get a buffer with data, waiting if need ...
 		 */
 		while ( !(1 & $REMQHEAD(&busy_bufs, &sbuf, &i)) )
 			{
@@ -926,9 +923,7 @@ struct _stm_buf	*sbuf = NULL;
 
 			}
 
-		/*
-		 * Send portion to Video-Terminal
-		 */
+		/* Send portion to Video-Terminal	*/
 		if ( sbuf->len != (status = send(clnt_sd, sbuf->buf, sbuf->len, 0)) )
 			{
 			$LOG(STS$K_INFO, "[#%d] CID=%d : Stream sending stopped, errno = %d", clnt_sd, cid, (status = GetLastError()));
@@ -939,9 +934,7 @@ struct _stm_buf	*sbuf = NULL;
 	
 		bcnt += status;
 
-		/*
-		 * Return buffer to free buffers pool
-		 */
+		/* Return buffer to free buffers pool	*/
 		if ( !(1 & (status = $INSQTAIL(&free_bufs, sbuf, &i))) )
 			{
 			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to busy buffers pool error -> %d", clnt_sd, cid, status);
@@ -959,7 +952,7 @@ struct _stm_buf	*sbuf = NULL;
 		}	
 
 	WakeConditionVariable(&start_reading_sign);
-	return $LOG(STS$K_INFO, "[#%d] CID=%d : Streaming thread has been stopped, %d from %d octets sent", clnt_sd, cid, bcnt, chunklen);	
+	return $LOG(STS$K_INFO, "[#%d] CID=%d : Streaming thread has been stopped, %d octets sent", clnt_sd, cid, bcnt);	
 }
 
 
@@ -1027,7 +1020,7 @@ int	read_request	(
 			int *	retlen
 			)
 {
-int	status, len, stv = 0, __tmo__ = 57;
+int	status, len, stv = 0, __tmo__ = duration + 2;
 time_t	__tmo, __now;
 char	*cp;
 
@@ -1051,7 +1044,7 @@ struct timeval	tmos = {__tmo__, 0};
 		if ( __tmo < time(&__now) )
 			break;
 
-		if ( 0 < (status = recv(sd, buf, bufsz - len, 0)) )
+		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
 			{
 			cp	+= status;
 			len	+= status;
@@ -1138,6 +1131,8 @@ HANDLE	sema_hnd;
 	 */
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
 		return $LOG(STS$K_FATAL, "[#%d] CID=%d : WSAStartup(2.2), errno = %d", clnt_sd, cid, GetLastError());
+		
+	__set_nonbio_flag(clnt_sd, 0);
 
 	if ( hls )
 		{
@@ -1150,9 +1145,6 @@ HANDLE	sema_hnd;
 			}
 		}
 	else	{
-		__set_nonbio_flag(clnt_sd, 0);
-
-
 		/*
 		 * Free buffer pool pre initialization
 		 */
