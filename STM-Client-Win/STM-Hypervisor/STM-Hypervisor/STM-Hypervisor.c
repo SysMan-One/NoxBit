@@ -60,7 +60,8 @@
  *	12-JAN-2017	RRL	Fixed bug with CID counting.
  *	20-JAN-2017	RRL	Added supoort of HTML5/HLS requests; improced diagnostic messaging;
  *				moved reading http request from main lopp into the read_request() routine;
-*	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
+ *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
+ *	25-JAN-2017	ARL	Fixed a bug with incorrect extraction of the 'User-Agent' in the parse_request	().
  *
  *
  *				
@@ -850,11 +851,11 @@ char tmp[255], *ptr, param[255];
 	for ( i = 1, status = 0; req.cid && (i < proc_handles_cnt); i++)
 		status += (req.cid == cids_tbl[i].cid);
 
-	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(tmp, "User-Agent: %s[^\n]",  tmp) )
+	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(ptr, "User-Agent: %s[^\n]",  tmp) )
 		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d,\"%s\"", 
-		status, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), tmp);
+			status, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), tmp);
 	else	$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d", 
-		status, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
+			status, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
 
 	$IFTRACE(trace, __TFAC__ "[#%d] VTID[0:%u] = ('%.*s')",clnt_sd, $ASCLEN(&req.vtid), $ASC(&req.vtid) );
 
