@@ -73,6 +73,7 @@
  *				fixed a problem with consuming CPU by main thread;
  *				added CID.rsock member for debug purpose;
  *				resolved incorrect decativation of the CID;
+ *	26-JAN-2017	RRL	Resolved incorrect decativation of the CID; addet and additional fiel tswoff into the PCID structure;
  *	
  *				
  *
@@ -173,7 +174,8 @@ typedef struct _cid
 	ASC	qi_ip;				/* List of QI ip addresses					*/
 	WSAPROTOCOL_INFO wsapi;			/* Protocol info structure for create shared socket		*/
 
-	time_t	tstamp;				/* A time stamp of the CID					*/
+	time_t	tstamp,				/* A time stamp of the CID					*/
+		tswoff;				/* A time stamp of the 'switched off'				*/
 struct sockaddr_in	rsock;			/* A QI remote socket						*/
 } CID;
 
@@ -289,8 +291,12 @@ CID	cid_info;
 			for (std::list<CID>::iterator pcid = cids.begin(); (pcid != cids.end()) && !exit_flag; pcid++)
 			{
 				if ( !(status = (pcid->cid - cid_info.cid)) )
-				{
-					pcid->state = cid_info.state;
+					{
+					/*
+					** Save a state of the CID and fix a time when this CID is switched off
+					*/
+					if ( !(pcid->state = cid_info.state) )
+						time(&pcid->tswoff);
 
 					/* Just ignore has been received CID,
 					 * close channel, break loop ...
@@ -303,8 +309,9 @@ CID	cid_info;
 					$IFTRACE(trace & (!pcid->state), __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - should be switched off.",
 						pcid->qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
 
+
 					break;						
-				}
+					}
 			}
 		}
 
@@ -440,7 +447,7 @@ HANDLE	sema_hnd;
 		/*
 		* Staget I : check for inactive and too old torrents
 		*/
-		if ( !pcid->state && (pcid->tstamp < (now - keep)) )
+		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
 			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds state = %d",
 				pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);				
