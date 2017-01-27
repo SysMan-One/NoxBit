@@ -62,6 +62,8 @@
  *				moved reading http request from main lopp into the read_request() routine;
  *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
  *	25-JAN-2017	ARL	Fixed a bug with incorrect extraction of the 'User-Agent' in the parse_request	().
+ *	27-JAN-2017	RRL	Changed keep from 120 to 67 seconds;
+ *				fixed disconnection handling in the read_request();
  *
  *
  *				
@@ -191,7 +193,7 @@ ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
 		dir = {0},			/* A directory root to keep accumulated files		*/			
 						/* A host address for RPC communication			*/
 		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
-time_t		keep = 120;			/* A time to keep torrent/*.dat files in seconds	*/
+time_t		keep = 67;			/* A time to keep torrent/*.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
@@ -1126,41 +1128,53 @@ int	read_request	(
 			)
 {
 int	status, len, stv = 0;
-time_t	__tmo, __now;
 char	*cp;
-
 
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
 #else
-fd_set	fds;
+fd_set	fdr;
 struct timeval	tmos = {5, 0};
 #endif
 
-	time(&__tmo);
-	__tmo += 5;
-
-
-	__set_nonbio_flag(sd, 1);
+	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, tmos.tv_sec);
 
 	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
 		{
-		if ( __tmo < time(&__now) )
+		/*
+		 * Wait for data or disconection ...
+		*/
+#ifndef	WIN32
+		if( 0 >  (status = poll(&pfd, 1, tmo)) )
+#else
+		FD_ZERO(&fdr);
+		FD_SET(sd, &fdr);
+
+		tmos.tv_sec = 5;
+
+		if ( 0 > (status = select(sd + 1, &fdr, NULL, NULL, &tmos)) )
+#endif
+			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
+
+		$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, errno);
+
+#ifndef	WIN32
+	#error	"No poll() result catching code!!!!"
+#else
+		if ( !FD_ISSET(sd, &fdr) )
 			break;
+#endif
 
 		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
 			{
 			cp	+= status;
 			len	+= status;
 
-
 			/* <CR><LF><CR><LF> ? */
 			if ( (len >= sizeof(CRLFCRLF))
 				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
 				{
 				*retlen = (len - sizeof(CRLFCRLF));
-
-				__set_nonbio_flag(sd, 0);
 
 				$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", len, len, buf);
 
@@ -1170,32 +1184,10 @@ struct timeval	tmos = {5, 0};
 			continue;
 			}
 
+		$IFTRACE(trace, __TFAC__ "recv() -> %d, errno = %d", status, GetLastError());
 
-#ifndef	WIN32
-		stv = errno;
-
-		if ( (status < 0) && (stv != EAGAIN) )
-#else
-		stv = GetLastError();
-
-		if ( (status < 0) && (stv) && (stv != WSAEWOULDBLOCK) )
-#endif
-			return	$LOG(STS$K_FATAL, "[#%d] recv() -> %d, errno = %d", sd, status, stv);
-
-		/*
-		 * We don't read a requested number of byte, so we need to wait ...
-		*/
-#ifndef	WIN32
-		if( 0 >  (status = poll(&pfd, 1, tmo)) )
-#else
-		FD_ZERO(&fds);
-		FD_SET(sd, &fds);
-
-		tmos.tv_sec = 5;
-
-		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
-#endif
-			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
+		if ( status <= 0 )
+			break;
 		}
 
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, 5, len);

@@ -74,6 +74,7 @@
  *				added CID.rsock member for debug purpose;
  *				resolved incorrect decativation of the CID;
  *	26-JAN-2017	RRL	Resolved incorrect decativation of the CID; added a additional field tswoff into the PCID structure;
+ *	27-JAN-2017	RRL	reduced keep interval from 120 to 67 seconds.
  *	
  *				
  *
@@ -120,7 +121,7 @@ ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC com
 						/* Name of Named Pipe					*/
 	pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
 
-time_t	keep = 120;				/* A time to keep torrent and *.dat files in seconds	*/
+time_t	keep = 67;				/* A time to keep torrent and *.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/

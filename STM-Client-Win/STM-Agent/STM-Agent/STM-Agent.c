@@ -54,7 +54,8 @@
  *				added /DUARTION=<seconds> to designate a duration of a videofragment (chunk)
  *				this is supposed to be used in HLS mode to form correct 'duration' .M3U8 attributes.
  *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
- **				
+ *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
+ *				
  *					
  * --
  */
@@ -137,48 +138,9 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"#EXT-X-MEDIA-SEQUENCE:%d" CRLF	/*	"#EXT-X-DISCONTINUITY-SEQUENCE" CRLF	*/
 	"#EXT-X-TARGETDURATION:%d" CRLF
 	"#EXTINF:%d.0," CRLF
-	"/hls?cid=%d" CRLF};		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
+	"/hls?cid=%d" CRLF},		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
 
-int	send_playlist	(
-		int	clnt_sd
-			)
-{
-int	status, hlen, blen;
-char	hdr[1024], body[1024];
-static time_t	seq = 0;
-
-	if ( !seq )
-		seq = time(&seq);
-
-	blen = sprintf(body, plist_fmt,  seq++, duration + 2, duration + 1, cid );
-	hlen = sprintf(hdr, hdr_fmt, blen);
-
-	if ( (status = send(clnt_sd, hdr, hlen, 0)) != hlen )
-		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, hlen, status, WSAGetLastError());
-
-	if ( (status = send(clnt_sd, body, blen, 0)) != blen )
-		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, blen, status, WSAGetLastError());
-	else	{
-		status = SS$_NORMAL;
-		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent answer[0:%d] = \n%.*s%.*s", clnt_sd, cid, hlen, hlen, hdr, blen, body);
-		}
-
-	return	status;
-}
-
-/*
- * Header of answer which will be sent to client
- */
-/*
-Accept-Ranges: bytes
-Connection: keep-alive
-Content-Length: 44762048
-Content-Type: video/mp4
-Date: Thu, 12 Jan 2017 15:27:12 GMT
-Last-Modified: Thu, 12 Jan 2017 15:19:17 GMT
-Server: nginx
-*/
-static const char ans[] = {	"HTTP/1.1 200 OK" CRLF 
+	ans[] = {	"HTTP/1.1 200 OK" CRLF 
 				"Version: HTTP/1.1" CRLF
 				"Content-Type: video/mp2t" CRLF 
 				"Connection: keep-alive" CRLF
@@ -186,11 +148,9 @@ static const char ans[] = {	"HTTP/1.1 200 OK" CRLF
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
 				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ 
-				CRLF CRLF 
-			  };
+				CRLF CRLF },
 
-
-static const char ans_hls[] = {"HTTP/1.1 200 OK" CRLF 
+	ans_hls[] = {"HTTP/1.1 200 OK" CRLF 
 				"Version: HTTP/1.1" CRLF
 				"Access-Control-Allow-Origin: *" CRLF
 				"Content-Type: video/mp2t" CRLF 
@@ -200,8 +160,7 @@ static const char ans_hls[] = {"HTTP/1.1 200 OK" CRLF
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
 				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ 
-				CRLF CRLF 
-			  };
+				CRLF CRLF};
 
 
 DWORD	pid;					/* pid of process				*/
@@ -213,8 +172,8 @@ int	exit_flag, 				/* Global 'stop working' flag			*/
 						/* An I/O size alignet to MPEG TS packet size	*/
 #define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
 #define	IOBUFCNT	(512+1024)		/* A total number of buffers			*/
-#define	IOTMO		1500			/* I/O timeout in milliseconds			*/
-#define	RETRYCOUNT	3
+#define	IOTMO		1750			/* I/O timeout in milliseconds			*/
+#define	RETRYCOUNT	3			/* Initial retry count			*/
 #define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
 
 struct _stm_buf					/* One item of Stream buffer			*/
@@ -242,6 +201,34 @@ int usage (void)
 {
 	puts(_usage);
 	return STS$K_WARN;
+}
+
+
+int	send_playlist	(
+		int	clnt_sd
+			)
+{
+int	status, hlen, blen;
+char	hdr[1024], body[1024];
+static time_t	seq = 0;
+
+	if ( !seq )
+		seq = time(&seq);
+
+	blen = sprintf(body, plist_fmt,  seq++, duration + 2, duration + 1, cid );
+	hlen = sprintf(hdr, hdr_fmt, blen);
+
+	if ( (status = send(clnt_sd, hdr, hlen, 0)) != hlen )
+		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, hlen, status, WSAGetLastError());
+
+	if ( (status = send(clnt_sd, body, blen, 0)) != blen )
+		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, blen, status, WSAGetLastError());
+	else	{
+		status = SS$_NORMAL;
+		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent answer[0:%d] = \n%.*s%.*s", clnt_sd, cid, hlen, hlen, hdr, blen, body);
+		}
+
+	return	status;
 }
 
 /*
@@ -1013,6 +1000,8 @@ int	status;
 **	Condition code: SS$_NORMAL - on success
 **
 */
+
+
 int	read_request	(
 			int	sd,
 			char *	buf,
@@ -1021,28 +1010,42 @@ int	read_request	(
 			)
 {
 int	status, len, stv = 0, __tmo__ = duration + 2;
-time_t	__tmo, __now;
 char	*cp;
-
 
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
 #else
-fd_set	fds;
+fd_set	fdr;
 struct timeval	tmos = {__tmo__, 0};
 #endif
 
-	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, cid, __tmo__);
-
-	time(&__tmo);
-	__tmo += __tmo__;
-
-	__set_nonbio_flag(sd, 1);
+	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, cid, tmos.tv_sec);
 
 	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
 		{
-		if ( __tmo < time(&__now) )
+		/*
+		 * Wait for data or disconection ...
+		*/
+#ifndef	WIN32
+		if( 0 >  (status = poll(&pfd, 1, tmo)) )
+#else
+		FD_ZERO(&fdr);
+		FD_SET(sd, &fdr);
+
+		tmos.tv_sec = __tmo__;
+
+		if ( 0 > (status = select(sd + 1, &fdr, NULL, NULL, &tmos)) )
+#endif
+			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
+
+		$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, errno);
+
+#ifndef	WIN32
+	#error	"No poll() result catching code!!!!"
+#else
+		if ( !FD_ISSET(sd, &fdr) )
 			break;
+#endif
 
 		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
 			{
@@ -1055,9 +1058,7 @@ struct timeval	tmos = {__tmo__, 0};
 				{
 				*retlen = (len - sizeof(CRLFCRLF));
 
-				__set_nonbio_flag(sd, 0);
-
-				$IFTRACE(trace, __TFAC__ "[#%d] Received from client buf[0:%u]\n%.*s", sd, len, len, buf);
+				$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", len, len, buf);
 
 				return	STS$K_SUCCESS;
 				}
@@ -1065,35 +1066,13 @@ struct timeval	tmos = {__tmo__, 0};
 			continue;
 			}
 
+		$IFTRACE(trace, __TFAC__ "recv() -> %d, errno = %d", status, GetLastError());
 
-#ifndef	WIN32
-		stv = errno;
-
-		if ( (status < 0) && (stv != EAGAIN) )
-#else
-		stv = GetLastError();
-
-		if ( (status < 0) && (stv) && (stv != WSAEWOULDBLOCK) )
-#endif
-			return	$LOG(STS$K_FATAL, "[#%d] recv() -> %d, errno = %d", sd, status, stv);
-
-		/*
-		 * We don't read a requested number of byte, so we need to wait ...
-		*/
-#ifndef	WIN32
-		if( 0 >  (status = poll(&pfd, 1, tmo)) )
-#else
-		FD_ZERO(&fds);
-		FD_SET(sd, &fds);
-
-		tmos.tv_sec = __tmo__;
-
-		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
-#endif
-			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
+		if ( status <= 0 )
+			break;
 		}
 
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, __tmo__, len);
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, 5, len);
 }
 
 
