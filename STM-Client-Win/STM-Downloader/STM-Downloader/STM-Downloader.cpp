@@ -73,7 +73,7 @@
  *				fixed a problem with consuming CPU by main thread;
  *				added CID.rsock member for debug purpose;
  *				resolved incorrect decativation of the CID;
- *	26-JAN-2017	RRL	Resolved incorrect decativation of the CID; addet and additional fiel tswoff into the PCID structure;
+ *	26-JAN-2017	RRL	Resolved incorrect decativation of the CID; added a additional field tswoff into the PCID structure;
  *	
  *				
  *
@@ -124,7 +124,8 @@ time_t	keep = 120;				/* A time to keep torrent and *.dat files in seconds	*/
 unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
-		time_update = 5;		/* Interval for update torrent files on QI-Server	*/
+		time_update = 5,		/* Interval for update torrent files on QI-Server	*/
+		cidseeder = 0;
 
 ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
 
@@ -276,8 +277,9 @@ CID	cid_info;
 
 		time(&cid_info.tstamp);
 
-		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - got to be added",
-				cid_info.qi_sd, cid_info.cid, $ASC(&cid_info.qi_ip), cid_info.state);
+		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - got to be %s",
+				cid_info.qi_sd, cid_info.cid, $ASC(&cid_info.qi_ip), cid_info.state,
+				cid_info.state ? "loaded" : "unloaded");
 
 		EnterCriticalSection(&cids_lock);
 
@@ -295,8 +297,7 @@ CID	cid_info;
 					/*
 					** Save a state of the CID and fix a time when this CID is switched off
 					*/
-					if ( !(pcid->state = cid_info.state) )
-						time(&pcid->tswoff);
+					pcid->tswoff = (pcid->state = cid_info.state) ? 0  : time(&pcid->tswoff);
 
 					/* Just ignore has been received CID,
 					 * close channel, break loop ...
@@ -381,8 +382,7 @@ FILETIME ft;
 
 	if ( (hFind = FindFirstFile(FileMask, &fspec)) != INVALID_HANDLE_VALUE ) 
 		{
-		do
-			{
+		do	{
 			/*
 			 * Construct a full file specification
 			 */
@@ -449,7 +449,7 @@ HANDLE	sema_hnd;
 		*/
 		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds state = %d",
+			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds, state = %d",
 				pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);				
 
 			_stmqr$shut(pcid->qi_sd);
