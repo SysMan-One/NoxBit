@@ -56,7 +56,8 @@
  *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
  *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
  *	29-JAN-2017	RRL	Disabled a piece of code to check zero filed block to exclude a long freezes in case when a big numbers 
- *				of zero-block take place in files.
+ *				of zero-block take place in files;
+ *				added delay before play first existen file.
  *				
  *					
  * --
@@ -319,9 +320,6 @@ struct _stm_buf	*sbuf = NULL;
 			}
 		else	{
 			$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - skip zero block.", clnt_sd, cid, fname);
-
-			if ( !(1 & (status = $INSQTAIL(&free_bufs, sbuf, &i))) )
-				return	exit_flag = status = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to free buffers pool, status = %08x", clnt_sd, cid, status);
 
 			continue;
 			}
@@ -725,7 +723,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	sprintf(FileMask, "%d---*.dat", cid);
 
 	/*
-	 * Scan directory for latest <cid>---*.dat files ...
+	 * Scan directory for existen latest <cid>---*.dat files ...
 	 */
 	if ( INVALID_HANDLE_VALUE == (hFile = FindFirstFile(PathMask, &fspec)) && ((status = GetLastError()) != ERROR_FILE_NOT_FOUND) ) 
 		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : FindFirstFile('%s'), errno = %d", clnt_sd, cid, PathMask, status);	
@@ -751,13 +749,15 @@ DWORD	BytesReturned, dwOffset = 0;
 		{
 		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
-	
+
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
+		Sleep(delay * 1000);	
+
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
 		idle_flag = 0;
 
 		if ( !(1 & read_stream_file(hFile, fname)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
-
 
 		CloseHandle(hFile);
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Transferring '%s' finished", clnt_sd, cid, fname);
@@ -895,7 +895,7 @@ struct _stm_buf	*sbuf = NULL;
 	/* Send HTTP's header of answer to client	*/
 	i = sizeof(ans)-1;
 	if ( (i != (status = send(clnt_sd, ans, i, 0))) )
-		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets) -> %d, errno = %d", 
+		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets) -> %d, errno = %d", 
 			clnt_sd, cid, i, status, GetLastError());
 
 	/*
@@ -926,9 +926,7 @@ struct _stm_buf	*sbuf = NULL;
 		/* Send portion to Video-Terminal	*/
 		if ( sbuf->len != (status = send(clnt_sd, sbuf->buf, sbuf->len, 0)) )
 			{
-			$LOG(STS$K_INFO, "[#%d] CID=%d : Stream sending stopped, errno = %d", clnt_sd, cid, (status = GetLastError()));
-				(status == WSAECONNRESET) ? (exit_flag = STS$K_SUCCESS) : (exit_flag = STS$K_ERROR);
-
+			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets) -> %d, errno = %d", clnt_sd, cid, sbuf->len, status, GetLastError());
 			break;
 			}
 	
