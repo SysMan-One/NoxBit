@@ -55,6 +55,8 @@
  *				this is supposed to be used in HLS mode to form correct 'duration' .M3U8 attributes.
  *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
  *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
+ *	29-JAN-2017	RRL	Disabled a piece of code to check zero filed block to exclude a long freezes in case when a big numbers 
+ *				of zero-block take place in files.
  *				
  *					
  * --
@@ -254,7 +256,7 @@ int status = STS$K_SUCCESS, i, *iptr;
 DWORD	dTimeout = IOTMO, misscnt = 0, bcnt = 0;
 struct _stm_buf	*sbuf = NULL;
 
-	Sleep(128);	/* Expiremental */
+	Sleep(256);	/* Expiremental */
 
 	for ( sbuf = NULL; !exit_flag; )
 		{
@@ -298,6 +300,8 @@ struct _stm_buf	*sbuf = NULL;
 		 */
 		for (i = MPEG2TS$K_PKTSZ, iptr = (int *) &sbuf->buf[IOREADSZ - i*sizeof(int)]; i && !(*iptr); i--, iptr++);
 
+
+
 		if ( i )
 			{
 			/* Put ready buffer into the 'ready buffers pool'	*/
@@ -313,7 +317,15 @@ struct _stm_buf	*sbuf = NULL;
 
 			continue;
 			}
+		else	{
+			$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - skip zero block.", clnt_sd, cid, fname);
 
+			if ( !(1 & (status = $INSQTAIL(&free_bufs, sbuf, &i))) )
+				return	exit_flag = status = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to free buffers pool, status = %08x", clnt_sd, cid, status);
+
+			continue;
+			}
+#if	0
 		/* 
 		 * If we have got the data from the file into the two buffer and zero-bytes was took place
 		 * we have to wait some time and re-read current fragment from file - but no more then RETRYCOUNT times
@@ -337,6 +349,7 @@ struct _stm_buf	*sbuf = NULL;
 		$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - waiting %d milliseconds ... (%d/%d)", clnt_sd, cid, fname, IOTMO, misscnt, RETRYCOUNT);
 
 		Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
+#endif
 		}
 
 	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Loaded from '%s' %d octets", clnt_sd, cid, fname, bcnt);
@@ -1009,7 +1022,7 @@ int	read_request	(
 			int *	retlen
 			)
 {
-int	status, len, stv = 0, __tmo__ = duration + 2;
+int	status, len, stv = 0, __tmo__ = 2 * duration;
 char	*cp;
 
 #ifndef	WIN32
@@ -1038,7 +1051,7 @@ struct timeval	tmos = {__tmo__, 0};
 #endif
 			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
 
-		$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, errno);
+		//$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, errno);
 
 #ifndef	WIN32
 	#error	"No poll() result catching code!!!!"
@@ -1072,7 +1085,7 @@ struct timeval	tmos = {__tmo__, 0};
 			break;
 		}
 
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, 5, len);
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, __tmo__, len);
 }
 
 
