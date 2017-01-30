@@ -30,6 +30,7 @@
 *	 8-DEC-2016	RRL	Recoded __lookup () to start lookuping from newest -> oldest entries order;
 *				added /MAXWANT=<a_maximum_returned_peers_count>
 *	 9-JAN-2017	RRL	Recoded by using pointers instead of array's index.
+*	30-JAN-2017	RRL	Fixed SIGSEV due zero-pointer bug in the rq_announce ();
 *
 *--
 */
@@ -266,6 +267,10 @@ struct _peer *p;
 
 	$IFTRACE(trace, __TFAC__ "Peer ID:'%20.20s', event:%08x, key:%08x, want:%d, port:%d",
 		req->areq$b_peer_id, ntohl(req->areq$l_event), req->areq$l_key, ntohl(req->areq$l_num_want), ntohs(req->areq$w_port));
+
+	if ( !req->areq$l_event )
+		return	STS$K_SUCCESS;
+
 
 	memcpy(&req->areq$r_ip4, &remhost->sin_addr, sizeof(struct in_addr) );
 
