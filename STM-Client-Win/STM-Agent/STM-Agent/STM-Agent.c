@@ -56,8 +56,8 @@
  *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
  *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
  *	29-JAN-2017	RRL	Disabled a piece of code to check zero filed block to exclude a long freezes in case when a big numbers 
- *				of zero-block take place in files;
- *				added delay before play first existen file.
+ *				of zero-block take place in files.
+ *	30-JAN-2017	RRL	Changed logic in case of zero-blocks in file: stop reading file after 'RTTRYCOUNT' attempts.
  *				
  *					
  * --
@@ -176,7 +176,7 @@ int	exit_flag, 				/* Global 'stop working' flag			*/
 #define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
 #define	IOBUFCNT	(512+1024)		/* A total number of buffers			*/
 #define	IOTMO		1750			/* I/O timeout in milliseconds			*/
-#define	RETRYCOUNT	3			/* Initial retry count			*/
+#define	RETRYCOUNT	13			/* Initial retry count			*/
 #define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
 
 struct _stm_buf					/* One item of Stream buffer			*/
@@ -301,8 +301,6 @@ struct _stm_buf	*sbuf = NULL;
 		 */
 		for (i = MPEG2TS$K_PKTSZ, iptr = (int *) &sbuf->buf[IOREADSZ - i*sizeof(int)]; i && !(*iptr); i--, iptr++);
 
-
-
 		if ( i )
 			{
 			/* Put ready buffer into the 'ready buffers pool'	*/
@@ -318,23 +316,14 @@ struct _stm_buf	*sbuf = NULL;
 
 			continue;
 			}
-		else	{
-			$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - skip zero block.", clnt_sd, cid, fname);
 
-			continue;
-			}
-#if	0
 		/* 
 		 * If we have got the data from the file into the two buffer and zero-bytes was took place
 		 * we have to wait some time and re-read current fragment from file - but no more then RETRYCOUNT times
 		 */
 		if ( ++misscnt > RETRYCOUNT )
 			{
-			$LOG(STS$K_ERROR, "[#%d] CID=%d : '%s' - skip block after %d attempts.", clnt_sd, cid, fname, misscnt);
-
-			misscnt = 0;
-
-			continue;
+			return	$LOG(STS$K_ERROR, "[#%d] CID=%d : '%s' - stop reading file after %d attempts (zero-blocks).", clnt_sd, cid, fname, RETRYCOUNT);
 			}
 
 		/*
@@ -347,7 +336,6 @@ struct _stm_buf	*sbuf = NULL;
 		$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - waiting %d milliseconds ... (%d/%d)", clnt_sd, cid, fname, IOTMO, misscnt, RETRYCOUNT);
 
 		Sleep(IOTMO); /* Sleep ... and wait that new data will be received and stored in the file ...*/
-#endif
 		}
 
 	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Loaded from '%s' %d octets", clnt_sd, cid, fname, bcnt);
