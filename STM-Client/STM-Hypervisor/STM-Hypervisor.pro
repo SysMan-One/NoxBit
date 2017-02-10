@@ -5,31 +5,33 @@ CONFIG -= qt
 CONFIG += debug_and_release
 
 SOURCES += \
-    STM-Hypervisor.cpp \
     ../../StarLet.c \
-    ../../STM-QInfo/STM-QInfo.c
+    ../../STM-QInfo2/STM-QInfo.c \
+    STM-Hypervisor.c
 
 HEADERS += \
     ../../StarLet.h \
-    ../../STM-QInfo/STM-QInfo.h
+    ../../STM-QInfo2/STM-QInfo.h
 
 
 INCLUDEPATH += ../../
-INCLUDEPATH += ../../STM-QInfo/
+INCLUDEPATH += ../../STM-QInfo2/
 
 
 CONFIG (debug, debug|release) {
-	LIBS += -lpthread -lssl -lcrypto
-}
-else {
-	CONFIG += -static
-	LIBS += -static -static-libgcc -pthread
+	DEFINES	+=_DEBUG=1 __TRACE__=1
+	LIBS	+= -lpthread -lssl -lcrypto
+} else	{
+	DEFINES	+=_DEBUG=1 __TRACE__=1
+
+	CONFIG	+= -static
+	LIBS	+= -static -static-libgcc -lrt -lpthread -lssl -lcrypto -ldl
 
 	#SSL
-	LIBS += -L$$PWD/../../../../../../usr/lib/x86_64-linux-gnu/ -lssl
-	PRE_TARGETDEPS += $$PWD/../../../../../../usr/lib/x86_64-linux-gnu/libssl.a
+#	LIBS += -L$$PWD/../../../../../../usr/lib/x86_64-linux-gnu/ -lssl
+#	PRE_TARGETDEPS += $$PWD/../../../../../../usr/lib/x86_64-linux-gnu/libssl.a
 
 	#lcrypto
-	LIBS += -L$$PWD/../../../../../../usr/lib/x86_64-linux-gnu/ -lcrypto
-	PRE_TARGETDEPS += $$PWD/../../../../../../usr/lib/x86_64-linux-gnu/libcrypto.a
+#	LIBS += -L$$PWD/../../../../../../usr/lib/x86_64-linux-gnu/ -lcrypto
+#	PRE_TARGETDEPS += $$PWD/../../../../../../usr/lib/x86_64-linux-gnu/libcrypto.a
 }

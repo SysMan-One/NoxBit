@@ -14,9 +14,11 @@ HEADERS += \
 INCLUDEPATH += ../../
 
 CONFIG (debug, debug|release) {
-	LIBS += -lpthread -lrt
+	DEFINES	+= _DEBUG=1 __TRACE__=1
+	LIBS	+= -lpthread -lrt
 }
 else {
-	CONFIG += -static
-	LIBS += -static -static-libgcc -pthread -lrt
+	DEFINES	+= _DEBUG=1 __TRACE__=1
+	CONFIG	+= -static
+	LIBS	+= -static -static-libgcc -pthread -lrt
 }
