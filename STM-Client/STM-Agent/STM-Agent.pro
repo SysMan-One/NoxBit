@@ -1,4 +1,4 @@
-TEMPLATE = app
+TEMPLATE= app
 CONFIG += console
 CONFIG -= app_bundle
 CONFIG -= qt
@@ -13,12 +13,14 @@ HEADERS += \
 
 INCLUDEPATH += ../../
 
+LIBS	+= -pthread
+
 CONFIG (debug, debug|release) {
 	DEFINES	+= _DEBUG=1 __TRACE__=1
-	LIBS	+= -lpthread -lrt
+#	LIBS	+= -lpthread -lrt
 }
 else {
 	DEFINES	+= _DEBUG=1 __TRACE__=1
 	CONFIG	+= -static
-	LIBS	+= -static -static-libgcc -pthread -lrt
+	LIBS	+= -static -static-libgcc
 }

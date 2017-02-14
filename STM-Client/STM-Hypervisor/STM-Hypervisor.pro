@@ -1,8 +1,8 @@
 TEMPLATE = app
-CONFIG += console
-CONFIG -= app_bundle
-CONFIG -= qt
-CONFIG += debug_and_release
+CONFIG	+= console
+CONFIG	-= app_bundle
+CONFIG	-= qt
+CONFIG	+= debug_and_release
 
 SOURCES += \
     ../../StarLet.c \
@@ -17,15 +17,16 @@ HEADERS += \
 INCLUDEPATH += ../../
 INCLUDEPATH += ../../STM-QInfo2/
 
+LIBS	+= -pthread
 
 CONFIG (debug, debug|release) {
 	DEFINES	+=_DEBUG=1 __TRACE__=1
-	LIBS	+= -lpthread -lssl -lcrypto
+	LIBS	+= -lssl -lcrypto
 } else	{
 	DEFINES	+=_DEBUG=1 __TRACE__=1
 
 	CONFIG	+= -static
-	LIBS	+= -static -static-libgcc -lrt -lpthread -lssl -lcrypto -ldl
+	LIBS	+= -static -static-libgcc -lssl -lcrypto -ldl
 
 	#SSL
 #	LIBS += -L$$PWD/../../../../../../usr/lib/x86_64-linux-gnu/ -lssl

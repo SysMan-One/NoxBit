@@ -17,13 +17,15 @@ HEADERS += \
     ../../STM-QInfo2/STM-QInfo.h
 
 
+LIBS		+= -pthread
+
 CONFIG(debug, debug|release) {
 	DEFINES		+= _DEBUG=1 __TRACE__=1
 
-	LIBS		+= -lpthread -lssl -lcrypto -lboost_system -ltorrent-rasterbar -lrt
+	LIBS		+= -lssl -lcrypto -lboost_system -ltorrent-rasterbar
 } else {
 	DEFINES		+= _DEBUG=1 __TRACE__=1
 
 	CONFIG		+= -static
-	LIBS		+= -static -static-libgcc -lboost_system -ltorrent-rasterbar -lssl -lcrypto -lpthread -ldl -lrt
+	LIBS		+= -static -static-libgcc -lboost_system -ltorrent-rasterbar -lssl -lcrypto -ldl
 }

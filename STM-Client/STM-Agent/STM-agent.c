@@ -19,7 +19,8 @@
  *	21-NOV-2015	RRL	Stop process execution in case of 13 idle loops.
  *	25-NOV-2015	RRL	Corrected buffers counter computation in the "ready buffers count" trace messages;
  *				added -log=<logfile> option.
- *	27-SEP-2016	ARL	Back port from Windows
+ *	27-SEP-2016	ARL	Back port from Windows.
+ *	14-FEB-2017	RRL	Improving error diagnostic, fixed incorrect semaphore name.
  *
  *--
  */
@@ -844,7 +845,7 @@ unsigned fseq = 0;
 					* A sequence of the new file is out of range - we need to resynchronizing
 					*/
 					$LOG(STS$K_WARN, "[#%d] CID=%d : %d out of range [%d ; %d], reset sequence %d to = %d",
-							cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
+							clnt_sd, cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 
 					fseq = status;
 					}
@@ -1015,10 +1016,11 @@ sem_t	*sema_hnd;
 
 	/**
 	*/
-	sprintf(sema_name, "Global\\StarLet-TV-CID=%d", cid);
+	sprintf(sema_name, "/StarLet-TV-CID=%d", cid);
 
 	if ( !(sema_hnd = sem_open(sema_name, O_CREAT)) )
-		return	$LOG(STS$K_ERROR, "CreateSemaphore(%s), errno = %d", sema_name, errno);
+		return	$LOG(STS$K_ERROR, "Create %s, errno = %d", sema_name, errno);
+
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Started, sema = %s/%08x", clnt_sd, cid, sema_name, sema_hnd);
 
@@ -1085,6 +1087,9 @@ sem_t	*sema_hnd;
 		pthread_join(scan_tid, NULL);
 
 	close(clnt_sd);
+
+	if ( status = sem_close(sema_hnd) )
+		$LOG(STS$K_ERROR, "Close %s -> %d, errno = %d", sema_name, status, errno);
 
 	return	$LOG(exit_flag, "[#%d] CID=%d : Stopped, idle_flag = %d", clnt_sd, cid, idle_flag);
 }

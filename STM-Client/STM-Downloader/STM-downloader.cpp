@@ -51,7 +51,11 @@
  *				added some more diagnostic, disabled temporarly sequantiel file download option.
  *	25-NOV-2015	RRL	Added -log=<logfile> option.
  *      05-OCT-2016	ARL	Back port from Win32
- *	12-OCT-2016	ARL	Named pipe changed to Unix Domain Sockets
+ *	12-OCT-2016	ARL	Named pipe changed to Unix Domain Sockets.
+ *	14-FEB-2017	RRL	Fixed trouble has been introduced by usage SCM_RIGHTS;
+ *				removed some unused stuff, improved of comments formats;
+ *				using poll-ing in the read_cid() to prevent blocking whole process by I/O
+ *				during shutdown.
  *
  *
  *
@@ -156,16 +160,19 @@ using namespace libtorrent;		/* For except libTorrent::<some_class/method>	*/
 #pragma	pack(push)
 #pragma	pack(1)
 
-typedef struct _cid
+typedef struct __cid__
 {
 	int	cid,			/* Content_id					*/
 		qi_sd,			/* QI socket descriptor				*/
 		state;			/* 1 - CID is active				*/
 	ASC	qi_ip;			/* List of QI ip addresses			*/
 
-	time_t	tstamp,				/* A time stamp of the CID					*/
-		tswoff;				/* A time stamp of the 'switched off'				*/
-struct sockaddr_in	rsock;			/* A QI remote socket						*/
+	time_t	tstamp,			/* A time stamp of the CID			*/
+
+	/* --- Variable part of the structure follows --- */
+
+		tswoff;			/* A time stamp of the 'switched off'		*/
+struct sockaddr_in	rsock;		/* A QI remote socket				*/
 } CID;
 
 #pragma	pack(pop)
@@ -239,29 +246,37 @@ union	{		/* This is a control message to pass only one socket descriptor */
 	char   cmdata[CMSG_SPACE(sizeof(int))];
 } __pdu;
 struct cmsghdr *cmsg = (struct cmsghdr *) &__pdu ;
+struct pollfd pfd = {pipe_fd, POLLIN, 0};
 
 	/* Set up the iovec for receiving CID information */
 	vector.iov_base = cid_info;
 	vector.iov_len = cid_sz;
 
 	/* The message we're expecting to receive */
-	msg.msg_name = NULL;
-	msg.msg_namelen = 0;
-	msg.msg_iov = &vector;
-	msg.msg_iovlen = 1;
+	msg.msg_name	= NULL;
+	msg.msg_namelen	= 0;
+	msg.msg_iov	= &vector;
+	msg.msg_iovlen	= 1;
 
 	cmsg->cmsg_len	= sizeof(__pdu);
 	msg.msg_control = cmsg;
 	msg.msg_controllen = cmsg->cmsg_len;
 
-	if ( (status = recvmsg(pipe_fd, &msg, 0)) != vector.iov_len )
-		return	$LOG(STS$K_FATAL, "recvmsg(%d, %d) failure -> %d, errno = %d", pipe_fd, vector.iov_len, status, errno);
+	/* Use polling to exclude blocking of process on I/O operation	*/
+	while ( !exit_flag  && (0 <=  (status = poll(&pfd, 1, 5 * 1000))) )
+		if ( status = (pfd.revents & POLLIN) )
+			break;
 
-	if ( cmsg = CMSG_FIRSTHDR(&msg) )
-		{
-		if ( cmsg->cmsg_type == SCM_RIGHTS )
-			memcpy(&cid_info->qi_sd, CMSG_DATA(cmsg), sizeof(cid_info->qi_sd));
-		}
+	if ( status <= 0 )
+		return	$LOG(STS$K_ERROR, "[#%d] poll(POLLIN) -> %d, %d", pfd.fd, status, errno);
+
+	if ( (status = recvmsg(pipe_fd, &msg, 0)) != vector.iov_len )
+		return	$LOG(STS$K_FATAL, "[#%d] recvmsg(%d octets) -> %d, errno = %d", pipe_fd, vector.iov_len, status, errno);
+
+	/* We expect transfering socket descriptor from STM-Hypervisor */
+	if ( cmsg->cmsg_type == SCM_RIGHTS )
+		memcpy(&cid_info->qi_sd, CMSG_DATA(cmsg), sizeof(cid_info->qi_sd));
+	else	return exit_flag = $LOG(STS$K_ERROR, "[#%d] Unexpected cmsg_type = %d", pipe_fd, cmsg->cmsg_type);
 
 	return	SS$_NORMAL;
 }
@@ -282,7 +297,7 @@ struct cmsghdr *cmsg = (struct cmsghdr *) &__pdu ;
  *
  *
  */
-void	*read_pipe(void *arg)
+void	*read_pipe	(void *arg)
 {
 int status;
 CID cid_info;
@@ -320,17 +335,16 @@ CID cid_info;
 					*/
 					pcid->tswoff = (pcid->state = cid_info.state) ? 0  : time(&pcid->tswoff);
 
-					/* Just ignore has been received CID,
-					 * close channel, break loop ...
-					 */
-					_stmqr$shut(cid_info.qi_sd);
+					/*
+					 * _stmqr$shut(cid_info.qi_sd);
+					 * this channel should be closed in the purge_torrents()
+					 **/
 
 					$IFTRACE(trace & pcid->state, __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - already here on [#%d], skip.",
 						cid_info.qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
 
 					$IFTRACE(trace & (!pcid->state), __TFAC__ "[#%d] CID=%d, QI='%.*s', state = %d - should be switched off.",
 						pcid->qi_sd, pcid->cid, $ASC(&pcid->qi_ip), pcid->state, pcid->qi_sd);
-
 
 					break;
 					}
@@ -408,16 +422,14 @@ char	buf[NAME_MAX];
 
 		if ( stat(buf, &sb) )
 			$LOG (STS$K_ERROR, "stat('%s') ->%d", buf, errno);
-		else
+		else if ( sb.st_mtime < past )
 			{
-			if ( (sb.st_mtime < past) )
-				{
-				if ( unlink(buf) )
-					$LOG (STS$K_ERROR, "unlink('%s') -> %d", buf, errno);
-				else	$IFTRACE(trace, __TFAC__ "Deleted file '%s'", buf);
-					}
+			if ( unlink(buf) )
+				$LOG (STS$K_ERROR, "unlink('%s') -> %d", buf, errno);
+			else	$IFTRACE(trace, __TFAC__ "Deleted file '%s'", buf);
 			}
 		}
+
 	closedir(dirname);
 
 	return	STS$K_SUCCESS;
@@ -453,9 +465,9 @@ sem_t	*sema_hnd;
 	if ( ths.empty() )
 		return	STS$K_SUCCESS;
 
-	time(&now);
-
 	status = pthread_mutex_lock (&cids_lock);
+
+	time(&now);
 
 	for (pcid = cids.begin(); (pcid != cids.end()) && !exit_flag; ++pcid)
 		{
@@ -466,6 +478,11 @@ sem_t	*sema_hnd;
 			{
 			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds, state = %d",
 				pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);
+
+
+			sprintf(sema_name, "/StarLet-TV-CID=%d", pcid->cid);
+			if ( status = sem_unlink(sema_name) )
+				$LOG(STS$K_ERROR, "Unlinking '%s' -> %d, errno = %d", sema_name, status, errno);
 
 			_stmqr$shut(pcid->qi_sd);
 			pcid = cids.erase(pcid);
@@ -480,7 +497,7 @@ sem_t	*sema_hnd;
 			** Check an existen semaphore for the CID, and killing torrents has not served by
 			** died STM-Agents
 			*/
-			sprintf(sema_name, "Global\\StarLet-TV-CID=%d", pcid->cid);
+			sprintf(sema_name, "/StarLet-TV-CID=%d", pcid->cid);
 
 			if ( !(sema_hnd = sem_open(sema_name, 0, 0, 0)) )
 				{
@@ -498,13 +515,13 @@ sem_t	*sema_hnd;
 
 	status = pthread_mutex_unlock(&cids_lock);
 
-
 	/*
 	 * Check for expired torrents/dat files
 	 */
+	time(&now);
+
 	for (std::vector<torrent_handle>::iterator th = ths.begin(); (th != ths.end()) && !exit_flag; th++, i++)
 		{
-
 		st = th->status();
 
 #if 0
@@ -522,12 +539,14 @@ sem_t	*sema_hnd;
 		/*
 		 * Remove old torrent
 		 */
-		time(&now);
-
 		if ( (now - keep) > st.added_time ) // && st.is_finished && torrent does_not_seeding
-			s.remove_torrent(*th);
-	}
+			{
+			$IFTRACE(trace, __TFAC__ "Remove expired '%s': added_time = %d - now = %d (%d secs) > keep = %d",
+				st.name.c_str (), st.added_time, now, now - st.added_time, keep);
 
+			s.remove_torrent(*th);
+			}
+		}
 
 	return	STS$K_SUCCESS;
 }
@@ -550,7 +569,7 @@ sem_t	*sema_hnd;
  *
  *--
  */
-int qi_auth (CID *cid_info)
+int	qi_auth		(CID *cid_info)
 {
 int  status, chan = 0, port = 0;
 STMQR_PDU pdu;
@@ -564,6 +583,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			$ASCLEN(&speer_id), $ASC(&speer_id));
 
 	strncpy(qilist, $ASCPTR(&cid_info->qi_ip), $ASCLEN(&cid_info->qi_ip));
+
 	/*
 	 * Connect to remote server
 	 */
@@ -599,7 +619,6 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	cid_info->qi_sd = chan;
 
-	$IFTRACE(trace, __TFAC__ "[#%d] Connected to '%s:%d'", chan, addr, port);
 
 	/* Retrive and save remote socket for logging and debuging purpose */
 	status = sizeof(struct sockaddr);
@@ -624,7 +643,9 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	SHA_CTX  sha;
 	ILE2  out [] = {
 		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
-		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest},
+		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
+		$ILENULL };
 
 	/* UID + pwd */
 	SHA1_Init(&sha);
@@ -645,7 +666,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * Form PDU and send to network ...
 	 */
-	$IFTRACE(trace, __TFAC__ "[#%d] ->Auth, UID=%d, CID=%d", chan, uid, cid_info->cid);
+	$IFTRACE(trace, __TFAC__ "[#%d] ->Auth, UID=%d, CID=%d, Peer Id = '%.*s'", chan, uid, cid_info->cid, $ASC(&speer_id));
 
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
@@ -679,7 +700,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int start_cid (int chan, int cid)
+int	start_cid	(int chan, int cid)
 {
 int status = 0;
 STMQR_PDU pdu;
@@ -699,10 +720,10 @@ ILE2  out [] = {{STMQR$ATTR_CID, sizeof(cid), (char *)&cid}, $ILENULL};
 	pdu.code = STMQR$REQ_STARTCID;
 
 	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
-		return	$LOG(status, "Sending of StartCID request is failed");
+		return	$LOG(status, "[#%d] Sending of StartCID request", chan);
 
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return	$LOG(status, "Answer to StartCID request is failed");
+		return	$LOG(status, "[#%d] Answer to StartCID request", chan);
 
 	$IFTRACE(trace, __TFAC__ "[#%d] <-StartCID: code = %08x", chan, pdu.code);
 
@@ -765,7 +786,7 @@ pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 				{
 				if ( !(1 & (qi_auth(&(*pcid)))) )
 					{
-					$LOG(STS$K_ERROR, "Authentication to QI failed");
+					$LOG(STS$K_ERROR, "[#%d] Authentication to QI failed", pcid->qi_sd);
 
 					_stmqr$shut(pcid->qi_sd);
 					pcid->qi_sd = 0;
@@ -785,8 +806,8 @@ pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 			/*
 			** Stage II: a request TI for the CID
 			*/
-			$IFTRACE(trace, __TFAC__ "[#%d] %08X : -> GetTI: CID=%d (state=%d), QI = %s:%d",
-				pcid->qi_sd, pcid, pcid->cid, pcid->state, inet_ntoa(pcid->rsock.sin_addr), ntohs(pcid->rsock.sin_port));
+			$IFTRACE(trace, __TFAC__ "[#%d] -> GetTI: CID=%d (state=%d), QI = %s:%d",
+				pcid->qi_sd, pcid->cid, pcid->state, inet_ntoa(pcid->rsock.sin_addr), ntohs(pcid->rsock.sin_port));
 
 			pdu.len = tilen = 0;
 			pdu.code = STMQR$REQ_GETI;
@@ -804,8 +825,8 @@ pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 
 			status = _stmqr$pdu2ile(&pdu, in);
 
-			$IFTRACE(trace & pdu.code, __TFAC__ "[#%d] %08X : <- GetTI: code = %08x, ti [0:%u] = '%.*s' ...",
-				pcid->qi_sd, pcid, pdu.code, tilen , $MIN(tilen, 32), ti);
+			$IFTRACE(trace & pdu.code, __TFAC__ "[#%d] <- GetTI: code = %08x, ti [0:%u] = '%.*s' ...",
+				pcid->qi_sd, pdu.code, tilen , $MIN(tilen, 32), ti);
 
 			/* Do not trying to add empty torrent */
 			if ( !tilen )
@@ -834,18 +855,17 @@ pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 			break;
 
 		/* Performs a waiting of condition or timeout */
-		pthread_mutex_lock(&__mtx);
-
 		if ( status = clock_gettime(CLOCK_REALTIME, &stime) )
 			$LOG(STS$K_FATAL, "clock_gettime() -> %d", status);
 
 		__starlet$add_time(&stime, &delta, &etime);
 
+		pthread_mutex_lock(&__mtx);
+
 		if ( (status = pthread_cond_timedwait(&cids_sign, &__mtx, &etime)) && (status != ETIMEDOUT) )
 			$LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d, errno = %d", status, errno);
 
 		pthread_mutex_unlock(&__mtx);
-
 
 		if ( !exit_flag && status && (status != ETIMEDOUT) )
 			status = $LOG(STS$K_ERROR, "pthread_cond_timedwait() -> %d", errno);
@@ -870,7 +890,6 @@ time_t	lasttime = 0, nowtime = 0;
 
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
-
 	/*
 	 * Process command line arguments
 	 */
@@ -890,14 +909,6 @@ time_t	lasttime = 0, nowtime = 0;
 		return $LOG(STS$K_FATAL, "Registering signal handler failure -> %d", errno);
 
 	$IFTRACE(trace, __TFAC__ "Signal handler registered");
-
-	/*
-	 * Open named pipe for get new content_ids
-	 */
-	//if ( (pipe_fd = open($ASCPTR(&pipe_name), O_RDONLY | O_NONBLOCK)) == -1 )
-	//	return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' -> %d", $ASC(&pipe_name), errno);
-
-	//$TRACE(__TFAC__ "Named pipe '%s' is opened", $ASCPTR(&pipe_name));
 
 	/*
 	 * Create libTorent session and start listen
@@ -939,7 +950,7 @@ time_t	lasttime = 0, nowtime = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet TV PA/Snake Oil/X.35/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV PA/Snake Oil/X.53/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -969,7 +980,7 @@ time_t	lasttime = 0, nowtime = 0;
 		{
 		unsigned	r[2], i;
 		for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTM$", r[0], r[1]);
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMU", r[0], r[1]);
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));
@@ -1004,17 +1015,18 @@ time_t	lasttime = 0, nowtime = 0;
 		/*
 		** We don't want to calling follows routines too frequently ...
 		*/
-		if ( (time(&nowtime) - 5) > lasttime )
+		if ( (time(&nowtime) - 7) > lasttime )
 			{
 			lasttime = nowtime;
 			purge_torrents();
 			purge_files();
 			}
+
 		/*
 		 * Display alerts ...
 		 */
 		alerts.clear();
-		s.wait_for_alert(libtorrent::time_duration(7000));
+		s.wait_for_alert(libtorrent::time_duration(3000));
 		s.pop_alerts(&alerts);
 
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)

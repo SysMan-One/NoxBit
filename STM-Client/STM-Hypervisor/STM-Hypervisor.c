@@ -22,7 +22,12 @@
  *	17-NOV-2015	RRL	Added closing socket descriptor of the STM-Agent in the signal handler.
  *	25-NOV-2015	RRL	Added -log=<logfile> option.
  *	12-OCT-2016	ARL	Back port from Win32, Named Pipe changed to Unix Domain Sockets
- *	 7-JAN-2017	RRL	Made changes according to actual Win32 version.
+ *	 7-FEB-2017	RRL	Made changes according to actual Win32 version.
+ *	14-FEB-2017	RRL	Improved readability of the code by replacing 'struct downloader' standalone
+ *				variables, also dramaticaly reduced CPU usage by excluding address computing during
+ *				access to the downloader's fields;
+ *				fixed trouble has been introduced by usage SCM_RIGHTS;
+ *				removed some unused stuff, improved of comments formats.
  *
  * --
  */
@@ -140,12 +145,9 @@ const char http_ans [][512] = {
 };
 
 const size_t http_ans_sz = $ARRSZ(http_ans);
-char	m3u8_ans[1024];
-int	m3u8_len;
 
 #define RSTCOUNT        13		/* Count of trying of restarting Downloader		*/
-#define BUFSIZE		1024		/* Size of buffer in Named Pipe				*/
-#define CHLD_COUNT	256			/* Maximum of child processes				*/
+#define MAXCIDS		256		/* Maximum of served CID				*/
 
 /*
  * Global configuration parameters
@@ -159,15 +161,15 @@ ASC		qiaddrs = {$ASCINI("50.7.141.10,185.74.220.78")},
 		pass = {$ASCINI("KuC1w0n")};
 					/* A host address for RPC communication			*/
 //		pipe_name = {$ASCINI("/tmp/dwnldr-pipe")};
-time_t		keep = 67;		/* A time to keep torrent/*.dat files in seconds	*/
+time_t		keep = 67;		/* A time to keep torrent / *.dat files in seconds	*/
 unsigned int	trace = 0,		/* Produce extensible diagnostic output			*/
 		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
 		time_update = 7,	/* Interval for update torrent files on RPC		*/
-		delay = 5,		/* Delay in seconds before start streaming		*/
+		delay = 7,		/* Delay in seconds before start streaming		*/
 		uid = 999;
 
-ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
+ASC	speer_id = {0};			/* Bit Torrent's Peer Id				*/
 
 OPTS optstbl [] =
 {
@@ -185,7 +187,7 @@ OPTS optstbl [] =
 		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
 		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
 
-		OPTS_NULL		/* Options list terminator				*/
+		OPTS_NULL		/* Options list terminator		*/
 };
 
 /*
@@ -193,48 +195,46 @@ OPTS optstbl [] =
  */
 const char	stm_agnt [] = "STM-Agent",
 		stm_dldr [] = "STM-Downloader";
-char	args[NAME_MAX],			/* Arguments list string				*/
-	exe_path[NAME_MAX] = "./";	/* A path to executables STM-*.exe			*/
+char	args[NAME_MAX],			/* Arguments list string		*/
+	exe_path[NAME_MAX] = "./";	/* A path to executables STM-*.exe	*/
 
 
 #pragma	pack(push)
 #pragma	pack(1)
 
-typedef struct __cid
+typedef struct __cid__
 {
-	int	cid,				/* Content_id							*/
-		qi_sd,				/* QI socket descriptor						*/
-		state;				/* 1 - CID is active						*/
-	ASC	qi_ip;				/* List of QI ip addresses					*/
+	int	cid,			/* Content_id				*/
+		qi_sd,			/* QI socket descriptor			*/
+		state;			/* 1 - CID is active			*/
+	ASC	qi_ip;			/* List of QI ip addresses		*/
+	time_t	tstamp;			/* A time stamp of the CID		*/
 
-	time_t	tstamp,				/* A time stamp of the CID					*/
-		tswoff;				/* A time stamp of the 'switched off'				*/
 
-	struct sockaddr_in	rsock;			/* A QI remote socket						*/
+	/* --- Variable part of the structure follows --- */
+
+	struct sockaddr_in	rsock;	/* A QI remote socket			*/
+	pid_t	stm_agnt_pid;		/* PID of STM-Agent served the CID	*/
 } CID;
 
 #pragma	pack(pop)
 
-const int cid_sz = offsetof(CID, tstamp);	/* A length of the data to be got over pipe to Downloader	*/
+const int cid_sz = offsetof(CID, tstamp);/* A length of the data to be got over pipe to Downloader*/
 
 
-CID			cids_tbl[CHLD_COUNT];
-pid_t			proc_handles[CHLD_COUNT];/* Array to keep handles of all child processes		*/
-
-int			proc_handles_cnt = 0;
+					/* Array to keep all server CIDs	*/
+CID			cids_tbl[MAXCIDS];
+int			cids_cnt = 0;
 
 pthread_mutex_t	proc_handles_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * Contains information about STM-Downloader process
  */
-struct __downloader
-{
-	pid_t	pid;				/* Pid of process						*/
-	int	hPipe;				/* Named Pipe Handle						*/
-} downloader;
+pid_t	stm_dldr_pid;			/* Pid of process			*/
+int	stm_dldr_ctl;			/* Named Pipe Handle			*/
 
-int exit_flag = 0;				/* Global exit flag						*/
+int exit_flag = 0;			/* Global exit flag			*/
 
 
 int	write_cid	(CID *cid_info)
@@ -248,35 +248,31 @@ union	{		/* This is a control message to pass only one socket descriptor */
 } __pdu;
 struct cmsghdr *cmsg = (struct cmsghdr *) &__pdu ;
 
-
 	memset(&msg, 0, sizeof(msg));
 	memset(&__pdu, 0, sizeof(__pdu));
 
-
-	/* Set up the iovec for receiveing CID information */
+	/* Set up the iovec and msg ...	*/
 	vector.iov_base	= cid_info;
 	vector.iov_len	= cid_sz;
 
-	/* The message we're expecting to receive */
 	msg.msg_name	= NULL;
 	msg.msg_namelen	= 0;
 	msg.msg_iov	= &vector;
 	msg.msg_iovlen	= 1;
 
-	if ( cid_info->state )
-		{
-		msg.msg_controllen = cmsg->cmsg_len = sizeof(__pdu);
-		msg.msg_control	= cmsg;
+	msg.msg_controllen = cmsg->cmsg_len = sizeof(__pdu);
+	msg.msg_control	= cmsg;
 
-		cmsg->cmsg_level= SOL_SOCKET;
-		cmsg->cmsg_type	= SCM_RIGHTS;
+	/* We use follows attributes to correct transfer socket descriptor
+	 * to chlid process
+	 */
+	cmsg->cmsg_level= SOL_SOCKET;
+	cmsg->cmsg_type	= SCM_RIGHTS;
 
-		memcpy(CMSG_DATA(cmsg), &cid_info->qi_sd, sizeof(cid_info->qi_sd));
-		}
+	memcpy(CMSG_DATA(cmsg), &cid_info->qi_sd, sizeof(cid_info->qi_sd));
 
-	if ( (status = sendmsg( downloader.hPipe, &msg, 0)) != vector.iov_len )
-		return	$LOG(STS$K_FATAL, "sendmsg(%d, %d) failure -> %d, errno = %d", downloader.hPipe, vector.iov_len, status, errno);
-
+	if ( (status = sendmsg( stm_dldr_ctl, &msg, 0)) != vector.iov_len )
+		return	$LOG(STS$K_FATAL, "sendmsg(%d, %d octets) -> %d, errno = %d", stm_dldr_ctl, vector.iov_len, status, errno);
 
 	return	SS$_NORMAL;
 }
@@ -295,10 +291,10 @@ CID	*cidp, oldcid;
 	/*
 	 * Check which child process finished
 	 */
-	if ( siginfo->si_pid == downloader.pid )
+	if ( siginfo->si_pid == stm_dldr_pid )
 		{
 		/* Wait death of the Downloader process ...	*/
-		downloader.pid = 0;
+		stm_dldr_pid = 0;
 		waitpid(siginfo->si_pid, &status, 0);
 		}
 	else /* One of STM-Agents processes finished */
@@ -312,11 +308,11 @@ CID	*cidp, oldcid;
 
 
 		/* Find process with specific PID in list of cids and delete	*/
-		for ( cidp = cids_tbl, pind = 0; pind < proc_handles_cnt; pind++, cidp++)
-			if ( proc_handles[pind] == siginfo->si_pid )
+		for ( cidp = cids_tbl, pind = 0; pind < cids_cnt; pind++, cidp++)
+			if ( cidp->stm_agnt_pid == siginfo->si_pid )
 				break;
 
-		if ( pind >= proc_handles_cnt )
+		if ( pind >= cids_cnt )
 			{
 			$LOG(STS$K_ERROR, "Unknow PID=%d", siginfo->si_pid);
 			pthread_mutex_lock(&proc_handles_lock);
@@ -328,18 +324,15 @@ CID	*cidp, oldcid;
 
 		cid = cidp->cid;
 
-		if ( pind < (--proc_handles_cnt) )
-			{
-			proc_handles[pind] = proc_handles[proc_handles_cnt];
-			cids_tbl[pind] = cids_tbl[proc_handles_cnt];
-			}
+		if ( pind < (--cids_cnt) )
+			cids_tbl[pind] = cids_tbl[cids_cnt];
 
 		pthread_mutex_unlock(&proc_handles_lock);
 
 		/*
 		* If no more agents associated with CID - send 'stop downloading'
 		*/
-		for ( i = 0, status = 0, cidp = cids_tbl; (i < proc_handles_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
+		for ( i = 0, status = 0, cidp = cids_tbl; (i < cids_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
 
 		if ( !status )
 			{
@@ -349,8 +342,8 @@ CID	*cidp, oldcid;
 			$LOG(STS$K_INFO, "Send 'stop downloading' CID=%d (%d octets)", oldcid.cid, cid_sz);
 
 			if ( !(1 & (status = write_cid(&oldcid))) )
-				exit_flag = $LOG(STS$K_FATAL, "Writting CID %d to Named pipe, errno = %d",
-						oldcid.cid, cid_sz, errno);
+				exit_flag = $LOG(STS$K_FATAL, "Sent 'stop downloading' CID=%d, errno = %d",
+						oldcid.cid, errno);
 
 			close(oldcid.qi_sd);
 			}
@@ -489,7 +482,7 @@ struct pollfd pfd = {sd, POLLIN, 0};
 			continue;
 			}
 
-		$IFTRACE(trace, __TFAC__ "recv() -> %d, errno = %d", status, errno);
+		$IFTRACE(trace, __TFAC__ "[#%d] recv() -> %d, errno = %d", sd, status, errno);
 
 		if ( status <= 0 )
 			break;
@@ -522,13 +515,13 @@ int	send_ans	(int sd, int code)
 int status = STS$K_SUCCESS, len;
 
 	if ( code > $ARRSZ(http_ans) )
-		return $LOG(STS$K_ERROR, "code = %d is out of range (%d)", code, $ARRSZ(http_ans));
+		return $LOG(STS$K_ERROR, "[#%d] code = %d is out of range (%d)", sd, code, $ARRSZ(http_ans));
 
 	len = strnlen(http_ans[code], sizeof(http_ans[0]) - 1);
 
 	if ( send(sd, http_ans[code], len, 0) != len )
-		status = $LOG(STS$K_ERROR, "Send (%d, %d octets) answer (code = %d) failure -> %d", sd, len, code, errno);
-	else {$IFTRACE(trace, __TFAC__ "Answer[0:%d] = \n'%.*s'", len, len, http_ans[code]);}
+		status = $LOG(STS$K_ERROR, "[#%d] Send (%d octets) answer (code = %d) failure -> %d", sd, len, code, errno);
+	else	$IFTRACE(trace, __TFAC__ "[#%d] Answer[0:%d] = \n'%.*s'", sd, len, len, http_ans[code]);
 
 	shutdown(sd, SHUT_RDWR);
 	close(sd);
@@ -562,15 +555,15 @@ extern char **environ;
 pid_t	pid;
 
 	/* Sanity check : STM-Downloader process has been started ?	*/
-	if ( downloader.pid )
+	if ( stm_dldr_pid )
 		return STS$K_SUCCESS;
 
 	/*
 	 * [re] Create sockets pair to performs a communication between Hypervisor and Downloader
 	 * Hipervisor sd[0] -> Downloader sd[1]
 	 */
-	if ( downloader.hPipe )
-		close(downloader.hPipe);
+	if ( stm_dldr_ctl )
+		close(stm_dldr_ctl);
 
 	if ( status = socketpair(AF_UNIX, SOCK_SEQPACKET, 0, lsd) )
 		return $LOG(STS$K_FATAL, "socketpair(AF_UNIX, SOCK_SEQPACKET) failure -> %d, errno = %d", status, errno);
@@ -635,10 +628,10 @@ pid_t	pid;
 
 
 	/* first SD is our , the second - Downloader's			*/
-	downloader.hPipe = lsd[0];
-	downloader.pid = proc_handles[0] = pid;
+	stm_dldr_ctl = lsd[0];
+	stm_dldr_pid = pid;
 
-	return	$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, pipe_fd = %d -> %d", downloader.pid, downloader.hPipe, lsd[1]);
+	return	$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, pipe_fd = %d -> %d", stm_dldr_pid, stm_dldr_ctl, lsd[1]);
 }
 
 /*
@@ -675,8 +668,8 @@ CID	*cidp;
 		for ( status = 3; status = sleep(status); );
 
 		/* Check status of the STM-Downloader process	*/
-		if ( (0 > waitpid(downloader.pid, &status, WNOHANG)) || errno )
-			$LOG(STS$K_INFO, "waitpid(%d) -> %d, errno = %d", downloader.pid, status, errno);
+		if ( (0 > waitpid(stm_dldr_pid, &status, WNOHANG)) || errno )
+			$LOG(STS$K_INFO, "waitpid(%d) -> %d, errno = %d", stm_dldr_pid, status, errno);
 
 		/*
 		 * If status is not = 'good' or STM-Downlooader live is too long
@@ -684,20 +677,20 @@ CID	*cidp;
 		 */
 		if ( status || errno )
 			{
-			if ( status = kill(downloader.pid, SIGKILL) )
-				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", downloader.pid, status, errno);
+			if ( status = kill(stm_dldr_pid, SIGKILL) )
+				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", stm_dldr_pid, status, errno);
 			}
 		else if ( stime && ((stime + 7200) < time(&etime)))
 			{
 			$LOG(STS$K_INFO, "STM-Downloader run time is expired, killing.");
-			if ( status = kill(downloader.pid, SIGKILL) )
-				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", downloader.pid, status, errno);
+			if ( status = kill(stm_dldr_pid, SIGKILL) )
+				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", stm_dldr_pid, status, errno);
 			}
 		else	continue;
 
 
 		/* Try to restart the STM-Downloader		*/
-		downloader.pid = 0;
+		stm_dldr_pid = 0;
 		if ( !(1 & start_downloader_process()) )
 			$LOG(STS$K_ERROR, "Failed to start STM-Downloader, retry in 3 seconds ...");
 		else	time(&stime);
@@ -705,7 +698,7 @@ CID	*cidp;
 		/*
 		 * Send all active CIDs via Named Pipe to Downloader
 		 */
-		for (i = 0, cidp = cids_tbl; i < proc_handles_cnt; i++, cidp++)
+		for (i = 0, cidp = cids_tbl; i < cids_cnt; i++, cidp++)
 			{
 			if ( cid == cidp->cid )
 				continue;
@@ -751,7 +744,7 @@ int	status, i;
 	/*
 	 *  Is downloader started successfully?
 	 */
-	if ( !downloader.pid )
+	if ( !stm_dldr_pid )
 		return $LOG(STS$K_FATAL, "Abort start of STM-Agent because STM-Downloader has not started");
 
 	/*
@@ -905,7 +898,7 @@ char tmp[255], *ptr, param[255];
 	/*
 	 * Get VT User-Agent and form VTID - <[cids]ip:port,"User-Agent">
 	 */
-	for ( i = 1, status = 0; req.cid && (i < proc_handles_cnt); i++)
+	for ( i = 1, status = 0; req.cid && (i < cids_cnt); i++)
 		status += (req.cid == cids_tbl[i].cid);
 
 	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(ptr, "User-Agent: %s[^\n]",  tmp) )
@@ -1035,7 +1028,9 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	SHA_CTX  sha;
 	ILE2  out [] = {
 		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
-		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, $ILENULL };
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest},
+		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
+		$ILENULL };
 
 	/* UID + pwd */
 	SHA1_Init(&sha);
@@ -1056,6 +1051,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * Form PDU and send to network ...
 	 */
+	$IFTRACE(trace, __TFAC__ "[#%d] ->Auth, UID=%d, Peer Id = '%.*s'", chan, uid, $ASC(&speer_id));
+
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_AUTH;
 	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
@@ -1071,7 +1068,6 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	}
 
 	return pdu.code;
-
 }
 
 
@@ -1264,7 +1260,7 @@ int sock, clnt_sd = 0, i, status = 0, qi_sd;
 struct sigaction act;			/* struct for redefine signal handler   */
 struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len;				/* length of address structure           */
-char	buf[1024], *tmp, user_agent[255];
+char	buf[1024], *tmp;
 pid_t	pid;
 pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 CID	cid_info;
@@ -1418,9 +1414,9 @@ CID	cid_info;
 			continue;
 			}
 
-		if ( proc_handles_cnt > CHLD_COUNT )
+		if ( cids_cnt > MAXCIDS )
 			{
-			$LOG(STS$K_ERROR, "Failed to start agent, process count limit %d", CHLD_COUNT);
+			$LOG(STS$K_ERROR, "Failed to start agent, process count limit %d", MAXCIDS);
 
 			close(qi_sd);
 			send_ans(clnt_sd, HTTP_403);
@@ -1441,7 +1437,7 @@ CID	cid_info;
 		* Start STM-Agent process
 		*/
 		pthread_mutex_lock(&proc_handles_lock);
-		if ( !(1 & (status = start_streamer_process(&pid, clnt_sd, req.cid, remote, req.req_type, req.start_pos))) )
+		if ( !(1 & (status = start_streamer_process(&cid_info.stm_agnt_pid, clnt_sd, req.cid, remote, req.req_type, req.start_pos))) )
 			{
 			pthread_mutex_unlock(&proc_handles_lock);
 
@@ -1452,9 +1448,8 @@ CID	cid_info;
 			continue;
 			}
 
-		cids_tbl[proc_handles_cnt] = cid_info;
-		proc_handles[proc_handles_cnt] = pid;
-		proc_handles_cnt++;
+		cids_tbl[cids_cnt] = cid_info;
+		cids_cnt++;
 
 		pthread_mutex_unlock(&proc_handles_lock);
 
@@ -1478,7 +1473,7 @@ CID	cid_info;
 
 	pthread_join(dwnldr_tid, NULL);
 	close(sock);
-	close(downloader.hPipe);
+	close(stm_dldr_ctl);
 
 	status = $LOG(STS$K_INFO, "Stop programm, exit_flag = %d", exit_flag);
 	return	exit_flag ? exit_flag : status;
