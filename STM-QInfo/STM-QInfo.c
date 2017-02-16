@@ -301,54 +301,6 @@ int	_stmqr$shut	(
 	return	STS$K_SUCCESS;
 }
 
-
-#if 0
-
-int ___read_http_req	
-			(
-			int	sd,
-			int	tmo,
-			char *	buf,
-			int	bufsz,
-			int *	retlen
-			)
-{
-int	status, i;
-
-	/*
-	* Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
-	*/
-	for (i = 0; i < bufsz; )
-		{
-		if ( 0 > (status = recv(sd, &buf[i], 1, 0)) )
-		else if ( status != 1 )
-			{				
-			status = $LOG(STS$K_ERROR, "Receiving header from client %s:%d failure : %d, status = %d, chan = %d",
-					inet_ntoa(remote.sin_addr), ntohs(remote.sin_port), WSAGetLastError(), status, client_sock);
-			$TRACE(__TFAC__ "chan = %d closed", client_sock);
-			closesocket(client_sock);
-			break;
-			}
-
-		if ( ( i >= 4 ) && ( buf[i-3] == '\r' ) && ( buf[i-2] == '\n' )
-				&& ( buf[i-1] == '\r' ) && ( buf[i] == '\n' ) )
-			{
-			buf[i] = '\0';
-			break;
-			}
-
-		/* Adjust a current position to the first free byte in the buffer */
-		i++;
-		}
-
-	*retlen = i;
-
-	return	STS$
-}
-#endif
-
-
-
 /**
  * @brief ___read_n_bytes - read n bytes from the network buffer, wait if not all data has been get
  *		but no more then 13 loops with specified timeout.

@@ -15,10 +15,10 @@
  *  MODIFICATION HISTORY:
  *		
  *	01-DEC-2015	ARL	Fixed bug, when received notify by ReadDirectoryChanges which was not interested,
- *				referred to infinity DO/While loop, because dwOffset was not increased 
- *				(scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continie in compare notify with cid)
+ *				referred to infinity DO/While loop, because boff was not increased 
+ *				(scan_dir() -> added statemenet "boff += pInfo->NextEntryOffset" before continie in compare notify with cid)
  *	08-DEC-2015	ARL	Added Event for stopping Agent if no stream files was in dir after specified time (exit on timeout) 
- *	08-DEC-2015	ARL	Fixed bug with high CPU usage (scan_dir() -> added statemenet "dwOffset += pInfo->NextEntryOffset" before continue in checking notify type:
+ *	08-DEC-2015	ARL	Fixed bug with high CPU usage (scan_dir() -> added statemenet "boff += pInfo->NextEntryOffset" before continue in checking notify type:
  *				pInfo->Action != (FILE_ACTION_MODIFIED)
  *	10-DEC-2015	ARL	Fixed bug with few times open one file after receiving notifies about writing file (scan_dir() function)
  *	15-DEC-2015	ARL	Files sequence checking moved after trying to open file ( inside if CreateFile(FILE_SHARE_READ) )
@@ -57,7 +57,8 @@
  *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
  *	29-JAN-2017	RRL	Disabled a piece of code to check zero filed block to exclude a long freezes in case when a big numbers 
  *				of zero-block take place in files.
- *	30-JAN-2017	RRL	Changed logic in case of zero-blocks in file: stop reading file after 'RTTRYCOUNT' attempts.
+ *	30-JAN-2017	RRL	Changed logic in case of zero-blocks in file: stop reading file after 'RETRYCOUNT' attempts.
+ *	15-FEB-2017	RRL	Removed unused stuff, other cosmetic changes.
  *				
  *					
  * --
@@ -66,6 +67,17 @@
 #include	<stdlib.h>
 #include	<string.h>
 #include	<WinSock2.h>
+#include	<signal.h>
+
+
+#if	WIN32
+	#if	(_WIN64)
+		#define	__ARCH__	"Win64"
+	#else
+		#define	__ARCH__	"Win32"
+	#endif
+#endif
+
 
 /*
  * Defines and includes for enable extend trace and logging
@@ -132,7 +144,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"Content-Length: %d" CRLF
 	"Cache-Control: no-cache, max-age=0" CRLF 				
 	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-	"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ CRLF
+	"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ CRLF
 	CRLF},
 
 	plist_fmt [] = {
@@ -150,7 +162,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF },
 
 	ans_hls[] = {"HTTP/1.1 200 OK" CRLF 
@@ -162,7 +174,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH__ "X.53/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF};
 
 
@@ -175,8 +187,8 @@ int	exit_flag, 				/* Global 'stop working' flag			*/
 						/* An I/O size alignet to MPEG TS packet size	*/
 #define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
 #define	IOBUFCNT	(512+1024)		/* A total number of buffers			*/
-#define	IOTMO		1750			/* I/O timeout in milliseconds			*/
 #define	RETRYCOUNT	13			/* Initial retry count			*/
+#define	IOTMO		((55*1000)/RETRYCOUNT)	/* I/O timeout in milliseconds			*/
 #define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
 
 struct _stm_buf					/* One item of Stream buffer			*/
@@ -361,7 +373,7 @@ struct _stm_buf	*sbuf = NULL;
 int	xmit_stream_file	(HANDLE hFile, char* fname)
 {
 int status = STS$K_SUCCESS, len, *iptr, i;
-DWORD	dTimeout = IOTMO, misscnt = 0, bcnt = 0;
+DWORD	misscnt = 0, bcnt = 0;
 char	buf[IOREADSZ];
 
 	/* Expect STREAM request	*/
@@ -486,12 +498,11 @@ DWORD WINAPI xmit_stream(void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], FileMask[MAX_PATH], Buffer[1024 * 128], 
 	FileName[MAX_PATH] = {0};
-int	status = 0, fseq = 0, nextOffset = 0;
+int	status = 0, fseq = 0, noff = 0, bcnt, boff = 0;
 WIN32_FIND_DATA fspec = {0}, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
 HANDLE	hFile, hDir;
 OVERLAPPED RDCOverlapped;
-DWORD	BytesReturned, dwOffset = 0;
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, dirname);
 
@@ -508,7 +519,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	RDCOverlapped.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
 
 	if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE,
-			&BytesReturned, &RDCOverlapped, NULL) )
+			&bcnt, &RDCOverlapped, NULL) )
 		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : ReadDirectoryChangesW('%s'), errno = %d", clnt_sd, cid, PathMask, GetLastError());
 
 	/*
@@ -573,10 +584,10 @@ DWORD	BytesReturned, dwOffset = 0;
 		else if ( status == WAIT_FAILED )
 			return exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : WaitForSingleObject(), errno = %d", clnt_sd, cid, GetLastError());
 
-		for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
+		for (boff = noff = 0; !noff; boff += pInfo->NextEntryOffset)
 			{		 
-			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
-			nextOffset = (pInfo->NextEntryOffset == 0);
+			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[boff];
+			noff = (pInfo->NextEntryOffset == 0);
 
 			//$IFTRACE(trace, __TFAC__ "Got event for '%s', pInfo->Action = %08x (expect=%08x)", dirname, pInfo->Action, FILE_ACTION_MODIFIED);
 
@@ -608,8 +619,8 @@ DWORD	BytesReturned, dwOffset = 0;
 					/*
 					* A sequence of the new file is out of range - we need to resynchronizing
 					*/
-					$LOG(STS$K_WARN, "[#%d] CID=%d : %d out of range [%d %; %d], reset sequence %d to = %d", 
-						cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
+					$LOG(STS$K_WARN, "[#%d] CID=%d : %d out of range [%d; %d], reset sequence %d to = %d", 
+						clnt_sd, cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 
 					fseq = status;
 					}
@@ -650,7 +661,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			CloseHandle(hFile);
 			} 
 
-		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
+		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &bcnt, &RDCOverlapped, NULL) )
 			return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : ReadDirectoryChangesW('%s'), errno = %d", pid,  cid, dirname, GetLastError());	
 	}
 
@@ -680,12 +691,12 @@ DWORD WINAPI read_stream(void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], FileMask[MAX_PATH], Buffer[1024 * sizeof(DWORD)], 
 	FileName[MAX_PATH] = {0};
-int	status = 0, fseq = 0, nextOffset = 0;
+int	status = 0, fseq = 0, noff = 0;
 WIN32_FIND_DATA fspec = {0}, fspec2 = {0};	
 FILE_NOTIFY_INFORMATION* pInfo = NULL;
 HANDLE	hFile, hDir;
 OVERLAPPED RDCOverlapped;
-DWORD	BytesReturned, dwOffset = 0;
+DWORD	bcnt, boff = 0;
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&dir));
 
@@ -701,7 +712,7 @@ DWORD	BytesReturned, dwOffset = 0;
 	memset(&RDCOverlapped, 0,  sizeof(RDCOverlapped));
 	RDCOverlapped.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
 
-	if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
+	if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &bcnt, &RDCOverlapped, NULL) )
 		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : ReadDirectoryChangesW('%s'), errno = %d", clnt_sd, cid, PathMask, GetLastError());
 
 	/*
@@ -738,9 +749,6 @@ DWORD	BytesReturned, dwOffset = 0;
 		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
-		Sleep(delay * 1000);	
-
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
 		idle_flag = 0;
 
@@ -767,12 +775,12 @@ DWORD	BytesReturned, dwOffset = 0;
 		else if ( status == WAIT_FAILED )
 			return exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : WaitForSingleObject(), errno = %d", clnt_sd, cid, GetLastError());
 
-		for (dwOffset = nextOffset = 0; !nextOffset; dwOffset += pInfo->NextEntryOffset)
+		for (boff = noff = 0; !noff; boff += pInfo->NextEntryOffset)
 			{		 
-			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[dwOffset];
-			nextOffset = (pInfo->NextEntryOffset == 0);
+			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[boff];
+			noff = (pInfo->NextEntryOffset == 0);
 
-			//$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : +dwOffset = %d, pInfo->Action = %d, ", clnt_sd, cid, dwOffset, pInfo->Action);
+			//$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : +boff = %d, pInfo->Action = %d, ", clnt_sd, cid, boff, pInfo->Action);
 
 			if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
 				continue;
@@ -802,8 +810,8 @@ DWORD	BytesReturned, dwOffset = 0;
 					/*
 					* A sequence of the new file is out of range - we need to resynchronizing
 					*/
-					$LOG(STS$K_WARN, "[#%d] CID=%d : %d out of range [%d %; %d], reset sequence %d to = %d", 
-						cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
+					$LOG(STS$K_WARN, "[#%d] CID=%d : %d out of range [%d; %d], reset sequence %d to = %d", 
+						clnt_sd, cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 
 					fseq = status;
 					}
@@ -845,7 +853,7 @@ DWORD	BytesReturned, dwOffset = 0;
 			$LOG(STS$K_INFO, "[#%d] CID=%d : Transferring '%s' finished.", clnt_sd, cid, fname);
 			} 
 
-		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &BytesReturned, &RDCOverlapped, NULL) )
+		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &bcnt, &RDCOverlapped, NULL) )
 			return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : ReadDirectoryChangesW('%s'), errno = %d", pid,  cid, dirname, GetLastError());	
 		}
 
@@ -966,23 +974,6 @@ int	init_security_attributes_allow_all (struct security_attributes *obj)
 	return	1;
 } 
 
-
-inline int	__set_nonbio_flag
-			(
-			int	sd,
-			int	flag
-			)
-{
-int	status;
-
-	if ( 0 > (status = ioctlsocket(sd, FIONBIO, (DWORD*) &flag)) )
-		return	$LOG(STS$K_ERROR, "fcntl/ioctlsocket(%d, %s) -> %d",
-				sd, status, flag ? "ON" : "OFF", errno);
-
-	return	STS$K_SUCCESS;
-}
-
-
 /*
 **  Description:
 **	Read from netwrk socket HTTP URL-encoded formed request with timeout
@@ -1074,6 +1065,14 @@ struct timeval	tmos = {__tmo__, 0};
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, __tmo__, len);
 }
 
+void	sig_handler (int signo)
+{
+	if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+	else	$LOG(STS$K_INFO, "Get the %d/%x signal, set exit_flag!", signo, signo);
+
+	exit(signo);
+}
 
 
 /*
@@ -1086,6 +1085,18 @@ HANDLE scan_tid, strm_tid;
 WSADATA WsaData;
 char	sema_name [MAX_PATH], buf[1024];
 HANDLE	sema_hnd;
+
+	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
+
+	/*
+	 * Establishning a signals handler
+	 */
+	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 
 	/*
 	 * Process command line arguments
@@ -1109,8 +1120,6 @@ HANDLE	sema_hnd;
 	 */
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
 		return $LOG(STS$K_FATAL, "[#%d] CID=%d : WSAStartup(2.2), errno = %d", clnt_sd, cid, GetLastError());
-		
-	__set_nonbio_flag(clnt_sd, 0);
 
 	if ( hls )
 		{

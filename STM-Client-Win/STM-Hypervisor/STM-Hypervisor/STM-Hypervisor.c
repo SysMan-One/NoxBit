@@ -77,6 +77,14 @@
 #include	<openssl/rand.h>
 
 
+#if	WIN32
+	#if	(_WIN64)
+		#define	__ARCH__	"Win64"
+	#else
+		#define	__ARCH__	"Win32"
+	#endif
+#endif
+
 /*
  * Defines and includes for enable extend trace and logging
  */
@@ -101,7 +109,7 @@
 #define REG_TU		"TimeUpdate"
 #define REG_CP		"CachePath"
 
-struct _REQ_
+struct __req__
 {
 	int	req_type,
 		cid,
@@ -167,7 +175,7 @@ const char http_ans [][512] = {
 	"Cache-Control: max-age=1209600" CRLF 
 	"Connection: keep-alive" CRLF
 	"Content-Type: text/xml"  CRLF
-	"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
+	"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
 	"<?xml version=\"1.0\"?>" CRLF
 	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
@@ -180,7 +188,7 @@ const size_t http_ans_sz = $ARRSZ(http_ans);
 
 #define RSTCOUNT        13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		1024			/* Size of buffer in Named Pipe				*/
-#define CHLD_COUNT	256			/* Maximum of child processes				*/
+#define MAXCIDS		256			/* Maximum of child processes				*/
 
 /*
  * Global configuration parameters
@@ -243,40 +251,38 @@ const char _usage [] =
 #pragma	pack(push)
 #pragma	pack(1)
 
-typedef struct _cid
+typedef struct __cid__
 {
-	int	cid,				/* Content_id							*/
-		qi_sd,				/* QI socket descriptor						*/
-		state;				/* 1 - CID is active						*/
-	ASC	qi_ip;				/* List of QI ip addresses					*/	
-	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket		*/
+	int	cid,				/* Content_id						*/
+		qi_sd,				/* QI socket descriptor					*/
+		state;				/* 1 - CID is active					*/
+	ASC	qi_ip;				/* List of QI ip addresses				*/	
+	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket	*/
 } CID;
 
 #pragma	pack(pop)
 
 const int cid_sz = sizeof(CID);
-	//offsetof(CID, agents);		/* A length of the data to be send over pipe to Downloader	*/
+	//offsetof(CID, agents);		/* A length of the data to be send over pipe to Downloader*/
 
 /*
- * Contains information about STM-Downloader process		
+ * STM-Downloader's process attributes		
  */
-struct DWNLD
-{
-	DWORD	pid;				/* Pid of process						*/
-	HANDLE	hProc,				/* Handle of process						*/
-		hPipe;				/* Named Pipe Handle						*/	
-} downloader;
+DWORD	stm_dldr_pid;				/* Pid of process					*/
+HANDLE	stm_dldr_hnd,				/* Handle of process					*/
+	stm_dldr_ctl;				/* Named Pipe Handle					*/	
 
-CRITICAL_SECTION        crsec_dloader,		/* Synchronize monitor and main thread				*/
-			proc_handles_lock;
+CRITICAL_SECTION        crsec_dloader,		/* Synchronize monitor and main thread			*/
+			proc_hnd_lock;
 
-CID			cids_tbl[CHLD_COUNT];
-HANDLE			proc_handles[CHLD_COUNT];/* Array to keep handles of all child processes		*/
+CID			cids_tbl[MAXCIDS];
+HANDLE			proc_hnd[MAXCIDS];	/* Array to keep handles of all child processes		*/
 
-DWORD			proc_handles_cnt = 1;
+DWORD			cids_cnt = 1;		/* Zero element is supposed to be used to keep		*/
+						/* STM-Downloader information				*/
 HANDLE			hJob;
 
-int exit_flag = 0;				/* Global working flag						*/
+int exit_flag = 0;				/* Global working flag					*/
 
 /*
  * Output usage syntactics
@@ -379,8 +385,6 @@ int send_ans (int clnt_sd, int code)
 {
 int status = STS$K_SUCCESS, len;
 
-	__set_nonbio_flag (clnt_sd, 0);
-
 	if ( code > $ARRSZ(http_ans) )
 		return	 $LOG(STS$K_ERROR, "code = %d is out of range (%d)", code, $ARRSZ(http_ans));
 
@@ -429,7 +433,7 @@ char dwnld_path[MAX_PATH];
 	/*
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */		
-	if ( (downloader.hPipe = CreateNamedPipe(
+	if ( (stm_dldr_ctl = CreateNamedPipe(
 		(LPCSTR)&pipe_name.sts[0], 	// pipe name 
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
@@ -474,31 +478,31 @@ char dwnld_path[MAX_PATH];
 		&si,				// pointer to STARTUPINFO structure
 		&pi) )				// pointer to PROCESS_INFORMATION structure
 	{
-		CloseHandle(downloader.hPipe);
+		CloseHandle(stm_dldr_ctl);
 		return $LOG(STS$K_FATAL, "CreateProcess('STM-Downloader.exe') : %d", GetLastError());	
 	}
 
-	downloader.pid	= pi.dwProcessId;
-	downloader.hProc = pi.hProcess;
-	proc_handles[0] = pi.hProcess;
+	stm_dldr_pid	= pi.dwProcessId;
+	stm_dldr_hnd	= pi.hProcess;
+	proc_hnd[0] = pi.hProcess;
 
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		{
-		CloseHandle(downloader.hPipe);
+		CloseHandle(stm_dldr_ctl);
 		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
 		}
 
 	$LOG(STS$K_SUCCESS, "%s was started with PID = %d, handle=%d/0x%x", 
-		dwnld_path, downloader.pid, downloader.hProc, downloader.hProc);
+		dwnld_path, stm_dldr_pid, stm_dldr_hnd, stm_dldr_hnd);
 			
 	/*
 	 * Wait until STM-Downloader open Named Pipe
 	 */
-	if ( !ConnectNamedPipe(downloader.hPipe, NULL)
+	if ( !ConnectNamedPipe(stm_dldr_ctl, NULL)
 			&& ( (status = GetLastError()) != ERROR_PIPE_CONNECTED ) 
 			&& (status != ERROR_PIPE_LISTENING) )
 	{
-		CloseHandle(downloader.hPipe);
+		CloseHandle(stm_dldr_ctl);
 		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&pipe_name), GetLastError());
 	}
 
@@ -529,7 +533,7 @@ DWORD WINAPI child_monitor (void *arg)
 {
 DWORD dTimeout = 2000, status = 0, DloaderKillTime = 0;
 int	pind, dwld_rest_count = 0, i, cid;
-CID *	cidp, oldcid;
+CID	*cidp, oldcid;
 
 	$LOG(STS$K_SUCCESS, "Child processes monitor was started");
 
@@ -538,7 +542,7 @@ CID *	cidp, oldcid;
 		/* 
 		 * Wait for any child process is stopped
 		 */
-		if ( (status = WaitForMultipleObjects(proc_handles_cnt, proc_handles, FALSE, dTimeout)) == WAIT_FAILED ) 		
+		if ( (status = WaitForMultipleObjects(cids_cnt, proc_hnd, FALSE, dTimeout)) == WAIT_FAILED ) 		
 			{
 			exit_flag = $LOG(STS$K_FATAL, "WaitForMultipleObject() failure : %d", GetLastError());
 			continue;
@@ -551,7 +555,7 @@ CID *	cidp, oldcid;
 			if ( DloaderKillTime >= 7200 )
 				{
 				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 7200)", DloaderKillTime);
-				TerminateProcess(proc_handles[0], STS$K_SUCCESS);
+				TerminateProcess(proc_hnd[0], STS$K_SUCCESS);
 				DloaderKillTime = 0;
 				}
 			else	DloaderKillTime++;
@@ -563,21 +567,21 @@ CID *	cidp, oldcid;
 
 		$IFTRACE(trace, __TFAC__ "Object's index returned = %d", status);
 
-		if ( pind >= proc_handles_cnt )
-			$LOG(STS$K_FATAL, "Object's index (%d) is out of maximum (%d)", status,proc_handles_cnt);
+		if ( pind >= cids_cnt )
+			$LOG(STS$K_FATAL, "Object's index (%d) is out of maximum (%d)", status,cids_cnt);
 
-		EnterCriticalSection(&proc_handles_lock);
+		EnterCriticalSection(&proc_hnd_lock);
 
 		if ( !pind )
 			{
-			$LOG(STS$K_ERROR, "STM-Downloader (PID=%d)  has stopped, trying to restart...", downloader.pid);
+			$LOG(STS$K_ERROR, "STM-Downloader (PID=%d)  has stopped, trying to restart...", stm_dldr_pid);
 
 			/*
 			 * Downloader was stopped, trying to restart
 			 */
 			EnterCriticalSection(&crsec_dloader);
-			downloader.pid = 0;
-			CloseHandle(downloader.hPipe);
+			stm_dldr_pid = 0;
+			CloseHandle(stm_dldr_ctl);
 
 			for (dwld_rest_count++; dwld_rest_count <= 13; dwld_rest_count++)
 				{
@@ -601,7 +605,7 @@ CID *	cidp, oldcid;
 			/*
 			 * Send all active CIDs via Named Pipe to Downloader
 			 */
-			for (i = 1, cidp = &cids_tbl[1]; i < proc_handles_cnt; i++, cidp++)
+			for (i = 1, cidp = &cids_tbl[1]; i < cids_cnt; i++, cidp++)
 				{
 				if ( cid == cidp->cid )
 					continue;
@@ -609,7 +613,7 @@ CID *	cidp, oldcid;
 				$LOG(STS$K_INFO, "Send 'start downloading' CID=%d (%d bytes)", cidp->cid, cid_sz);
 
 				EnterCriticalSection(&crsec_dloader);
-				WriteFile(downloader.hPipe, &(*cidp), cid_sz, &status, NULL);
+				WriteFile(stm_dldr_ctl, &(*cidp), cid_sz, &status, NULL);
 				LeaveCriticalSection(&crsec_dloader);
 				
 				if ( status != cid_sz )
@@ -620,7 +624,7 @@ CID *	cidp, oldcid;
 				}
 			}	
 		else	{/* One of STM-Agents/STM-Movies stopped */
-			$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped, PID = %d", GetProcessId(proc_handles[pind]));
+			$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped, PID = %d", GetProcessId(proc_hnd[pind]));
 
 			cidp = &cids_tbl[pind];
 			oldcid = *cidp;
@@ -630,16 +634,16 @@ CID *	cidp, oldcid;
 			 */
 			cid = cidp->cid;
 
-			if ( pind < (--proc_handles_cnt) )
+			if ( pind < (--cids_cnt) )
 				{
-				proc_handles[pind] = proc_handles[proc_handles_cnt];
-				cids_tbl[pind] = cids_tbl[proc_handles_cnt];
+				proc_hnd[pind] = proc_hnd[cids_cnt];
+				cids_tbl[pind] = cids_tbl[cids_cnt];
 				}
 
 			/*
 			* If no more agents associated with CID - send 'stop downloading'
 			*/
-			for ( i = 1, status = 0, cidp = cids_tbl; (i < proc_handles_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
+			for ( i = 1, status = 0, cidp = cids_tbl; (i < cids_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
 
 			if ( !status )
 				{
@@ -651,7 +655,7 @@ CID *	cidp, oldcid;
 				$LOG(STS$K_INFO, "Send 'stop downloading' CID=%d (%d bytes)", oldcid.cid, cid_sz);
 
 				EnterCriticalSection(&crsec_dloader);
-				WriteFile(downloader.hPipe, &oldcid, cid_sz, &status, NULL);
+				WriteFile(stm_dldr_ctl, &oldcid, cid_sz, &status, NULL);
 				LeaveCriticalSection(&crsec_dloader);
 
 				if ( status != cid_sz )
@@ -661,7 +665,7 @@ CID *	cidp, oldcid;
 					}
 				}		
 	  		}
-		LeaveCriticalSection(&proc_handles_lock);
+		LeaveCriticalSection(&proc_hnd_lock);
 		}	
 		
 	return $LOG(STS$K_INFO, "Child processes monitor was stopped");
@@ -850,7 +854,7 @@ char tmp[255], *ptr, param[255];
 	/*
 	 * Get VT User-Agent and form VTID - <[cids]ip:port,"User-Agent">
 	 */
-	for ( i = 1, status = 0; req.cid && (i < proc_handles_cnt); i++)
+	for ( i = 1, status = 0; req.cid && (i < cids_cnt); i++)
 		status += (req.cid == cids_tbl[i].cid);
 
 	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(ptr, "User-Agent: %s[^\n]",  tmp) )
@@ -1220,6 +1224,8 @@ JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};
 HKEY runp_key;
 CID	cid_info;
 
+	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
+
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
 		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", svc_name, GetLastError());
@@ -1274,7 +1280,7 @@ CID	cid_info;
 	 * Initialization of STM_Downloader control objects and child monitor Event
 	 */
 	InitializeCriticalSection(&crsec_dloader);	
-	InitializeCriticalSection(&proc_handles_lock);	
+	InitializeCriticalSection(&proc_hnd_lock);	
 
 	/*
 	 * Get Path for current module
@@ -1415,9 +1421,9 @@ CID	cid_info;
 			continue;
 			}
 
-		if ( proc_handles_cnt > CHLD_COUNT )
+		if ( cids_cnt > MAXCIDS )
 			{
-			$LOG(STS$K_ERROR, "Failed to start agent, process count limit %d", CHLD_COUNT);
+			$LOG(STS$K_ERROR, "Failed to start agent, process count limit %d", MAXCIDS);
 
 			closesocket(qi_sd);
 			send_ans(clnt_sd, HTTP_403);
@@ -1437,10 +1443,10 @@ CID	cid_info;
 		/*
 		* Start STM-Agent process
 		*/
-		EnterCriticalSection(&proc_handles_lock);
+		EnterCriticalSection(&proc_hnd_lock);
 		if ( !(1 & (status = start_streamer_process(&hProc, clnt_sd, req.cid, remote, req.req_type, req.start_pos))) )
 			{
-			LeaveCriticalSection(&proc_handles_lock);
+			LeaveCriticalSection(&proc_hnd_lock);
 
 			exit_flag = $LOG(STS$K_FATAL, "Start Agent process failure");					
 
@@ -1449,17 +1455,17 @@ CID	cid_info;
 			continue;
 			}
 
-		cids_tbl[proc_handles_cnt] = cid_info;
-		proc_handles[proc_handles_cnt] = hProc;
-		proc_handles_cnt++;
+		cids_tbl[cids_cnt] = cid_info;
+		proc_hnd[cids_cnt] = hProc;
+		cids_cnt++;
 
-		LeaveCriticalSection(&proc_handles_lock);
+		LeaveCriticalSection(&proc_hnd_lock);
 
 
 		/*
 		 * Create shared socket for Downloader
 		 */
-		if ( WSADuplicateSocket(qi_sd, downloader.pid, &cid_info.wsa_proto_info) == SOCKET_ERROR )
+		if ( WSADuplicateSocket(qi_sd, stm_dldr_pid, &cid_info.wsa_proto_info) == SOCKET_ERROR )
 			{
 			$LOG(STS$K_ERROR, "WSADuplicateSocket failure : %d", WSAGetLastError());
 			TerminateProcess(hProc, STS$K_SUCCESS);
@@ -1470,7 +1476,7 @@ CID	cid_info;
 
 		$IFTRACE(trace, __TFAC__ "Sent 'start downloading' CID=%d (%d bytes)", req.cid, cid_sz);		
 		EnterCriticalSection(&crsec_dloader);	
-		WriteFile(downloader.hPipe, &cid_info, cid_sz, (LPDWORD)&status, NULL);
+		WriteFile(stm_dldr_ctl, &cid_info, cid_sz, (LPDWORD)&status, NULL);
 		LeaveCriticalSection(&crsec_dloader);	
 
 		if ( status != cid_sz )		
@@ -1485,13 +1491,13 @@ CID	cid_info;
 
 	WaitForSingleObject(monitor_tid, 5000);
 
-	CloseHandle(downloader.hPipe);
+	CloseHandle(stm_dldr_ctl);
 	CloseHandle(hJob);		
 
 	closesocket(sock);
 
 	DeleteCriticalSection(&crsec_dloader);
-	DeleteCriticalSection(&proc_handles_lock);
+	DeleteCriticalSection(&proc_hnd_lock);
 
 	ExitProcess(exit_flag);
 }

@@ -59,6 +59,7 @@
 **	 5-DEC-2016	RRL	Added $IFLOG to performs conditional logging, expiremental.
 **	22-DEC-2016	RRL	Added STS$K_SYSLOG option to send copy of message to the SYSLOG service .
 **	27-DEC-2016	RRL	Added __starlet$clrqueue () routine.
+**	27-JAN-2017	RRL	Closed x and y to additional brakets in the $MIN/$MAX macros.
 **
 */
 
@@ -978,13 +979,13 @@ inline static int __starlet$min (int x, int y)
 {
 	return	(x < y) ? x : y;
 }
-#define	$MIN(x, y)	__starlet$min((int) x, (int) y)
+#define	$MIN(x, y)	__starlet$min((int) (x), (int) (y))
 
 inline static int __starlet$max (int x, int y)
 {
 	return	(x > y) ? x : y;
 }
-#define	$MAX(x, y)	__starlet$max((int) x, (int) y)
+#define	$MAX(x, y)	__starlet$max((int) (x), (int) (y))
 
 /* Return a result of checking value in the given range, 0/false - out of range, 1/true - is in range */
 inline static int __starlet$isinrange (int x, int __min__, int __max__ )
@@ -1080,6 +1081,7 @@ long nsec = time1->tv_nsec + time2->tv_nsec;
 #define	OPTS$K_IP4	4		/* A TCP/IP IP adddres , NBO		*/
 #define	OPTS$K_CONF	5		/* The options is a name of configuration
 					file to be processed recursively	*/
+#define OPTS$K_PWD	6		/* Parameter is password - don't show it*/
 
 
 typedef struct _opts	{

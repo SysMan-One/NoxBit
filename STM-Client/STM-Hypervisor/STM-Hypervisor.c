@@ -28,9 +28,11 @@
  *				access to the downloader's fields;
  *				fixed trouble has been introduced by usage SCM_RIGHTS;
  *				removed some unused stuff, improved of comments formats.
+ *	16-FEB-2017	RRL	Correct handling 'VERIFY' request.
  *
  * --
  */
+
 #include	<stdio.h>
 #include	<string.h>
 #include	<dirent.h>
@@ -62,7 +64,7 @@
 #define		MAXCONNQLEN	135
 
 
-struct _REQ_
+struct __req__
 {
 	int	req_type,		/* REQ$K_* constants				*/
 		cid,			/* CID - Content Id				*/
@@ -458,6 +460,9 @@ struct pollfd pfd = {sd, POLLIN, 0};
 		*/
 		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
 			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
+
+		$IFTRACE(trace, __TFAC__ "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
+			sd, status,  pfd.revents, POLLIN, errno);
 
 		if ( !(pfd.revents & POLLIN) )
 			continue;
@@ -1360,8 +1365,8 @@ CID	cid_info;
 			continue;
 			}
 
-
-		if ( !(1 & (parse_request(clnt_sd, buf, i, &remote))) )
+		/* Parse URL-encoded request, some request will be processed internaly in the parse_request */
+		if ( !(1 & (status = parse_request(clnt_sd, buf, i, &remote)))  || (status == SS$_SKIP_CHECKS) )
 			continue;
 
 		/* LINK UID request		*/

@@ -89,8 +89,17 @@
 *	24-NOV-2016	RRL	Improved error diagnostic, reduced I/O timeout from 13 to 7;
 *				fixed bug with zero file handle (0 - it's STDIN);
 *	 2-DEC-2016	RRL	Improved incomplete write to disk file.
+*	14-DEC-2016	RRL	Added a hack to detecting I-Frame; change buffer's size to granulate to the MPEG-TS packet size;
+*				changed stream2file () to performs switching to new file on I-Frame.
+*	16-DEC-2016	RRL	Disabled piece of code wish should detect I-Frame due some logic problem.
+*	20-DEC-2016	RRL	Changed default 'keep' equaly to 'filedt';
+*				changed purger () to look to last status change time inseatd of last modification
+*	21-DEC-2016	RRL	Fixed SIGSEGV due incorrect format's specifier;
+*				improved error handling in the regcomm()
+*	26-DEC-2016	RRL	!!! Disabled again switching by I-Frame logic - need to be deeply investigated in a future !!!
 *
 *
+*	-trace  -config=Receiver.cfg  -cid=23 -spool=./ -source=http://185.74.221.230:10000/udp/235.9.2.2:1234
 *--
 */
 
@@ -119,13 +128,9 @@
 	#include	<signal.h>
 #endif
 
-
-
 #ifndef	_POSIX_MONOTONIC_CLOCK
 	#error	"No MONOTONIC_CLOCK has been implemented!!!!"
 #endif
-
-
 
 #ifndef	WIN32
 #pragma GCC diagnostic push
@@ -137,16 +142,24 @@
 #endif
 
 #if	0
+	/* See definitons in the .PRO file	*/
 	#define	_DEBUG	/* Turn ON additional debuging output of the $LOG	*/
 	#define	__TRACE__	/* Enable $TRACE facility macro				*/
 #endif
-
 
 #define		__FAC__	"STMRCV"
 #define		__TFAC__	__FAC__ ": "
 
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
 #include	"STM-QInfo.h"
+
+
+#pragma	pack	(push)
+#pragma	pack	(1)
+
+#define	__NEW_STARLET	1
+#include	"MPEGDEFS.H"
+#pragma	pack	(pop)
 
 
 /*
@@ -156,8 +169,8 @@ int	exit_flag = 0;		/* Global flag supposed to set when need to stop process cor
 
 #define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
 #define	STMS$K_MAXCHUNKS	64
-#define	STMS$K_MAXTILEN		8192*2		/* Maximum .torrent file length		*/
-#define	STMS$K_MINCHUNKSZ	(512*1024)	/* Minimum chunk size = 1 MB		*/
+#define	STMS$K_MAXTILEN		8192*2	/* Maximum .torrent file length		*/
+#define	STMS$K_MINCHUNKSZ	(512*1024)/* Minimum chunk size = 1 MB		*/
 #define	STMS$K_MAXCHUNKSZ	(3*1024*1024)
 
 #define	STMS$K_SRCHTTP		0	/* Source is the HTTP Stream		*/
@@ -172,7 +185,7 @@ const mode_t dirprot = (__S_IREAD |__S_IWRITE |__S_IEXEC) | ((__S_IREAD |__S_IEX
 ASC		logfile = {0},		/* STDOUT is the default output device		*/
 					/* Log file name				*/
 
-		spool = {$ASCINI("/tmp")},	/* A directory root to keep accumulated files	*/
+		spool = {$ASCINI("/tmp")},/* A directory root to keep accumulated files	*/
 		source = {$ASCINI("<proto>://<host>:port/<path>")};	/* An URI of source of videostream		*/
 
 unsigned	bitrate = 512000,	/* A stream bitrate and chunk size in bytes	*/
@@ -181,15 +194,14 @@ unsigned	bitrate = 512000,	/* A stream bitrate and chunk size in bytes	*/
 		trace = 0,		/* Produce extensible diagnostic output		*/
 		logsize = 0;		/* A limit log file size in octets		*/
 
-
-time_t		keep = STMS$K_MINDELTA * 2,/* A time to keep stream			*/
+time_t		keep = STMS$K_MINDELTA * 5,/* A time to keep stream			*/
 		chunkdt = STMS$K_MINDELTA,/* A duration of video fragment in the chunk,	*/
 					/* by another words a number of pieces in the	*/
 					/* single  file.				*/
 		filedt = STMS$K_MINDELTA*5;/* A stream duration keed in the single file	*/
 char		hostname[256] = {0};	/* A host name/addr and TCP-port number of the HTTP*/
 					/* stream source				*/
-ASC		uri = {$ASCINI("/")},	/* A server side URI			*/
+ASC		uri = {$ASCINI("/")},	/* A server side URI				*/
 
 		reghost = {$ASCINI("127.0.0.1:3564")}, /* Host & port of the Registry host;
 					   username and password to login on the registry*/
@@ -247,6 +259,7 @@ char	hash[STMS$K_MAXCHUNKS + 5] [SHA_DIGEST_LENGTH],	/* Piece hashes	*/
 unsigned short tilen;
 unsigned tiseq = 0;			/* A TI sequence number	*/
 
+
 					/* Mutex and condition variables has been used	*/
 					/* for signaling that new TI is ready to send	*/
 					/* to registry host				*/
@@ -262,6 +275,7 @@ int	usage	(void)
 	puts(_usage);
 	return	-1;
 }
+
 
 int	make_torrinfo	(
 		unsigned	filesz
@@ -381,7 +395,7 @@ static	short tiprolen = 0;
 	memcpy(tibuf + retlen, hash, hlen);
 	retlen += hlen;
 
-	$IFTRACE(trace, __TFAC__ "Added %u hashes, total %u octets octets", hashidx + 1, hlen);
+	$IFTRACE(trace, __TFAC__ "Added %u hashes, total %u octets", hashidx + 1, hlen);
 
 	tibuf[retlen++] = 'e';
 	tibuf[retlen++] = 'e';
@@ -392,7 +406,7 @@ static	short tiprolen = 0;
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", tfspec, fout, errno);
 
-	//$LOG(STS$K_SUCCESS, "'%s' (fd = %d, %u octets) has been created", tfspec, fout, retlen);
+	$IFTRACE(trace, "'%s' (fd = %d, %u octets) has been created", tfspec, fout, retlen);
 
 	/*
 	 * Make a copy of the TI, signaling the TIput thread that new TI is ready to send
@@ -441,6 +455,7 @@ int	port = 0;
 	if ( !$ASCLEN(&source) )
 		return	$LOG(STS$K_ERROR, "Stream URL must be provided by -source=<URL> option!", 1);
 
+
 	/*
 	 * Extract host and port from the URL, server's URI, we expect to see something like:
 	 *	http://<host:port>/<URI>
@@ -461,6 +476,8 @@ int	port = 0;
 	$ASCLEN(&uri) = strlen($ASCPTR(&uri));
 
 	port = atoi(buf);
+
+
 
 	if ( stype == STMS$K_SRCHTTP)
 		port = port ? port : 80;
@@ -491,10 +508,8 @@ int	port = 0;
 	 * Validate : keep > filedt > chunkdt
 	 */
 	chunkdt	= $RANGE(chunkdt, STMS$K_MINDELTA, STMS$K_MINDELTA * 13);
-	filedt	= chunkdt * ((filedt / chunkdt) + 1);
-	filedt	= chunkdt * $MIN(STMS$K_MAXCHUNKS, filedt/chunkdt);
-	keep	= filedt + $MAX(STMS$K_MINDELTA, keep);
-	keep	= filedt + keep;
+	filedt	= $MAX(chunkdt, filedt);
+	keep	= $MAX(filedt + 1, keep);
 
 	/*
 	 * Compute a size of the videofragment by using fragment's chunk duration and bitrate,
@@ -503,9 +518,11 @@ int	port = 0;
 	bitrate	/= 8;
 	if ( !(chunksz = chunkdt * bitrate) )
 		return	$LOG(STS$K_ERROR, "Chunk size iz zero, check inputs: -bitrate (%u) & -chunkdt (%u)", bitrate, chunkdt);
+	chunksz = (chunksz/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ;
 
 	if ( !(filesz = filedt * bitrate) )
 		return	$LOG(STS$K_ERROR, "File size iz zero, check inputs: -bitrate (%u) & -filedt (%u)", bitrate, filedt);
+	filesz = (filesz/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ;
 
 	/*
 	 * Check and add path separator at end of directory specification
@@ -986,6 +1003,96 @@ char	buf[256], filemask[32];
 	else	$LOG(STS$K_WARN, "opendir ('%.*s') -> %d", $ASC(&spool), errno);
 }
 
+
+
+#if 0
+void	_dump_pes	(
+		char *	buf,
+	unsigned short	buflen
+			)
+{
+MPEG2TS_PES  * pes = (MPEG2TS_PES *) buf;
+
+	/* Check for PES-packet start code prefix = %x00 00 01 */
+	if ( pes->mpeg2ts$b_spc[0] || pes->mpeg2ts$b_spc[0] || (pes->mpeg2ts$b_spc[0] != 1) )
+		return;
+
+	$IFTRACE(trace, "PES: sid = .2x, len = %.4x, fl1 = %.2x, fl2 = %.2x, hlen = %.2x",
+		pes->mpeg2ts$b_sid, ntohs (pes->mpeg2ts$w_len), pes->mpeg2ts$b_flags1, pes->mpeg2ts$b_flags2, pes->mpeg2ts$b_hlen);
+
+
+}
+
+void	dump_mpegts	(
+		char * buf,
+	unsigned short buflen
+			)
+{
+MPEG2TS_PKT *h;
+unsigned	lh = 0, sync, pid, pri, pusi, tei;
+unsigned char * ch = (unsigned char *) &lh;
+unsigned short  sh;
+
+	if ( !buflen || !buf )
+		return;
+
+	h = (MPEG2TS_PKT *) buf;
+
+#if	0
+	$IFTRACE(trace, "TS[%.4d octets, %.2d pkts]: %08.8x -> Sync : %02x, PID = %03x, PRI = %02x, PUSI = %02x, TEI = %02x, CNT = %.2d, AFC = %02x, TSC = %02x",
+		buflen, buflen/188,
+		h->mpeg2ts$l_hdr,
+		h->mpeg2ts$b_sync, h->mpeg2ts$v_pid, h->mpeg2ts$v_pri, h->mpeg2ts$v_pusi, h->mpeg2ts$v_tei,
+		h->mpeg2ts$v_cnt, h->mpeg2ts$v_afc, h->mpeg2ts$v_tsc);
+#endif
+
+	sync = *ch;
+	lh = ntohl(h->mpeg2ts$l_hdr);
+
+	sh = ntohs(h->mpeg2ts$w__2w);
+
+	pid = sh & MPEG2TS$M_PID >> 3;
+	pri = sh & MPEG2TS$M_PRI >> 2;
+	pusi= sh & MPEG2TS$M_PUSI >> 1;
+	tei = sh & MPEG2TS$M_TEI;
+
+	if ( !pid || (pid == 0x1000) )
+		{
+		$IFTRACE(trace, "#%.2d TS[%.4d octets, %.2d pkts]: %08.8x -> Sync : %02x, PID = %03x, PRI = %02x, PUSI = %02x, TEI = %02x, CNT = %.2d, AFC = %02x, TSC = %02x",
+			tsfrmidx,
+			buflen, buflen/188,
+			lh,
+			sync, pid, pri, pusi, tei,
+			h->mpeg2ts$v_cnt, h->mpeg2ts$v_afc, h->mpeg2ts$v_tsc);
+
+			if ( h->mpeg2ts$v_afc & MPEG2TS$AFC_ADT )
+				{
+				MPEG2TS_AF * af = (MPEG2TS_AF *) &h->mpeg2ts$b_data;
+
+				if ( af-> mpeg2ts$b_len )
+					if ( af->mpeg2ts$b_flags & MPEG2TS$M_RAND )
+						{
+						$IFTRACE(trace, "I-Frame !!!");
+						return	1;
+						}
+				}
+		}
+
+	tsfrmidx++;
+
+	if ( buflen - MPEG2TS$K_PKTSZ )
+		dump_mpegts (buf + MPEG2TS$K_PKTSZ, buflen - MPEG2TS$K_PKTSZ);
+
+
+	/* We waiting Payload Unit Start Indicator is set */
+	if ( !pusi )
+		return;
+
+}
+
+#endif
+
+
 /*
  *++
  *  Description: compute a hash for the given buffer, open a file or switch from has been opened to a new file;
@@ -1001,18 +1108,17 @@ char	buf[256], filemask[32];
  *	condition code
  *--
  */
-int	stream2file	(
-			char *	src,
-		unsigned	srclen
+int	avpkt2file	(
+		char	*buf,
+		int	 buflen
 			)
 {
 static	int fout = -1;	/* don't use 0 - it's STDIN file number */
 static unsigned filelen = 0, chunklen = 0;
 static	struct timespec stime = {0, 0}, etime = {0, 0};
 unsigned restbytes = 0;
-int	status, count;
+int	status;
 static	SHA_CTX sha1;
-
 
 	if ( 0 > fout )
 		{
@@ -1024,7 +1130,7 @@ static	SHA_CTX sha1;
 		/*
 		 * Construct file name, open file, reset byte writtent counter
 		 */
-		chunklen = filelen = 0;	/* Reset byte counter writtent to current file,	*/
+		chunklen = filelen = 0;	/* Reset byte counter written to current file,	*/
 					/* and byte counter of the current piece	*/
 
 		sprintf(sfspec, "%.*s%d---%010u.dat", $ASC(&spool), cid, stime.tv_sec);
@@ -1045,96 +1151,65 @@ static	SHA_CTX sha1;
 
 		chmod(sfspec, fileprot);
 
-		//$LOG(STS$K_SUCCESS, "'%s' (fd = %d) has been opened for writting", sfspec, fout);
+		$IFTRACE(trace, "'%s' (fd = %d) has been opened for writting", sfspec, fout);
 
-		/*
-		 * Initialize/Reset SHA1 context
-		 */
+		/* Initialize/Reset SHA1 context */
 		if ( !SHA1_Init (&sha1) )
 			return	$LOG(STS$K_ERROR, "SHA_Init()");
 		}
 
+	clock_gettime(CLOCK_REALTIME, &etime);
 
 	/*
 	 * Do we need to switch to a next chunk/piece ?
 	 */
-	restbytes = ((chunklen + srclen) < chunksz) ? 0 : (chunklen + srclen) % chunksz;
+	restbytes = ((chunklen + buflen) < chunksz) ? 0 : (chunklen + buflen) % chunksz;
 	if ( restbytes )
 		{
-		/*
-		 * Add last source portion in the current hash
-		 */
-		if ( !SHA1_Update (&sha1, src, srclen - restbytes) )
-			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", srclen - restbytes);
+		/* Add last source portion in the current hash */
+		if ( !SHA1_Update (&sha1, buf, buflen - restbytes) )
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", buflen - restbytes);
 
-		/*
-		 * Store hash of the current piece
-		 */
+		/* Store hash of the current piece */
 		if ( !SHA1_Final (hash[hashidx], &sha1) )
 			return	$LOG(STS$K_ERROR, "SHA1Result(hashindex = %u)", hashidx);
 
-		/*
-		 *  Expiremental feature: making torrent info with every new piece/chunk filled.
-		 *  Disabled  ...
-		 */
-		 //status = make_torrinfo	(chunksz * (hashidx + 1));
-
-		/*
-		 * Switch to a next piece
-		 */
+		/* Switch to a next piece */
 		++hashidx;
 		if ( hashidx > STMS$K_MAXCHUNKS )
 			return	$LOG(STS$K_FATAL, "Too many chunks '%s', %u (is allowed %u)", sfname, hashidx, STMS$K_MAXCHUNKS);
 
 		chunklen = restbytes;
 
-		/*
-		 * Reset hash's context and add a rest of source into the hash
-		 */
+		/* Reset hash's context and add a rest of source into the hash */
 		if ( !SHA1_Init (&sha1) )
 			return	$LOG(STS$K_ERROR, "SHA_Init()", 1);
 
-		if ( !SHA1_Update (&sha1, src + srclen - restbytes, restbytes) )
+		if ( !SHA1_Update (&sha1, buf + buflen - restbytes, restbytes) )
 			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", restbytes);
 		}
 	else	{
-		if ( !SHA1_Update (&sha1, src, srclen) )
-			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", srclen);
+		if ( !SHA1_Update (&sha1, buf, buflen) )
+			return	$LOG(STS$K_ERROR, "SHA_Update(%u octets)", buflen);
 
-		chunklen += srclen;
+		chunklen += buflen;
 		}
 
 
 	/*
 	 * Write a next videoshit portion into the file
 	 */
-	filelen += srclen;
+	filelen += buflen;
 
-
-	for ( count; (count < 13) && srclen; count++ )
-		{
-		/*
-		 * We discover a problerm with incomplete writting buffer with errno = 0
-		 * so, we need to retry a wrtote a rest of data in the buffer
-		 */
-		if ( 0 > (status = write (fout, src, srclen)) )
-			return	$LOG(STS$K_ERROR, "write(%d, %u octets) -> %d, errno = %d", fout, srclen, status, errno);
-		else if ( status == srclen )
-			break;
-
-		$LOG(STS$K_WARN, "wrote(%d, %u octets) -> %d octets, errno = %d", fout, srclen, status, errno);
-
-		src	+= status;
-		srclen	-= status;
-		}
+	if ( buflen != (status = write (fout, buf, buflen)) )
+		return	$LOG(STS$K_ERROR, "write(%d, %u octets) -> %d, errno = %d", fout, buflen, status, errno);
 
 	/*
 	 * We switching to a next file in 2 case: videofragment duration or a number of hash-es
 	 */
 	if ( hashidx < STMS$K_MAXCHUNKS )
 		{
-		clock_gettime(CLOCK_REALTIME, &etime);
-		if ( (etime.tv_sec - stime.tv_sec) < filedt )
+		if ( (etime.tv_sec - stime.tv_sec) < (filedt + chunkdt) )
 			return	STS$K_SUCCESS;
 		}
 	else	$IFTRACE(trace, __TFAC__ "hashidx = %d, maxchunks = %d", hashidx, STMS$K_MAXCHUNKS);
@@ -1151,8 +1226,7 @@ static	SHA_CTX sha1;
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
-	//$LOG(STS$K_SUCCESS, "'%s' (fd = %d, %u octets, pieces = %u) has been created", sfspec, fout, filelen, hashidx);
-
+	$IFTRACE(trace, "'%s' (fd = %d, %u octets, pieces = %u) has been created", sfspec, fout, filelen, hashidx);
 
 	fout = -1;
 
@@ -1160,8 +1234,8 @@ static	SHA_CTX sha1;
 
 	$IFTRACE(trace, __TFAC__ "Current chunksz = %u, calculated chunksz = %u octets", chunksz, filelen / chunkdt);
 	chunksz = $RANGE(STMS$K_MINCHUNKSZ, STMS$K_MAXCHUNKSZ, (filelen / chunkdt));
+	chunksz = (chunksz/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ;
 	$IFTRACE(trace, __TFAC__ "New chunksz = %u", chunksz);
-
 
 	return	status;
 }
@@ -1175,6 +1249,7 @@ static	SHA_CTX sha1;
  *	runparams:	configuration vector
  *
  */
+
 int	receiver	(void)
 {
 int	status = 0, idleloops;
@@ -1260,7 +1335,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 //			else	$IFTRACE(trace, __TFAC__ "Got %u octets", status);
 
 
-			if ( !(1 & stream2file(buf, status)))
+			if ( !(1 & avpkt2file(buf, status)))
 				{
 				exit_flag = $LOG(STS$K_FATAL, "stream2file(%u octets)", status);
 				break;
@@ -1288,6 +1363,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 
 
 
+
 /**
  * @brief tiput	- a thread to performs updating the Torrent Info on the QI-Registry node
  */
@@ -1303,13 +1379,12 @@ ILE2	out [] = { {STMQR$ATTR_TINFO, tilen, ti}, $ILENULL};
 	pdu.code = STMQR$REQ_PUTI;
 	status = _stmqr$send_pdu (chan, &pdu);
 
-	if ( 1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu))) )
-		{
-		$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
-		status = pdu.code;
-		}
+	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
+		return	$LOG(status, "[#%d] Error reading answer to PuTI request", chan);
 
-	return	status;
+	$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
+
+	return	pdu.code;
 }
 
 
@@ -1334,16 +1409,10 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	 *	NoNonce - it's has been randomly generated sequence of octets
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
-		return	status;
+		return	$LOG(status, "Reading welcome message");
 
 	if ( !(1 & (status = _stmqr$pdu2ile (&pdu, in_items))) )
-		return	status;
-
-#if	0
-	$IFTRACE(trace, __TFAC__ "[#%d] Welcome[0:%u] = '%.*s'", chan, lenwel, lenwel, welcome);
-	$IFTRACE(trace, __TFAC__ "[#%d] NoOnce %u octets", chan, nonlen);
-	$DUMPHEX(nonce, nonlen);
-#endif
+		return	$LOG(status, "Illformed welcome message");
 
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
 	unsigned	_uid = htonl(uid);
@@ -1383,7 +1452,7 @@ ILE3	in_items [] = { {STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	 * Wait and read an answer , check Authentication condition status
 	 */
 	if ( !(1 & (status = _stmqr$read_pdu (chan, &pdu, sizeof(pdu)))) )
-		return	$LOG(STS$K_FATAL,"[#%d] Error reading answer, status = %d, errno = %d", chan, status, errno);
+		return	$LOG(STS$K_FATAL,"[#%d] Error reading authentication answer, status = %d, errno = %d", chan, status, errno);
 
 	$IFTRACE(trace, __TFAC__ "[#%d]  <-Answer: code = %08x", chan, pdu.code);
 
@@ -1437,7 +1506,7 @@ unsigned	__tiseq = 0;
 
 	while ( !exit_flag )
 		{
-		/* Don't try to anything if there is no TI */
+		/* Don't try to do anything if there is no TI */
 		if ( !tilen )
 			{
 			for (status = STMS$K_MINDELTA; status = sleep(status); );
@@ -1460,14 +1529,14 @@ unsigned	__tiseq = 0;
 				}
 			else	{
 				/*
-				 * Perform an authentication and registering itself as broadcaster for the CID
+				 * Performs an authentication and registering itself as broadcaster for the CID
 				 */
-				if ( !(qi_auth(chan)) )
+				if ( !(1 & qi_auth(chan)) )
 					{
 					_stmqr$shut(chan);
 					chan = 0;
 
-					$LOG(STS$K_ERROR, "Error publishing CID=%d, retry in %d seconds ...", cid, iotmo);
+					$LOG(STS$K_ERROR, "Error open session, retry in %d seconds ...", iotmo);
 					for (status = iotmo; status = sleep(status); );
 
 					continue;
@@ -1485,6 +1554,19 @@ unsigned	__tiseq = 0;
 
 						if ( pthread_mutex_unlock(&timtx) )
 							$LOG(STS$K_FATAL, "pthread_mutex_unlock(), errno = %d", errno);
+
+						if ( !(1 & status) )
+							{
+							$LOG(STS$K_ERROR, "[#%d] Error publishing CID=%d, retry in %d seconds ...", chan, cid, iotmo);
+
+							_stmqr$shut(chan);
+							chan = 0;
+
+							for (status = iotmo; status = sleep(status); );
+
+							continue;
+							}
+
 						}
 					}
 
@@ -1518,7 +1600,7 @@ unsigned	__tiseq = 0;
 			continue;
 
 		if ( status = pthread_mutex_lock(&timtx) )
-			$LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
+			status = $LOG(STS$K_FATAL, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 		else	{
 			status = qi_tiput(chan);
 
@@ -1530,16 +1612,18 @@ unsigned	__tiseq = 0;
 
 		if ( !(1 & status) )
 			{
+			$LOG(STS$K_ERROR, "[#%d] Error publishing CID=%d, retry in %d seconds ...", chan, cid, iotmo);
+
 			_stmqr$shut(chan);
 			chan = 0;
 
-			$LOG(STS$K_ERROR, "Error publishing TI for CID=%d.", cid);
+			for (status = iotmo; status = sleep(status); );
 			}
 		}
 
 	_stmqr$shut(chan);
 
-	return	$LOG(STS$K_INFO, "Stop Registry communication thread, exit_flag = %d", exit_flag);
+	return	$LOG(STS$K_INFO, "[#%d] Stop Registry communication thread, reghost='%s', exit_flag = %d", chan, reghost, exit_flag);
 
 }
 
@@ -1557,7 +1641,10 @@ static	unsigned signalcounts = 0;
 	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 
 	if ( ++signalcounts > 13 )
+		{
+		$LOG(STS$K_FATAL | STS$K_SYSLOG, "Abnormal programm termination");
 		exit(0);
+		}
 }
 
 int	main	(int argc, char *argv[])
@@ -1565,12 +1652,6 @@ int	main	(int argc, char *argv[])
 int	status;
 pthread_t rcvtid, regtid;
 pid_t pid = 0, sid = 0;
-
-	/*
-	 * Is there a minimum arguments?
-	 */
-	if ( argc < 2)
-		return	usage();
 
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
@@ -1582,6 +1663,8 @@ pid_t pid = 0, sid = 0;
 
 	if ( $ASCLEN(&logfile) )
 		__starlet$setlogfile($ASCPTR(&logfile));
+
+	__starlet$showparams(optstbl);
 
 	/*
 	 * Check for presence mandatory parameters, validate & compute run params
@@ -1601,7 +1684,6 @@ pid_t pid = 0, sid = 0;
 		else	if ( pid )
 			return	status = $LOG(STS$K_SUCCESS, "Process created with PID=%d.", pid);
 
-
 		umask(0);
 
 		if ( 0 > (sid = setsid()) )
@@ -1615,12 +1697,10 @@ pid_t pid = 0, sid = 0;
 		$LOG(STS$K_SUCCESS, "Started in detached mode SID=%d.", sid);
 		}
 
-
 	/*
 	 * Establishning a signals handler
 	 */
 	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
-
 
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
@@ -1647,7 +1727,7 @@ pid_t pid = 0, sid = 0;
 		{
 		$IFTRACE(trace, __TFAC__ "qi = '%s'", qi);
 
-		if ( status = pthread_create(&regtid, 0, regcomm, qi ))
+		if ( status = pthread_create(&regtid, 0, regcomm, qi) )
 			return	$LOG(STS$K_FATAL, "pthread_create(%s) -> %d", "regcomm", status);
 
 		$LOG(STS$K_INFO, "Created communication thread %08x for '%s'", regtid, qi);
@@ -1672,7 +1752,6 @@ pid_t pid = 0, sid = 0;
 	 */
 	if ( status = pthread_join (rcvtid, NULL ))
 		$LOG(STS$K_ERROR, "pthread_join() -> %d", status);
-
 
 	status = $LOG(STS$K_INFO, "Stop programm. exit_flag = %d", exit_flag);
 	return	exit_flag ? exit_flag : status;

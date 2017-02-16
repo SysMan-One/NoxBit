@@ -104,6 +104,14 @@
 #define REG_VER		"Version"
 #define REG_GUID	"GUID"
 
+#if	WIN32
+	#if	(_WIN64)
+		#define	__ARCH__	"Win64"
+	#else
+		#define	__ARCH__	"Win32"
+	#endif
+#endif
+
 /*
  * Defines and includes for enable extend trace and logging
  */
@@ -450,8 +458,8 @@ HANDLE	sema_hnd;
 		*/
 		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds, state = %d",
-				pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);				
+			$IFTRACE(trace, __TFAC__ "[#%d] Remove CID=%d has not been updated for the past %d seconds, state = %d",
+				pcid->qi_sd, pcid->cid, keep, pcid->state);				
 
 			_stmqr$shut(pcid->qi_sd);
 			pcid = cids.erase(pcid);
@@ -969,14 +977,6 @@ CID	cid = {0};
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-#if	WIN32
-	#if	(_WIN64)
-		#define	__ARCH__	"Win64"
-	#else
-		#define	__ARCH__	"Win32"
-	#endif
-#endif
-
 	settings.user_agent = "StarLet-TV PA/" __ARCH__ "/X.35/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
@@ -1057,7 +1057,7 @@ CID	cid = {0};
 		for (std::deque<alert*>::iterator a = alerts.begin(); (a != alerts.end()) && !exit_flag; ++a)
 			{
 			switch( (*a)->type() )
-				{				
+				{
 				//case	651:	//torrent_finished					
 				case	717:
 				case	733:	// block_downloading_alert

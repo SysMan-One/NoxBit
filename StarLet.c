@@ -34,7 +34,7 @@
 **	25-MAR-2016	RRL	Added __starlet$readconfig() to process options from a given file;
 **				added new OPTS$K_CONF option to mark a configuration file to be processed recursively.
 **	19-MAY-2016	RRL	Added __starlet$showparams() utility routine.
-**	30-MAY-2016	RRL	Added alias of the pthread_self under WIN32.
+**	30-MAY-2016	RRL	Added alias of the getpid under WIN32.
 **	 7-JUN-2016	RRL	Added __starlet$rewindlogfile() routine to rewind a file pointer of the log file to being;
 **				changed fopen's mode from "a" to "w+".
 **	 2-AUG-2016	RRL	Fixed an incorrect timestamp's miliseconds part displaying.
@@ -46,6 +46,8 @@
 **	24-NOV-2016	RRL	Rollback changes related to allow abbreviation.
 **	 5-DEC-2016	RRL	Correct hex digits output.
 **	30-DEC-2016	RRL	Changed format specifier for the PID/TID to be more human readable and useful.
+**	 8-FEB-2017	RRL	Added handling of the OPTS$K_PWD option.
+**	16-FEB-2017	RRL	Replaced pthread_self() with getpid() to get records more usefule and readable.
 **
 **
 */
@@ -74,20 +76,19 @@
 #include	<unistd.h>
 #include	<execinfo.h>
 #include	<arpa/inet.h>
-#include	<pthread.h>
 #include	<syslog.h>
 
-#define	PID_FMT	"0x%08X"
+#define	PID_FMT	"%6d"
 
 
 	#define	TIMSPECDEVIDER	1000000	/* Used to convert timespec's nanosec tro miliseconds */
 #elif	WIN32
-	//#define	pthread_self()	GetCurrentThreadId()
-	#define	pthread_self()	GetCurrentProcessId()
+	//#define	getpid()	GetCurrentThreadId()
+	#define	getpid()	GetCurrentProcessId()
 	#define	TIMSPECDEVIDER	1000	/* Used to convert timeval's microseconds to miliseconds */
 	#define	PID_FMT	"%6d"
 #else
-	#define	pthread_self()	(0xDEADBEEF)
+	#define	getpid()	(0xDEADBEEF)
 #endif
 
 #ifndef	__TRACE__
@@ -148,144 +149,16 @@ OPTS	*optp;
 			case	OPTS$K_STR:
 				$LOG(STS$K_INFO, "%.*s[0:%u] ='%.*s'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
 				break;
+
+			case	OPTS$K_PWD:
+				$LOG(STS$K_INFO, "%.*s[0:%u] ='<password>'", $ASC(&optp->name), ((ASC *)optp->ptr)->len, $ASC(optp->ptr));
+				break;
+
 			}
 		}
 
 	return	STS$K_SUCCESS;
 }
-
-#if 0
-/*
- *
- *  Description: processing command line arguments to extract parameters according of options table;
- *		performs basic syntax checking, copy options values to local storage for using at run-time.
- *  Input:
- *	argc:	an argument count
- *	argv:	an array of command line options
- *	opts:	options' table, address of array terminated by 'NUL' entry
- *
- *  Output:
- *	fills the 'runparams' vector by option
- *
- *  Return:
- *	SS$_NORMAL
- *
- */
-int	__starlet$readparams	(
-			int	argc,
-			char *	argv[],
-			OPTS *	opts
-			)
-{
-int	i;
-FILE	*finp = stdin;
-size_t	argslen;
-char	*argp, *valp;
-OPTS	*optp;
-char	buf[132];
-
-	/*
-	 * Is the configuration file has been specified ?
-	 */
-	if ( argc == 2 )
-		{
-		if ( ! (finp = fopen(argv[1], "r")) )
-			return	$LOG(STS$K_FATAL, "Error open file '%s', errno = ", argv[1], errno);
-		}
-
-	/*
-	* We expect to see opts in form: -<options_name>=<options_value>
-	*/
-	for ( i = 1; fgets(buf, sizeof(buf), finp); i++ )
-		{
-		if ( !__starlet$uncomment(buf, strlen(buf), '!') )
-			continue;
-
-		if ( !__starlet$trim(buf, strlen(buf)) )
-			continue;
-
-		if ( (*(argp = buf) != '-') && (*(argp = buf) != '/') )
-			{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", buf);
-			continue;
-			}
-
-		if ( valp = strchr(++argp, '=') )
-			{
-			argslen = valp - argp;
-			valp++;
-			}
-		else	{
-			argslen = strlen(argp);
-			valp = NULL;
-			}
-
-		/*
-		* Compare a given from command line option name against options list,
-		* we expect that options list is terminated by zero-length entry
-		*/
-		for (optp = opts; $ASCLEN(&optp->name); optp++)
-			{
-#if WIN32
-			if ( !(_strnicmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
-#else
-			if ( !(strncasecmp (argp, $ASCPTR(&optp->name), $MIN(argslen, $ASCLEN(&optp->name)))) )
-#endif
-
-				break;
-			}
-
-		if ( !$ASCLEN(&optp->name) )
-			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argv[i]);
-			continue;
-			}
-
-		switch ( optp->type )
-			{
-			case	OPTS$K_PORT:
-				* ((unsigned short  *) optp->ptr) = (unsigned short) atoi(valp);
-				break;
-
-			case	OPTS$K_IP4:
-#ifdef WIN32
-				if ( ! ((*(long *) optp->ptr) =  inet_addr (valp)) )
-#else
-				if ( !inet_aton(valp, (struct in_addr *) optp->ptr) )
-#endif
-					$LOG(STS$K_ERROR, "Error conversion '%s' to IP4 address", valp);
-				break;
-
-			case	OPTS$K_OPT:
-				* ((int *)optp->ptr) = 1;
-//				$TRACE("%.*s=%s", $ASC(&optp->name), "ON");
-				break;
-
-			case	OPTS$K_INT:
-				* ((int *) optp->ptr) = atoi(valp);
-//				$TRACE("%.*s=%d", $ASC(&optp->name), * ((int *) optp->ptr));
-				break;
-
-			case	OPTS$K_STR:
-				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
-				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
-				((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
-//				$TRACE("%.*s='%.*s'", $ASC(&optp->name), $ASC(optp->ptr));
-				break;
-
-			default:
-				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
-			}
-		}
-
-	if ( finp != stdin )
-		fclose(finp);
-
-	return	STS$K_SUCCESS;
-}
-
-
-#endif
 
 
 /*
@@ -399,6 +272,7 @@ OPTS	*optp;
 				* ((int *) optp->ptr) = atoi(valp);
 				break;
 
+			case	OPTS$K_PWD:
 			case	OPTS$K_STR:
 				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
 				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
@@ -524,6 +398,8 @@ OPTS	*optp;
 				* ((int *) optp->ptr) = atoi(valp);
 				break;
 
+
+			case	OPTS$K_PWD:
 			case	OPTS$K_STR:
 				((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
 				memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
@@ -693,10 +569,10 @@ struct timespec now;
 	olen = __mod
 		? sprintf (out, mfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
 		_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
-		(unsigned) pthread_self(), __mod, __fi, __li)
+		(unsigned) getpid(), __mod, __fi, __li)
 		: sprintf (out, lfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
 			_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
-		(unsigned) pthread_self(), __fi, __li);
+		(unsigned) getpid(), __fi, __li);
 
 
 	/*
@@ -755,7 +631,7 @@ struct timespec now;
 	olen = sprintf (out, lfmt,
 		_tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
 		_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
-		(unsigned) pthread_self(), fac, severity[sev]);
+		(unsigned) getpid(), fac, severity[sev]);
 
 	va_start (arglist, fmt);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
@@ -827,10 +703,10 @@ struct timespec now;
 	olen = __mod
 		? sprintf (out, mfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
 			_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
-			(unsigned) pthread_self(), __mod, __fi, __li, fac, severity[sev])
+			(unsigned) getpid(), __mod, __fi, __li, fac, severity[sev])
 		: sprintf (out, lfmt, _tm.tm_mday, _tm.tm_mon + 1, 1900+_tm.tm_year,
 			_tm.tm_hour, _tm.tm_min, _tm.tm_sec, (unsigned) now.tv_nsec/TIMSPECDEVIDER,
-			(unsigned) pthread_self(), __fi, __li, fac, severity[sev]);
+			(unsigned) getpid(), __fi, __li, fac, severity[sev]);
 
 	va_start (arglist, __li);
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);

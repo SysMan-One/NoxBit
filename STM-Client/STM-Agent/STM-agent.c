@@ -21,6 +21,7 @@
  *				added -log=<logfile> option.
  *	27-SEP-2016	ARL	Back port from Windows.
  *	14-FEB-2017	RRL	Improving error diagnostic, fixed incorrect semaphore name.
+ *	16-FEB-2017	RRL	Fixed format typoes "% ;", added signal handler to catching possible crashes.
  *
  *--
  */
@@ -37,6 +38,7 @@
 #include	<time.h>
 #include	<sys/stat.h>
 #include	<semaphore.h>
+#include	<signal.h>
 
 
 /*
@@ -46,7 +48,7 @@
 #define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
 
 #define		__FAC__	"AGENT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
+#define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE		*/
 #include	"StarLet.h"		/* Trace and logging utils				*/
 
 /* MPEGDEFS.H	*/
@@ -994,6 +996,21 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 }
 
 
+void	sig_handler (int signo)
+{
+	if ( signo == SIGUSR1 )
+		{
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		return;
+		}
+	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+
+	exit(signo);
+}
+
+
 /*
  * Main function: start scanning and streaming threads
  */
@@ -1007,6 +1024,21 @@ char	sema_name [NAME_MAX];
 sem_t	*sema_hnd;
 
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+
+	/*
+	 * Establishning a signals handler
+	 */
+	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+
+	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
+		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+
 
 	/*
 	 * Process command line arguments

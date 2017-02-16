@@ -40,6 +40,8 @@
 *				added some logging in the _stmqr$connect ();
 *	26-DEC-2016	RRL	Added explicite set/clear Non-Blocking IO mode in the _stmqr$read/send routines.
 *	10-JAN-2017	RRL	Improved error handling in the _stmqr$connect ().
+*	26-JAN-2017	RRL	Improved error handling to close connection in case of "Got PDU with unrecognized .code = 0, .len = 0"
+*	10-FEB-2017	RRL	Correct diagnostic messages.
 *
 *--
 */
@@ -196,7 +198,7 @@ struct	sockaddr_in	lsock;
 		{
 		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
 
-		$LOG(STS$K_INFO, "Connecting sd=%d to %s (%s:%u) ...", pfd.fd, host, buf, port);
+		$LOG(STS$K_INFO, "[#%d] Connecting to %s (%s:%u) ...", pfd.fd, host, buf, port);
 
 		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
 			&& (errno != EINPROGRESS) && (errno != EALREADY) )
@@ -215,7 +217,7 @@ struct	sockaddr_in	lsock;
 				$TRACE("sd=%d, status = %d, errno = %d, pfd.revents = %08x, POLLOUT = %08x",
 					pfd.fd, status, errno, pfd.revents, POLLOUT);
 
-				status = $LOG(STS$K_ERROR, "Connection request sd=%d to %s (%s:%u) timeout.", pfd.fd, host, buf, port);
+				status = $LOG(STS$K_ERROR, "[#%d] Connection request to %s (%s:%u) timeout.", pfd.fd, host, buf, port);
 				errno = ETIMEDOUT;
 				}
 			}

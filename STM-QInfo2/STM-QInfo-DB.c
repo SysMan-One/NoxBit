@@ -22,6 +22,7 @@
 *	15-NOV-2016	RRL	Removed unused diagnostic.
 *	 7-DEC-2016	RRL	Resolved a problem with using SP.
 *	13-DEC-2016	RRL	Recoded __db_getstream3 ()
+*	11-JAN-2017	RRL	Fixed a bug with the logic in waiting a free context in the __db_getctx () caused a module scope 'dbmtx'
 *
 *--
 */
@@ -95,41 +96,37 @@ DB_CTX	dbctx_arr [MAXDBTHREADS];
 QUEUE	dbctx_list = QUEUE_INITIALIZER;
 
 pthread_cond_t	dbcond= PTHREAD_COND_INITIALIZER;
-pthread_mutex_t	dbmtx = PTHREAD_MUTEX_INITIALIZER;
 
 /**
  * @brief __db_getctx - Allocate a DB context from the has been initialized pool.
  *
  * @param dbctx	- An address of has been allocated DB, by reference
  *
- * @return	- A condition code, sees STS$K_* constants;
+ * @return	- A condition code, see STS$K_* constants;
  */
 int	__db_getctx	(DB_CTX **dbctx)
 {
 int	status, count;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
+pthread_mutex_t	dbmtx = PTHREAD_MUTEX_INITIALIZER;
 
 	/* Allocate DB context		*/
 	if ( 1 & $REMQHEAD(&dbctx_list, dbctx, &count) )
 		return	SS$_NORMAL;
 
-	 $TRACE("#1 Cannot allocate DB context, start waiting %d seconds ...", delta);
-
 	 if ( status = clock_gettime(CLOCK_REALTIME, &stime) )
-		$LOG(STS$K_ERROR, "clock_gettime -> %d", status);
+		return	$LOG(STS$K_ERROR, "clock_gettime -> %d", status);
 
 	 __starlet$add_time (&stime, &delta, &etime);
 
 	if ( status = pthread_mutex_lock(&dbmtx) )
-		 $LOG( STS$K_ERROR, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
-
-	$TRACE("#2 Cannot allocate DB context, start waiting %d seconds ...", delta);
+		 return	$LOG( STS$K_ERROR, "pthread_mutex_lock() -> %d, errno = %d", status, errno);
 
 	 while ( !(1 & (status = $REMQHEAD(&dbctx_list, dbctx, &count))) )
 		{
 		status = pthread_cond_timedwait(&dbcond, &dbmtx, &etime);
 
-		if ( (status) && (status != ETIMEDOUT) )
+		if ( status && (status != ETIMEDOUT) )
 			status = $LOG( STS$K_ERROR, "pthread_cond_timedwait() -> %d, errno = %d", status, errno);
 		else if ( status == ETIMEDOUT )
 			{
@@ -138,8 +135,8 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {5, 0};
 			}
 		}
 
-	if ( status = pthread_mutex_unlock(&dbmtx) )
-		$LOG( STS$K_ERROR, "pthread_mutex_unlock() -> %d, errno = %d", status, errno);
+	if ( count = pthread_mutex_unlock(&dbmtx) )
+		$LOG( STS$K_ERROR, "pthread_mutex_unlock() -> %d, errno = %d", count, errno);
 
 	return	status;
 }
@@ -205,7 +202,7 @@ unsigned status, on = 1, i, i2, opts = 0;// CLIENT_COMPRESS | CLIENT_SSL;
 		{
 		if ( !(dbctx_arr[i].mysql = mysql_init(NULL)) )
 			break;
-		//if ( !i )
+		if ( !i )
 			$LOG(STS$K_INFO, "Server version: %d", mysql_get_server_version(dbctx_arr[i].mysql));
 
 		mysql_options(dbctx_arr[i].mysql, MYSQL_OPT_RECONNECT, &on);
