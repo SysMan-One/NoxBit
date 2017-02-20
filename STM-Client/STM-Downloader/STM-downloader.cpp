@@ -57,6 +57,9 @@
  *				using poll-ing in the read_cid() to prevent blocking whole process by I/O
  *				during shutdown.
  *
+ *	17-FEB-2017	RRL	Fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
+ * --
+ *
  *
  *
  *
@@ -101,21 +104,20 @@
 /*
  * Declarations for use command line arguments
  */
-/* Configuration vector */
 ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC communication		*/
 	vcache = {$ASCINI("/tmp/vcache")},		/* A directory root to keep accumulated files	*/
-						/* Name of Named Pipe				*/
-	pass = {$ASCINI("KuC1w0n")};
+					/* Name of Named Pipe				*/
+	pass = {$ASCINI("KuC1w0n")},
+	speer_id = {0};		/* Bit Torrent's Peer Id				*/
 
-int pipe_fd;
-time_t	keep = 120;			/* A time to keep torrent and *.dat files in seconds	*/
-unsigned int	trace = 1,		/* Produce extensible diagnostic output			*/
-		port_min = 6882,	/* Bottom border of rang listen ports for libTorrent	*/
-		port_max = 6900,	/* Top border of rang listen ports for libTorrent	*/
-		time_update = 5,	/* Interval for update torrent files on RPC		*/
-		uid = 999;
+int	stm_dldr_ctl,
+	keep = 120,		/* A time to keep torrent and *.dat files in seconds	*/
+	trace = 0,		/* Produce extensible diagnostic output			*/
+	port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
+	port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
+	time_update = 5,	/* An interval of request for TI on QI			*/
+	uid = 999;
 
-ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
 
 OPTS optstbl [] =
 {
@@ -125,7 +127,7 @@ OPTS optstbl [] =
 
 	{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
 	{$ASCINI("dir"),	&vcache,	sizeof(vcache.sts),	OPTS$K_STR},
-	{$ASCINI("pipe_fd"),	&pipe_fd,	0,			OPTS$K_INT},
+	{$ASCINI("pipe_fd"),	&stm_dldr_ctl,	0,			OPTS$K_INT},
 	{$ASCINI("keep"),	&keep,		0,			OPTS$K_INT},
 	{$ASCINI("trace"),	&trace,		0,			OPTS$K_OPT},
 	{$ASCINI("port_min"),	&port_min,	0,			OPTS$K_INT},
@@ -135,7 +137,6 @@ OPTS optstbl [] =
 
 	OPTS_NULL
 };
-
 
 const char tor_states[8][24] =
 {
@@ -167,10 +168,9 @@ typedef struct __cid__
 		state;			/* 1 - CID is active				*/
 	ASC	qi_ip;			/* List of QI ip addresses			*/
 
-	time_t	tstamp,			/* A time stamp of the CID			*/
-
 	/* --- Variable part of the structure follows --- */
 
+	time_t	tstamp,			/* A time stamp of the CID			*/
 		tswoff;			/* A time stamp of the 'switched off'		*/
 struct sockaddr_in	rsock;		/* A QI remote socket				*/
 } CID;
@@ -186,7 +186,7 @@ pthread_mutex_t cids_lock = PTHREAD_MUTEX_INITIALIZER;
 session s;				/* Torrent Engine Session			*/
 session_settings settings;		/* Session for libTorrent session		*/
 error_code ec;				/* Store errors of working Engine		*/
-int exit_flag = 0;			/* Downloader working flag			*/
+int	exit_flag = 0;			/* Downloader working flag			*/
 
 
 
@@ -246,7 +246,7 @@ union	{		/* This is a control message to pass only one socket descriptor */
 	char   cmdata[CMSG_SPACE(sizeof(int))];
 } __pdu;
 struct cmsghdr *cmsg = (struct cmsghdr *) &__pdu ;
-struct pollfd pfd = {pipe_fd, POLLIN, 0};
+struct pollfd pfd = {stm_dldr_ctl, POLLIN, 0};
 
 	/* Set up the iovec for receiving CID information */
 	vector.iov_base = cid_info;
@@ -270,13 +270,13 @@ struct pollfd pfd = {pipe_fd, POLLIN, 0};
 	if ( status <= 0 )
 		return	$LOG(STS$K_ERROR, "[#%d] poll(POLLIN) -> %d, %d", pfd.fd, status, errno);
 
-	if ( (status = recvmsg(pipe_fd, &msg, 0)) != vector.iov_len )
-		return	$LOG(STS$K_FATAL, "[#%d] recvmsg(%d octets) -> %d, errno = %d", pipe_fd, vector.iov_len, status, errno);
+	if ( (status = recvmsg(stm_dldr_ctl, &msg, 0)) != vector.iov_len )
+		return	$LOG(STS$K_FATAL, "[#%d] recvmsg(%d octets) -> %d, errno = %d", stm_dldr_ctl, vector.iov_len, status, errno);
 
 	/* We expect transfering socket descriptor from STM-Hypervisor */
 	if ( cmsg->cmsg_type == SCM_RIGHTS )
 		memcpy(&cid_info->qi_sd, CMSG_DATA(cmsg), sizeof(cid_info->qi_sd));
-	else	return exit_flag = $LOG(STS$K_ERROR, "[#%d] Unexpected cmsg_type = %d", pipe_fd, cmsg->cmsg_type);
+	else	return exit_flag = $LOG(STS$K_ERROR, "[#%d] Unexpected cmsg_type = %d", stm_dldr_ctl, cmsg->cmsg_type);
 
 	return	SS$_NORMAL;
 }
@@ -304,7 +304,7 @@ CID cid_info;
 
 	while ( !exit_flag )
 		{
-		$IFTRACE(trace, "[#%d] Waiting for CID ...", pipe_fd);
+		$IFTRACE(trace, "[#%d] Waiting for CID ...", stm_dldr_ctl);
 
 		if ( !(1 & read_cid(&cid_info)) )
 			{
@@ -579,8 +579,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
 	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s', peer id [0:%u] = '%.*s'",
-			$ASCLEN(&cid_info->qi_ip), $ASC(&cid_info->qi_ip),
-			$ASCLEN(&speer_id), $ASC(&speer_id));
+		$ASCLEN(&cid_info->qi_ip), $ASC(&cid_info->qi_ip),
+		$ASCLEN(&speer_id), $ASC(&speer_id));
 
 	strncpy(qilist, $ASCPTR(&cid_info->qi_ip), $ASCLEN(&cid_info->qi_ip));
 
@@ -595,6 +595,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			return	$LOG(STS$K_ERROR, "Illformed QI List");
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
+
+		addr [0] = sport[0] = '\0';
 
 		if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
 			continue;
@@ -746,7 +748,7 @@ ILE2  out [] = {{STMQR$ATTR_CID, sizeof(cid), (char *)&cid}, $ILENULL};
  *	Status code (See StarLet.h -> Logging facility (STS$K codes)
  *
  */
-void* downloader(void *arg)
+void	*downloader	(void *arg)
 {
 int status = 0;
 char ti[STMQR$ATTR_TILEN];
@@ -768,7 +770,7 @@ pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 	tp.flags = add_torrent_params::flag_sequential_download;
 
 	/*
-	 * Main loop of waiting new content_ids and requesting new/updating exist torrents
+	 * Main loop of waiting new Content Id and requesting new/updating exist torrents
 	 */
 	while ( !exit_flag )
 		{
@@ -928,7 +930,7 @@ time_t	lasttime = 0, nowtime = 0;
 		);
 
 	s.stop_dht();
-	s.start_lsd ();
+	s.stop_lsd ();
 	s.start_natpmp ();
 	s.start_upnp ();
 
@@ -969,7 +971,6 @@ time_t	lasttime = 0, nowtime = 0;
 
 	settings.active_downloads = 16;
 	settings.active_seeds = 2*16;
-
 	settings.upnp_ignore_nonrouters = false;
 
 	s.set_settings(settings);
@@ -986,7 +987,6 @@ time_t	lasttime = 0, nowtime = 0;
 	peer_id	pid ($ASCPTR(&speer_id));
 	s.set_peer_id (pid);
 	}
-
 
 	$LOG(STS$K_INFO, "Start listening on port: %d, peer id  = '%.*s', agent = '%s'", s.listen_port (), $ASC(&speer_id), settings.user_agent.c_str());
 
@@ -1055,6 +1055,8 @@ time_t	lasttime = 0, nowtime = 0;
 			}
 		}
 
+	$LOG(STS$K_INFO, "Main loop has been broken, exit_flag = %d", exit_flag);
+
 	/*
 	 *  Wait threads...
 	 */
@@ -1064,9 +1066,10 @@ time_t	lasttime = 0, nowtime = 0;
 	/*
 	 * Clean all resources
 	 */
-	close(pipe_fd);
+	close(stm_dldr_ctl);
 	s.abort();
 	s.~session();
 
-	return STS$K_SUCCESS;
+
+	return	$LOG(STS$K_INFO, "Stopped, exit_flag = %d", exit_flag);
 }

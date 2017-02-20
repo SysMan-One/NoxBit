@@ -64,6 +64,9 @@
  *	25-JAN-2017	ARL	Fixed a bug with incorrect extraction of the 'User-Agent' in the parse_request	().
  *	27-JAN-2017	RRL	Changed keep from 120 to 67 seconds;
  *				fixed disconnection handling in the read_request();
+ *	17-FEB-2017	RRL	Redesigned read_request () in part of handling of I/O timeout;
+ *				fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
+ * --
  *
  *
  *				
@@ -194,27 +197,27 @@ const size_t http_ans_sz = $ARRSZ(http_ans);
  * Global configuration parameters
  */
 const char	svc_name [] = "NoxBit STM-Hypervisor";
-
-int		port = 6689;			/* Port for accept local connections			*/
 						/* A host address for RPC communication			*/
 ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
-		dir = {0},			/* A directory root to keep accumulated files		*/			
+		vcache = {0},			/* A directory root to keep accumulated files		*/			
 						/* A host address for RPC communication			*/
-		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")};
-time_t		keep = 67;			/* A time to keep torrent/*.dat files in seconds	*/
-unsigned int	trace = 0,			/* Produce extensible diagnostic output			*/
+		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
+		speer_id = {0};			/* Bit Torrent's Peer Id				*/
+
+
+int		port = 6689,			/* Port for accept local connections			*/
+		keep = 67,			/* A time to keep torrent/*.dat files in seconds	*/
+		trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
 		time_update = 7,		/* Interval for update torrent files on RPC		*/
 		delay = 5;			/* Delay in seconds before start streaming		*/
 
-ASC	speer_id = {0};				/* Bit Torrent's Peer Id				*/
-
 OPTS optstbl [] =
 {
 		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
 		{$ASCINI("host"),	&host, sizeof(host.sts),		OPTS$K_STR},
-		{$ASCINI("dir"),	&dir, sizeof(dir.sts),			OPTS$K_STR},
+		{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),		OPTS$K_STR},
 		{$ASCINI("pipe_name"),	&pipe_name, sizeof(pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
@@ -230,7 +233,7 @@ OPTS optstbl [] =
  * Array for send params to child processes
  */
 char	args[MAX_PATH],
-	path[MAX_PATH] = "C:\\Program Files\\NoxBit\\";
+	exe_path[MAX_PATH] = "C:\\Program Files\\NoxBit\\";
 
 const char _usage [] =
 {
@@ -452,10 +455,10 @@ char dwnld_path[MAX_PATH];
 	/*
 	 * Prepare command line arguments
 	 */
-	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", path);
+	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", exe_path);
 
 	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d -peer_id=%.*s", 
-			$ASC(&dir), $ASC(&pipe_name), keep, time_update, $ASC(&speer_id) );
+			$ASC(&vcache), $ASC(&pipe_name), keep, time_update, $ASC(&speer_id) );
 
 	if ( trace )
 		len += sprintf(&args[len], " -trace");
@@ -713,9 +716,9 @@ int len;
 		case	REQ$K_STREAM:
 		case	REQ$K_HLS:
 			//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
-			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", path);
+			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", exe_path);
 			len = sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d %s %s", 
-				clnt_sd, cid, $ASC(&dir), delay, 
+				clnt_sd, cid, $ASC(&vcache), delay, 
 				trace ? "-trace" : "",
 				agent_type == REQ$K_HLS ? "-hls" : "");
 
@@ -723,8 +726,8 @@ int len;
 
 		case	REQ$K_MOVIE:
 			//sprintf(agent_path, "%s\\STM-Movie.exe", "..\\..\\STM-Movie\\x64\\Debug");
-			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Movie.exe", path);
-			len = sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", clnt_sd, cid, start_pos, $ASC(&dir));
+			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Movie.exe", exe_path);
+			len = sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", clnt_sd, cid, start_pos, $ASC(&vcache));
 			break;
 		default:
 			return	$LOG(STS$K_FATAL, "Illegal/unhandled agent type code = %d", agent_type);
@@ -945,6 +948,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
+		addr [0] = sport[0] = '\0';
+
 		if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
 			continue;
 		if ( !addr[0] )
@@ -1131,17 +1136,20 @@ int	read_request	(
 			int *	retlen
 			)
 {
-int	status, len, stv = 0;
+int	status, len, stv = 0, tmo = 5;
 char	*cp;
-
+time_t	now, etime;
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
 #else
 fd_set	fdr;
-struct timeval	tmos = {5, 0};
+struct timeval	tmos = {tmo, 0};
 #endif
 
 	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, tmos.tv_sec);
+
+	/* Compute an end of I/O operation time	*/
+	etime = tmo + time(&now);
 
 	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
 		{
@@ -1160,7 +1168,11 @@ struct timeval	tmos = {5, 0};
 #endif
 			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
 
-		$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, errno);
+		$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, (status < 0) ? errno : 0);
+
+		/* Do we reach an end of I/O time ?	*/
+		if ( etime < time(&now) )
+			break;
 
 #ifndef	WIN32
 	#error	"No poll() result catching code!!!!"
@@ -1194,7 +1206,7 @@ struct timeval	tmos = {5, 0};
 			break;
 		}
 
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, 5, len);
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, tmo, len);
 }
 
 
@@ -1251,7 +1263,7 @@ CID	cid_info;
 		len = sizeof(buf);
 		if ( RegQueryValueEx(runp_key, REG_CP, NULL, (LPDWORD)&status, (LPBYTE)buf, (LPDWORD)&len) != ERROR_SUCCESS || status != REG_SZ ) 
 			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_CP "' -> %d", GetLastError());
-		else $ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%.*s" __PATH_SEPARATOR_S "vcache", len, buf);
+		else $ASCLEN(&vcache) = sprintf($ASCPTR(&vcache), "%.*s" __PATH_SEPARATOR_S "vcache", len, buf);
 
 		RegCloseKey(runp_key);	
 		}
@@ -1290,33 +1302,33 @@ CID	cid_info;
 		return $LOG(STS$K_FATAL, "GetModuleFileName() error -> %d", GetLastError());
 #endif
 
-	$LOG(STS$K_INFO, "Path to module : %s", path);
+	$LOG(STS$K_INFO, "Path to module : %s", exe_path);
 
-	if ( tmp = strrchr(path, __PATH_SEPARATOR ) )
+	if ( tmp = strrchr(exe_path, __PATH_SEPARATOR ) )
 		*tmp = '\0';
-	else path[0] = '\0';
+	else exe_path[0] = '\0';
 
 	/*
 	 * Construct a path for directory
 	 */
-	if ( !$ASCLEN(&dir) )
+	if ( !$ASCLEN(&vcache) )
 		{
 		/* Get %TEMP%/%TMP% variable environment path if exist or create local folder */
 		if ( (tmp = getenv("TEMP")) || (tmp = getenv("TMP")) )
-			$ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%s" __PATH_SEPARATOR_S "vcache", tmp);
-		else	$ASCLEN(&dir) = sprintf($ASCPTR(&dir), "%s" __PATH_SEPARATOR_S "vcache", path);
+			$ASCLEN(&vcache) = sprintf($ASCPTR(&vcache), "%s" __PATH_SEPARATOR_S "vcache", tmp);
+		else	$ASCLEN(&vcache) = sprintf($ASCPTR(&vcache), "%s" __PATH_SEPARATOR_S "vcache", exe_path);
 		}	
 
-	$LOG(STS$K_INFO, "Cache dir path : %.*s", $ASC(&dir));
+	$LOG(STS$K_INFO, "Cache dir path : %.*s", $ASC(&vcache));
 
 	/*
 	 * Create directory for store *.dat files
 	 */
-	if ( !CreateDirectory($ASCPTR(&dir), NULL) )
+	if ( !CreateDirectory($ASCPTR(&vcache), NULL) )
 		if ( (status = GetLastError()) != ERROR_ALREADY_EXISTS ) 
-			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&dir), GetLastError());
+			return $LOG(STS$K_FATAL, "Creation dir '%.*s' failure : %d", $ASC(&vcache), GetLastError());
 
-	$IFTRACE(trace, __TFAC__ "Directory %.*s was created", $ASC(&dir));
+	$IFTRACE(trace, __TFAC__ "Directory %.*s was created", $ASC(&vcache));
 
 	/* Generate Peer Id		*/
 	{

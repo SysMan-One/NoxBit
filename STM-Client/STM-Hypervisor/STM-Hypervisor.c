@@ -15,6 +15,7 @@
  * CREATION DATE: 31-AUG-2015
  *
  * MODIFICATION HISTORY:
+ *
  *	27-OCT-2015	RRL	Some cosmetic changes.
  *	30-OCT-2015	RRL	Added kee-alive checking for VT-client TCP-connection.
  *	18-NOV-2015	ARL	Added closing client socket after receiving signal form STM-agent
@@ -23,13 +24,22 @@
  *	25-NOV-2015	RRL	Added -log=<logfile> option.
  *	12-OCT-2016	ARL	Back port from Win32, Named Pipe changed to Unix Domain Sockets
  *	 7-FEB-2017	RRL	Made changes according to actual Win32 version.
+ *
  *	14-FEB-2017	RRL	Improved readability of the code by replacing 'struct downloader' standalone
  *				variables, also dramaticaly reduced CPU usage by excluding address computing during
  *				access to the downloader's fields;
  *				fixed trouble has been introduced by usage SCM_RIGHTS;
  *				removed some unused stuff, improved of comments formats.
+ *
  *	16-FEB-2017	RRL	Correct handling 'VERIFY' request.
  *
+ *	17-FEB-2017	RRL	Redesigned read_request () in part of handling of I/O timeout;
+ *				fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
+ *				fixed incorrect computing number of active agents for the CID in the signal_handler ();
+ *
+ *	20-FEB-2017	RRL	Removed unused stuff; fixed incorrect piece of code ith the qi_auth(), now we working with local
+ *				copy of the 'qilist';
+ *				changed cast of configuration params;
  * --
  */
 
@@ -56,7 +66,7 @@
  * Defines and includes for enable extend trace and logging
  */
 #define		__TRACE__			/* Enable $TRACE facility macro		*/
-#define		__FAC__	"HPVIS"			/* Faclitity prefix for the $LOG stuff	*/
+#define		__FAC__	"HYPER"			/* Faclitity prefix for the $LOG stuff	*/
 #define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
 #include	"StarLet.h"			/* Trace and logging utils		*/
 #include	"STM-QInfo.h"			/* Query TI module			*/
@@ -137,7 +147,7 @@ const char http_ans [][512] = {
 	"Cache-Control: max-age=1209600" CRLF
 	"Connection: keep-alive" CRLF
 	"Content-Type: text/xml"  CRLF
-	"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
+	"Server: StarLet-TV PA/Snaik Oil/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
 	"<?xml version=\"1.0\"?>" CRLF
 	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
@@ -154,24 +164,24 @@ const size_t http_ans_sz = $ARRSZ(http_ans);
 /*
  * Global configuration parameters
  */
-int		port = 6689,		/* Port for accept local connections			*/
-		iotmo = 3;		/* An I/O timout of network operations			*/
+int		port = 6689,		/* Main port to accept request to PeerAgent		*/
+		iotmo = 5;		/* An I/O timout of network operations			*/
 
 					/* A host address for RPC communication			*/
 ASC		qiaddrs = {$ASCINI("50.7.141.10,185.74.220.78")},
 		vcache = {0},		/* A directory root to keep accumulated files		*/
-		pass = {$ASCINI("KuC1w0n")};
+		pass = {$ASCINI("KuC1w0n")},
+		speer_id = {0};		/* Bit Torrent's Peer Id				*/
+
 					/* A host address for RPC communication			*/
 //		pipe_name = {$ASCINI("/tmp/dwnldr-pipe")};
-time_t		keep = 67;		/* A time to keep torrent / *.dat files in seconds	*/
-unsigned int	trace = 0,		/* Produce extensible diagnostic output			*/
+int		keep = 67,		/* A time to keep torrent / *.dat files in seconds	*/
+		trace = 0,		/* Produce extensible diagnostic output			*/
 		port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
 		time_update = 7,	/* Interval for update torrent files on RPC		*/
 		delay = 7,		/* Delay in seconds before start streaming		*/
 		uid = 999;
-
-ASC	speer_id = {0};			/* Bit Torrent's Peer Id				*/
 
 OPTS optstbl [] =
 {
@@ -210,18 +220,15 @@ typedef struct __cid__
 		qi_sd,			/* QI socket descriptor			*/
 		state;			/* 1 - CID is active			*/
 	ASC	qi_ip;			/* List of QI ip addresses		*/
-	time_t	tstamp;			/* A time stamp of the CID		*/
-
 
 	/* --- Variable part of the structure follows --- */
-
 	struct sockaddr_in	rsock;	/* A QI remote socket			*/
 	pid_t	stm_agnt_pid;		/* PID of STM-Agent served the CID	*/
 } CID;
 
 #pragma	pack(pop)
 
-const int cid_sz = offsetof(CID, tstamp);/* A length of the data to be got over pipe to Downloader*/
+const int cid_sz = offsetof(CID, rsock);/* A length of the data to be got over pipe to Downloader*/
 
 
 					/* Array to keep all server CIDs	*/
@@ -236,7 +243,7 @@ pthread_mutex_t	proc_handles_lock = PTHREAD_MUTEX_INITIALIZER;
 pid_t	stm_dldr_pid;			/* Pid of process			*/
 int	stm_dldr_ctl;			/* Named Pipe Handle			*/
 
-int exit_flag = 0;			/* Global exit flag			*/
+int	exit_flag = 0;			/* Global exit flag			*/
 
 
 int	write_cid	(CID *cid_info)
@@ -308,7 +315,6 @@ CID	*cidp, oldcid;
 
 		pthread_mutex_lock(&proc_handles_lock);
 
-
 		/* Find process with specific PID in list of cids and delete	*/
 		for ( cidp = cids_tbl, pind = 0; pind < cids_cnt; pind++, cidp++)
 			if ( cidp->stm_agnt_pid == siginfo->si_pid )
@@ -334,9 +340,9 @@ CID	*cidp, oldcid;
 		/*
 		* If no more agents associated with CID - send 'stop downloading'
 		*/
-		for ( i = 0, status = 0, cidp = cids_tbl; (i < cids_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
+		for ( i = 0, status = 1, cidp = cids_tbl; (i < cids_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
 
-		if ( !status )
+		if ( status )
 			{
 			$IFTRACE(trace, __TFAC__ "No Agents served CID=%d", oldcid.cid);
 			oldcid.state = 0;
@@ -373,7 +379,10 @@ CID	*cidp, oldcid;
  *
  *--
  */
-int create_and_listen(int *sd, unsigned int port)
+int	create_and_listen	(
+			int	*sd,
+			int	port
+				)
 {
 struct sockaddr_in local;       /* server socket address structure  */
 int on = 1;
@@ -447,22 +456,30 @@ int	read_request	(
 			int *	retlen
 			)
 {
-int	status, len, tmo = 5;
+int	status, len;
 char	*cp;
 struct pollfd pfd = {sd, POLLIN, 0};
+time_t	now, etime;
 
-	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, tmo);
+	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, iotmo);
+
+	/* Compute an end of I/O operation time	*/
+	etime = iotmo + time(&now);
 
 	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
 		{
 		/*
-		 * Wait for data or disconection ...
+		 * Wait for data or disconnection ...
 		*/
-		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
 			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
 
 		$IFTRACE(trace, __TFAC__ "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
-			sd, status,  pfd.revents, POLLIN, errno);
+			sd, status,  pfd.revents, POLLIN, (status < 0) ? errno : 0);
+
+		/* Do we reach an end of I/O time ?	*/
+		if ( etime < time(&now) )
+			break;
 
 		if ( !(pfd.revents & POLLIN) )
 			continue;
@@ -493,7 +510,7 @@ struct pollfd pfd = {sd, POLLIN, 0};
 			break;
 		}
 
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, tmo, len);
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, iotmo, len);
 }
 
 
@@ -970,13 +987,16 @@ int qi_auth (int *pchan, ASC *qi_ip)
 {
 int  status = 0, chan = 0, port = 0;
 STMQR_PDU pdu;
-char  nonce[128], welcome[1024], *qi, *ctx, addr[128], sport[32];
+char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128], sport[32];
 unsigned short  lenwel = 0, nonlen = 0;
 ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 			{STMQR$ATTR_NONCE, sizeof(nonce), nonce, &nonlen},  $ILENULL};
 
 	$IFTRACE(trace, __TFAC__ "qi_ip[0:%u] = '%.*s', peer id [0:%u] = '%.*s'",
-		$ASCLEN(qi_ip), $ASC(qi_ip), $ASCLEN(&speer_id), $ASC(&speer_id));
+		$ASCLEN(qi_ip), $ASC(qi_ip),
+		$ASCLEN(&speer_id), $ASC(&speer_id));
+
+	strncpy(qilist, $ASCPTR(qi_ip), $ASCLEN(qi_ip));
 
 	/*
 	 * Connect to remote server
@@ -985,10 +1005,12 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 		{
-		if ( !( qi = strtok_r(ctx ? NULL : $ASCPTR(qi_ip), ",", &ctx)) )
+		if ( !( qi = strtok_r(ctx ? NULL : $ASCPTR(qilist), ",", &ctx)) )
 			return	$LOG(STS$K_ERROR, ctx ? "No more QI" : "Illformed QI List");
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
+
+		addr [0] = sport[0] = '\0';
 
 		if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
 			continue;
@@ -1155,92 +1177,6 @@ int	status;
 	return	STS$K_SUCCESS;
 }
 #endif
-
-
-#if	0
-/*
- *++
- *  Description: read an HTTP's fromed request from the given network socket.
- *
- * Inputs:
- *	sd	-	network socket descriptor
- *	buf	-	a buffer to accept received data
- *	bufsz	-	a buffer space size
- *	retlen	-	an actual data length to be returned (is not include CRLFCRLF termination sequence)
- *
- * Return:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *--
- */
-int	read_request	(
-		int		sd,
-		char *		buf,
-		size_t		bufsz,
-		size_t *	retlen
-			)
-{
-int	bcnt, status = SS$_CANCEL;
-struct pollfd pfd = {sd, POLLIN, 0};
-time_t	stime, etime;
-
-	/*
-	 * Store start time of the routine, set socket to NONBLOCK mode
-	 * to performs timeoute watching
-	 */
-	time(&stime);
-	__setsockflag(sd, O_NONBLOCK);
-
-	/*
-	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
-	 */
-	for ( *retlen = bcnt = 0; !exit_flag && bufsz; )
-		{
-		if ( 0 < (status = recv(pfd.fd, buf, bufsz, 0)) )
-			{
-			buf	+= status;
-			bufsz	-= status;
-			bcnt	+= status;
-
-			/*
-			 * Do we accumulated is enough bytes to check termination sequence ?
-			 */
-			if ( ( bcnt >= 4 ) && *((int *)  (buf - 4)) == CRLFCRLF )
-				{
-				*(buf - 4)  = '\0';
-				*retlen = bcnt - 4;
-				status = STS$K_SUCCESS;
-				break;
-				}
-			}
-		else if ( errno != EAGAIN )
-			{
-			status = $LOG(STS$K_ERROR, "recv(%d) -> %d, errno = %d", sd, status, errno);
-			break;
-			}
-
-		/*
-		 * We don't read a requested number of byte, so we need to wait ...
-		*/
-		if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
-			{
-			status = $LOG(STS$K_ERROR, "poll(%d)-> %d, errno = %d", sd, status, errno);
-			break;
-			}
-		else if ( (stime + iotmo) < time(&etime) )
-			{
-			status = SS$_CANCEL;
-			break;
-			}
-		}
-
-	return	status;
-}
-
-#endif
-
-
-
-
 
 /*
  *++

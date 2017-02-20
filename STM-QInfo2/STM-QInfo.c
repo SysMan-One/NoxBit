@@ -43,6 +43,10 @@
 *	26-JAN-2017	RRL	Improved error handling to close connection in case of "Got PDU with unrecognized .code = 0, .len = 0"
 *	10-FEB-2017	RRL	Correct diagnostic messages.
 *
+*	17-FEB-2017	RRL	Recoded ___read_n_bytes () to exclude using socket in NONBLOCK mode,
+*				changed logic to handling I/O timeout;
+*
+*	18-FEB-2017	RRL	Fixed incorrect poll's timeout in the ___read_n_bytes()
 *--
 */
 
@@ -93,7 +97,7 @@
 
 
 static const int on	= 1, off = 0,
-		iotmo	= 13;		/* I/O timeout = 5 seconds	*/
+		iotmo	= 13;		/* network I/O timeout		*/
 
 #ifndef		WIN32
 
@@ -188,7 +192,7 @@ struct	sockaddr_in	lsock;
 	if ( !( 1 & __set_nonbio_flag (pfd.fd, on)) )
 		{
 		close (pfd.fd);
-		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
+		return	$LOG(STS$K_FATAL, "fcntl(%d) -> %d", pfd.fd, errno);
 		}
 
 	/*
@@ -198,11 +202,11 @@ struct	sockaddr_in	lsock;
 		{
 		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
 
-		$LOG(STS$K_INFO, "[#%d] Connecting to %s (%s:%u) ...", pfd.fd, host, buf, port);
+		$LOG(STS$K_INFO, "[#%d] Connecting to %s (%s:%d) ...", pfd.fd, host, buf, port);
 
 		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
 			&& (errno != EINPROGRESS) && (errno != EALREADY) )
-			$LOG(STS$K_ERROR, "connect(%s:%u) -> sd = %d, errno = %d", buf , port, status, errno);
+			$LOG(STS$K_ERROR, "connect(%s:%d) -> sd = %d, errno = %d", buf , port, status, errno);
 		else	{
 			/* Start waiting for establishing TCP-connection ... */
 			if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
@@ -217,7 +221,7 @@ struct	sockaddr_in	lsock;
 				$TRACE("sd=%d, status = %d, errno = %d, pfd.revents = %08x, POLLOUT = %08x",
 					pfd.fd, status, errno, pfd.revents, POLLOUT);
 
-				status = $LOG(STS$K_ERROR, "[#%d] Connection request to %s (%s:%u) timeout.", pfd.fd, host, buf, port);
+				status = $LOG(STS$K_ERROR, "[#%d] Connection request to %s (%s:%d) timeout.", pfd.fd, host, buf, port);
 				errno = ETIMEDOUT;
 				}
 			}
@@ -232,6 +236,12 @@ struct	sockaddr_in	lsock;
 		{
 		close(pfd.fd);
 		return STS$K_ERROR;
+		}
+
+	if ( !( 1 & __set_nonbio_flag (pfd.fd, off)) )
+		{
+		close (pfd.fd);
+		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
 		}
 
 	i = sizeof(struct sockaddr);
@@ -515,7 +525,7 @@ int	status, i;
  *		but no more then 13 loops with specified timeout.
  *
  * @param sd	-	 Socket descriptor
- * @param tmo	-	A poll's timeout, milliseconds
+ * @param tmo	-	A poll's timeout, seconds
  * @param buf	-	A buffer to accept data
  * @param bufsz	-	A number of bytes must be read
  *
@@ -531,65 +541,71 @@ int ___read_n_bytes
 			int	bufsz
 			)
 {
-int	status, retrycount = 13, restbytes = bufsz, stv = 0;
-
+int	status, retrycount = 13, restbytes = bufsz;
+time_t	now, etime;
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
 #else
 fd_set	fds;
-struct timeval	tmos;
+struct timeval	tmos = {0, 0};
 #endif
 
-	__set_nonbio_flag(sd, on);
+	/* Set I/O timeout to a minimal interval*/
+	tmo	= $MAX(tmo, 1);
 
-	for ( retrycount = 13; restbytes && retrycount; )
+	/* Compute an end of I/O operation time	*/
+	etime = tmo + time(&now);
+
+	for ( restbytes = bufsz, retrycount = 13; restbytes && retrycount; retrycount-- )
 		{
 		/*
-		 * We assume that sd has been  set to non-BLOCK mode, so try to get data from buffer
-		 */
-		if ( (status = recv(sd, buf, restbytes, 0)) == restbytes )
-			return	STS$K_SUCCESS;
-
-		stv = errno;
-
-#ifndef	WIN32
-		if ( (status < 0) && (stv != EAGAIN) )
-#else
-		if ( (status < 0) && (stv != WSAEWOULDBLOCK) )
-#endif
-			return	$LOG(STS$K_ERROR, "[#%d] recv() -> %d, errno = %d, requested %d bytes, rest %d bytes", sd, status, stv, bufsz, restbytes);
-		else if ( status > 0 )
-			{
-			/*
-			 * Adjust pointers & counters and jump to read from socket again
-			 */
-			restbytes -= status;
-			buf	+= status;
-
-			continue;
-			}
-
-		/*
-		 * We don't read a requested number of byte, so we need to wait ...
+		 * Check firstly that  data has been ready to be fetched
+		 * from socket's buffer.
 		*/
 #ifndef	WIN32
-		if( 0 >  (status = poll(&pfd, 1, tmo)) )
+		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
 #else
 		FD_ZERO(&fds);
 		FD_SET(sd, &fds);
 
-		tmos.tv_sec = 7;
-		tmos.tv_usec = tmo * 1000;
+		tmos.tv_sec = tmo;
 
 		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
 #endif
-			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno = %d, requested %d bytes, rest %d bytes", sd, errno, status, bufsz, restbytes);
+			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno = %d, requested %d octets, rest %d octets", sd, errno, status, bufsz, restbytes);
 
-		retrycount--;
+		/* Do we reach an end of I/O time ?	*/
+		if ( etime < time(&now) )
+			{
+			$LOG(STS$K_ERROR, "Timeout has been reached");
+			break;
+			}
+
+		/* Check result of poll/select	*/
+#ifndef	WIN32
+		if ( !(pfd.revents & POLLIN) )
+			continue;
+#else
+
+		if ( !FD_ISSET(sd, &fds) )
+			continue;
+#endif
+
+		/*
+		 * Retreive data from socket buffer
+		 */
+		if ( (status = recv(sd, buf, restbytes, 0)) == restbytes )
+			return	STS$K_SUCCESS;	/* We has been received a reqested amount of data */
+		else if ( status > 0 )
+			{	/* Adjance buffer pointer and decrease expected byte counter */
+			restbytes -= status;
+			buf	+= status;
+			}
+		else	$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, errno = %d", sd, restbytes, status, errno);
+;
 		}
 
-
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d bytes %d times, rest %d bytes", sd, bufsz, 13, restbytes);
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d octets in %d seconds, rest %d octets", sd, bufsz, tmo, restbytes);
 }
 
 /**
@@ -613,18 +629,16 @@ int	_stmqr$read_pdu	(
 int	status;
 unsigned short len;
 
-	status = __set_nonbio_flag(chan, on);
-
 	/*
 	 * Try to read word-length-prefix
 	 */
-	if ( !(1 & (status = ___read_n_bytes (chan, 1333, (char *) &len, sizeof(len)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, iotmo, (char *) &len, sizeof(len)))) )
 		return	status;
 
 	len	= ntohs(len);
 
 	if ( maxlen < (sizeof(pdu->len) + sizeof(pdu->code) + len ) )
-		return	$LOG(STS$K_ERROR, "[#%d] Not enough space (%d bytes) to place whole PDU (%d bytes) ",
+		return	$LOG(STS$K_ERROR, "[#%d] Not enough space (%d octets) to place whole PDU (%d octets) ",
 			chan, maxlen, sizeof(pdu->len) + sizeof(pdu->code) + len);
 
 	pdu->len = len;
@@ -632,7 +646,7 @@ unsigned short len;
 	/*
 	 * Read from socket rest part of the PDU: request code, TLVs ...
 	 */
-	if ( !(1 & (status = ___read_n_bytes (chan, 1333, (char *) &pdu->code, len + sizeof(pdu->code)))) )
+	if ( !(1 & (status = ___read_n_bytes (chan, iotmo, (char *) &pdu->code, len + sizeof(pdu->code)))) )
 		return	status;
 
 	pdu->code	= ntohl(pdu->code);
@@ -658,7 +672,6 @@ int	_stmqr$send_pdu	(
 {
 int	status, len = pdu->len + STMQR$K_PDU_HDRSZ;
 
-	status = __set_nonbio_flag(chan, off);
 
 	/*
 	 * Host -> NBO
@@ -781,7 +794,7 @@ ILE2 *	ilep;
 			len	+= STMQR_TLV_SZ + ilep->len;
 
 	if ( maxlen < (len + STMQR$K_PDU_HDRSZ) )
-		$LOG(STS$K_ERROR, "Not enough space (%d bytes) to place whole PDU (%d bytes) ", maxlen, len + STMQR$K_PDU_HDRSZ);
+		$LOG(STS$K_ERROR, "Not enough space (%d octets) to place whole PDU (%d octets) ", maxlen, len + STMQR$K_PDU_HDRSZ);
 
 	pdu->len	= len;
 

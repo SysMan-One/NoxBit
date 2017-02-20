@@ -57,7 +57,9 @@
  *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
  *	29-JAN-2017	RRL	Disabled a piece of code to check zero filed block to exclude a long freezes in case when a big numbers 
  *				of zero-block take place in files.
+ *
  *	30-JAN-2017	RRL	Changed logic in case of zero-blocks in file: stop reading file after 'RETRYCOUNT' attempts.
+ *
  *	15-FEB-2017	RRL	Removed unused stuff, other cosmetic changes.
  *				
  *					
@@ -94,7 +96,7 @@
 #define MPEG2TS$K_PKTSZ		188
 
 /* Global configuration parameters  */
-ASC		dir = {$ASCINI("%TEMP\\vcache")};/* A directory to keep accumulated files	*/
+ASC		vcache = {$ASCINI("%TEMP\\vcache")};/* A directory to keep accumulated files	*/
 
 int		trace = 0,			/* Produce extensible diagnostic output		*/
 		clnt_sd = -1,			/* Descriptor of I/O network channel		*/
@@ -108,14 +110,13 @@ DWORD		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 
 OPTS optstbl [] =
 {
-	{$ASCINI("cid"),	&cid,	0,		OPTS$K_INT},
-	{$ASCINI("dir"),	&dir,	sizeof(dir.sts),OPTS$K_STR},
-	{$ASCINI("trace"),	&trace,	0,		OPTS$K_OPT},
-	{$ASCINI("chan"),	&clnt_sd,	0,	OPTS$K_INT},
-	{$ASCINI("delay"),	&delay,	0,		OPTS$K_INT},
-	{$ASCINI("hls"),	&hls,	0,		OPTS$K_OPT},
-	{$ASCINI("duration"),	&duration,	0,	OPTS$K_INT},
-
+	{$ASCINI("cid"),	&cid,	0,	OPTS$K_INT},
+	{$ASCINI("dir"),	&vcache,sizeof(vcache.sts),OPTS$K_STR},
+	{$ASCINI("trace"),	&trace,	0,	OPTS$K_OPT},
+	{$ASCINI("chan"),	&clnt_sd, 0,	OPTS$K_INT},
+	{$ASCINI("delay"),	&delay,	0,	OPTS$K_INT},
+	{$ASCINI("hls"),	&hls,	0,	OPTS$K_OPT},
+	{$ASCINI("duration"),	&duration,0,	OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -698,7 +699,7 @@ HANDLE	hFile, hDir;
 OVERLAPPED RDCOverlapped;
 DWORD	bcnt, boff = 0;
 
-	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&dir));
+	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&vcache));
 
 	/*
 	 * Now we will wait new files via WINAPI notify mechanism
@@ -916,7 +917,6 @@ struct _stm_buf	*sbuf = NULL;
 				exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : SleepConditionVariableCS(), errno = %d", clnt_sd, cid, status);
 				break;
 				}
-
 			}
 
 		/* Send portion to Video-Terminal	*/
@@ -1125,7 +1125,7 @@ HANDLE	sema_hnd;
 		{
 		status = send_playlist(clnt_sd);
 
-		if ( (scan_tid = CreateThread(NULL, 0, xmit_stream, (void*)$ASCPTR(&dir), 0, NULL)) == NULL )
+		if ( (scan_tid = CreateThread(NULL, 0, xmit_stream, (void*)$ASCPTR(&vcache), 0, NULL)) == NULL )
 			{
 			closesocket(clnt_sd);
 			return $LOG(STS$K_FATAL, "[#%d] CID=%d : Creation scanning thread, errno = %d", clnt_sd, cid, GetLastError());
@@ -1142,7 +1142,7 @@ HANDLE	sema_hnd;
 		 * Start dir scanning thread
 		 */
 		InitializeCriticalSection(&read_crsec);
-		if ( (scan_tid = CreateThread(NULL, 0, read_stream, (void*)$ASCPTR(&dir), 0, NULL)) == NULL )
+		if ( (scan_tid = CreateThread(NULL, 0, read_stream, (void*)$ASCPTR(&vcache), 0, NULL)) == NULL )
 			{
 			closesocket(clnt_sd);
 			return $LOG(STS$K_FATAL, "[#%d] CID=%d : Creation scanning thread, errno = %d", clnt_sd, cid, GetLastError());
