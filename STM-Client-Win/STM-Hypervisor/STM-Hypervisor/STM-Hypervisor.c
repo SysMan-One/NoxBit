@@ -66,6 +66,7 @@
  *				fixed disconnection handling in the read_request();
  *	17-FEB-2017	RRL	Redesigned read_request () in part of handling of I/O timeout;
  *				fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
+ *	20-FEB-2017	RRL	Correct format specifier of the "-keep" arguments.
  * --
  *
  *
@@ -457,7 +458,7 @@ char dwnld_path[MAX_PATH];
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", exe_path);
 
-	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%I64d -time_update=%d -peer_id=%.*s", 
+	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%d -time_update=%d -peer_id=%.*s", 
 			$ASC(&vcache), $ASC(&pipe_name), keep, time_update, $ASC(&speer_id) );
 
 	if ( trace )
