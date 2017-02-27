@@ -40,6 +40,8 @@
  *	20-FEB-2017	RRL	Removed unused stuff; fixed incorrect piece of code ith the qi_auth(), now we working with local
  *				copy of the 'qilist';
  *				changed cast of configuration params;
+ *
+ *	23-FEB-2017	RRL	Fixed a bug in the qi_auth(), added a logic to prevent bumping the Hypervisor by request and transiting it to the QI.
  * --
  */
 
@@ -147,7 +149,7 @@ const char http_ans [][512] = {
 	"Cache-Control: max-age=1209600" CRLF
 	"Connection: keep-alive" CRLF
 	"Content-Type: text/xml"  CRLF
-	"Server: StarLet-TV PA/Snaik Oil/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
+	"Server: StarLet-TV PA/Snake Oil/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
 	"<?xml version=\"1.0\"?>" CRLF
 	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
@@ -474,8 +476,8 @@ time_t	now, etime;
 		if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
 			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
 
-		$IFTRACE(trace, __TFAC__ "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
-			sd, status,  pfd.revents, POLLIN, (status < 0) ? errno : 0);
+//		$IFTRACE(trace, __TFAC__ "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
+//			sd, status,  pfd.revents, POLLIN, (status < 0) ? errno : 0);
 
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
@@ -1005,7 +1007,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
 		{
-		if ( !( qi = strtok_r(ctx ? NULL : $ASCPTR(qilist), ",", &ctx)) )
+		if ( !( qi = strtok_r(ctx ? NULL : qilist, ",", &ctx)) )
 			return	$LOG(STS$K_ERROR, ctx ? "No more QI" : "Illformed QI List");
 
 		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
@@ -1197,7 +1199,7 @@ int	status;
  */
 int main(int argc, char* argv[])
 {
-int sock, clnt_sd = 0, i, status = 0, qi_sd;
+int sock, clnt_sd = 0, i, status = 0, qi_sd, ___delay = 0;
 struct sigaction act;			/* struct for redefine signal handler   */
 struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len;				/* length of address structure           */
@@ -1282,9 +1284,18 @@ CID	cid_info;
 	/*
 	 * Main cycle of waiting incoming connection and send answer
 	 */
-	for (len = sizeof(remote) ; !exit_flag ; len = sizeof(remote))
+	for (len = sizeof(remote), ___delay = 0; !exit_flag ; len = sizeof(remote))
 		{
 		memset(&req, 0, sizeof(req));
+
+		/*
+		 * If last request was not processed successfully - delay for some time
+		 * to prevent bumping the QI with requests
+		 */
+		if ( ___delay )
+			for (status = ___delay; status = sleep(status););
+
+		___delay = 3;
 
 		/*
 		 * Wait and accept incoming connections requests
@@ -1348,7 +1359,7 @@ CID	cid_info;
 			}
 		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata)) )
 			{
-			$LOG(STS$K_INFO, "Error Start CID=%d", req.cid);
+			$LOG(STS$K_ERROR, "Start CID=%d", req.cid);
 
 			close(qi_sd);
 			send_ans(clnt_sd, HTTP_403);
@@ -1394,7 +1405,6 @@ CID	cid_info;
 
 		pthread_mutex_unlock(&proc_handles_lock);
 
-
 		$IFTRACE(trace, __TFAC__ "Send 'start downloading' CID=%d (%d bytes)", req.cid, cid_sz);
 
 		if ( !(1 & (status = write_cid(&cid_info))) )
@@ -1405,10 +1415,12 @@ CID	cid_info;
 			}
 
 		/*
-		** Prevent bumping the Hypervisor by requests ...
+		** We reach this point in successfull processed request,
+		** prevent bumping the Hypervisor by requests ...
 		*/
 		sleep(1);
 		close(clnt_sd);
+		___delay = 0;
 		}
 
 

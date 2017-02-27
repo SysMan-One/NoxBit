@@ -58,11 +58,9 @@
  *				during shutdown.
  *
  *	17-FEB-2017	RRL	Fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
- * --
  *
- *
- *
- *
+ *	22-FEB-2017	RRL	Added handling of the EACCES/sem_open in the purge_torrents () to preventerrnously stoping
+ *				downloading of the CID.
  *--
  */
 
@@ -451,7 +449,7 @@ char	buf[NAME_MAX];
  *	NONE
  *
  */
-int purge_torrents()
+int	purge_torrents	(void)
 {
 std::vector<torrent_handle> ths = s.get_torrents();
 torrent_status st;
@@ -476,8 +474,8 @@ sem_t	*sema_hnd;
 		*/
 		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds, state = %d",
-				pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);
+			$IFTRACE(trace, __TFAC__ "[#%d] Remove CID=%d has not been updated for the past %d seconds, state = %d",
+				pcid->qi_sd, pcid->cid, keep, pcid->state);
 
 
 			sprintf(sema_name, "/StarLet-TV-CID=%d", pcid->cid);
@@ -499,7 +497,7 @@ sem_t	*sema_hnd;
 			*/
 			sprintf(sema_name, "/StarLet-TV-CID=%d", pcid->cid);
 
-			if ( !(sema_hnd = sem_open(sema_name, 0, 0, 0)) )
+			if ( !(sema_hnd = sem_open(sema_name, 0, 0, 0)) && (errno != EACCES) )
 				{
 				$IFTRACE(trace, __TFAC__ "No STM-Agent for the CID=%d (%s), errno = %d", pcid->cid, sema_name, errno);
 
@@ -1069,7 +1067,6 @@ time_t	lasttime = 0, nowtime = 0;
 	close(stm_dldr_ctl);
 	s.abort();
 	s.~session();
-
 
 	return	$LOG(STS$K_INFO, "Stopped, exit_flag = %d", exit_flag);
 }

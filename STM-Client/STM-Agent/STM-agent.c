@@ -23,6 +23,7 @@
  *	14-FEB-2017	RRL	Improving error diagnostic, fixed incorrect semaphore name.
  *	16-FEB-2017	RRL	Fixed format typoes "% ;", added signal handler to catching possible crashes.
  *
+ *	23-FEB-2017	RRL	Changed size of buffers to reorganize I/O.
  *--
  */
 #include	<sys/socket.h>
@@ -127,7 +128,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__
 				CRLF CRLF },
 
-	ans_hls[] = {"HTTP/1.1 200 OK" CRLF
+	ans_hls[] = {	"HTTP/1.1 200 OK" CRLF
 				"Version: HTTP/1.1" CRLF
 				"Access-Control-Allow-Origin: *" CRLF
 				"Content-Type: video/mp2t" CRLF
@@ -145,7 +146,7 @@ pid_t	pid;				/* pid of process				*/
 int	exit_flag, 			/* Global 'stop working' flag			*/
 	idle_flag;			/* A global idle flag				*/
 
-#define	IOBUFSZ		4096		/* An I/O buffers size				*/
+#define	IOBUFSZ		0xFFFF		/* An I/O buffers size				*/
 					/* An I/O size alignet to MPEG TS packet size	*/
 #define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
 #define	IOBUFCNT	(512+1024)	/* A total number of buffers			*/
@@ -251,6 +252,89 @@ struct pollfd pfd = {sd, POLLIN, 0};
 }
 
 
+/*
+**  Description:
+**	Wait for socket become ready to accept new data, send.
+**
+**  Input:
+**	sd	- socket descriptor
+**	buf	- a buffer with data
+**	bufsz	- a size of data in the buffer
+**
+**  Returns:
+**	Condition code: SS$_NORMAL - on success
+**
+*/
+static inline int __sendw	(
+		int	sd,
+		void	*buf,
+		int	 bufsz
+			)
+
+{
+int	status, len, tmo = 27;
+char	*cp;
+struct pollfd pfd = {sd, POLLOUT, 0};
+time_t	now, etime;
+
+	/* Compute an end of I/O operation time	*/
+	etime = tmo + time(&now);
+
+	/* Main loop ... */
+	for ( len = bufsz, cp = buf; !exit_flag && len; )
+		{
+		/*
+		 * Wait ready socket or error
+		*/
+		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
+			{
+			$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
+			break;
+			}
+
+//		$IFTRACE(trace, __TFAC__ "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
+//			sd, status,  pfd.revents, pfd.events, (status < 0) ? errno : 0);
+
+		/* Do we reach an end of I/O time ?	*/
+		if ( etime < time(&now) )
+			break;
+
+		if ( !(pfd.revents & POLLOUT) )
+			{
+			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : poll(), .revents = %08x(%08x)",
+						sd, cid, pfd.revents, pfd.events);
+			continue;
+			}
+
+		if ( len == (status = send(sd, cp, len, 0)) )
+			return	STS$K_SUCCESS;
+
+		if ( status < 0 )
+			break;
+
+		cp	+= status;
+		len	-= status;
+		}
+
+
+
+	return	$LOG(STS$K_FATAL, "[#%d] CID=%d : Sending %d (rest %d) octets (tmo=%d), errno = %d", sd, cid, bufsz, len, etime - now, errno);
+
+
+}
+
+/*
+**  Description:
+**	Form playlist in the M3U8 format, send to client.
+**
+**  Input:
+**	sd	- socket descriptor
+**
+**  Returns:
+**	Condition code: SS$_NORMAL - on success
+**
+*/
+
 int	send_playlist	(
 		int	clnt_sd
 			)
@@ -265,11 +349,11 @@ static time_t	seq = 0;
 	blen = sprintf(body, plist_fmt,  seq++, duration + 2, duration + 1, cid );
 	hlen = sprintf(hdr, hdr_fmt, blen);
 
-	if ( (status = send(clnt_sd, hdr, hlen, 0)) != hlen )
-		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, hlen, status, errno);
+	if ( !( 1 & (__sendw(clnt_sd, hdr, hlen))) )
+		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, hlen, errno);
 
-	if ( (status = send(clnt_sd, body, blen, 0)) != blen )
-		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, blen, status, errno);
+	if ( !( 1 & (__sendw(clnt_sd, body, blen))) )
+		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, blen, errno);
 	else	{
 		status = SS$_NORMAL;
 		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent answer[0:%d] = \n%.*s%.*s", clnt_sd, cid, hlen, hlen, hdr, blen, body);
@@ -431,9 +515,9 @@ char	buf[IOREADSZ];
 	len = sprintf(buf, ans_hls, chunklen = ftell(inpf));
 	$IFTRACE(trace, __TFAC__  "[#%d] CID=%d : ---------\n%.*s", clnt_sd, cid, len, buf);
 
-	if ( (len != (status = send(clnt_sd, buf, len, 0))) )
-		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets) -> %d, errno = %d",
-				clnt_sd, cid, len, status, errno);
+	if ( !(1 & __sendw(clnt_sd, buf, len)) )
+		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets), errno = %d",
+				clnt_sd, cid, len, errno);
 
 	/* Main reading - send loop .... */
 	while (!exit_flag && !feof(inpf) )
@@ -449,7 +533,7 @@ char	buf[IOREADSZ];
 
 		if ( i )
 			{
-			if ( len != (status = send(clnt_sd, buf, len, 0)) )
+			if ( !(1 & __sendw(clnt_sd, buf, len)) )
 				{
 				status = $LOG(STS$K_INFO, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, errno);
 				break;
@@ -467,7 +551,7 @@ char	buf[IOREADSZ];
 			{
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : '%s' - skip block after %d attempts.", clnt_sd, cid, fname, misscnt);
 
-			if ( len != (status = send(clnt_sd, buf, len, 0)) )
+			if ( !(1 & __sendw(clnt_sd, buf, len)) )
 				{
 				status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, errno);
 				break;
@@ -927,9 +1011,9 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
 	/* Send HTTP's header of answer to client	*/
 	i = sizeof(ans)-1;
-	if ( (i != (status = send(clnt_sd, ans, i, 0))) )
-		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets) -> %d, errno = %d",
-			clnt_sd, cid, i, status, errno);
+	if ( !(1 & __sendw(clnt_sd, ans, i)) )
+		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets), errno = %d",
+			clnt_sd, cid, i, errno);
 
 	/*
 	 * Start sending video stream
@@ -964,9 +1048,9 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 			break;
 
 		/* Send portion to Video-Terminal	*/
-		if ( sbuf->len != (status = send(clnt_sd, sbuf->buf, sbuf->len, 0)) )
+		if ( !(1 & __sendw(clnt_sd, sbuf->buf, sbuf->len)) )
 			{
-			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets) -> %d, errno = %d", clnt_sd, cid, sbuf->len, status, errno);
+			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets), errno = %d", clnt_sd, cid, sbuf->len, errno);
 			break;
 			}
 
@@ -1056,6 +1140,35 @@ sem_t	*sema_hnd;
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Started, sema = %s/%08x", clnt_sd, cid, sema_name, sema_hnd);
 
+
+	/*
+	 * Experimental feature:  try to allocate a big buffer for sendind data and small buffer for received
+	 */
+	{
+	int	val;
+	socklen_t len = sizeof (val);
+
+	status = 8192;
+	if ( 0 > setsockopt(clnt_sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) )
+		$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_RCVBUF, %d octets), errno = %d", clnt_sd, cid, status, errno);
+	else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : RCVBUF %d octets", clnt_sd, cid, status);
+
+	if ( 0 > getsockopt (clnt_sd, SOL_SOCKET, SO_SNDBUF, &val, &len) )
+		$LOG(STS$K_ERROR, "[#%d] CID=%d : getsockopt (SO_SNDBUF), errno = %d", clnt_sd, cid, errno);
+
+	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d octets",  clnt_sd, cid, val);
+
+	status = 32 * IOREADSZ;
+	if ( val < status )
+		{
+		if ( 0 > setsockopt(clnt_sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) )
+			$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_RCVBUF, %d octets), errno = %d", clnt_sd, cid, status, errno);
+		else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d ->%d bytes", val, status);
+		}
+	}
+
+
+	/* ... */
 	if ( hls )
 		{
 		status = send_playlist(clnt_sd);

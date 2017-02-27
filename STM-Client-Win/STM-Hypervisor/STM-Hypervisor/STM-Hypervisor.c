@@ -66,7 +66,10 @@
  *				fixed disconnection handling in the read_request();
  *	17-FEB-2017	RRL	Redesigned read_request () in part of handling of I/O timeout;
  *				fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
+ *
  *	20-FEB-2017	RRL	Correct format specifier of the "-keep" arguments.
+ *
+ *	27-FEB-2017	RRL	Disabled killing the STM-Downloader at regular basis.
  * --
  *
  *
@@ -556,6 +559,8 @@ CID	*cidp, oldcid;
 			/*
 			 * Kill Downloader for prevent memory leak
 			 */
+
+#if	0
 			if ( DloaderKillTime >= 7200 )
 				{
 				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 7200)", DloaderKillTime);
@@ -563,6 +568,7 @@ CID	*cidp, oldcid;
 				DloaderKillTime = 0;
 				}
 			else	DloaderKillTime++;
+#endif
 
 			continue;	
 			}
