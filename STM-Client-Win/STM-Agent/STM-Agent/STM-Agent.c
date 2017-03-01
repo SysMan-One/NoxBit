@@ -62,15 +62,16 @@
  *
  *	15-FEB-2017	RRL	Removed unused stuff, other cosmetic changes.
  *				
- *					
+ *	 1-MAR-2017	RRL	Changed size of buffers to reorganize I/O.
+ *
  * --
  */
+
 #include	<stdio.h>
 #include	<stdlib.h>
 #include	<string.h>
 #include	<WinSock2.h>
 #include	<signal.h>
-
 
 #if	WIN32
 	#if	(_WIN64)
@@ -79,7 +80,6 @@
 		#define	__ARCH__	"Win32"
 	#endif
 #endif
-
 
 /*
  * Defines and includes for enable extend trace and logging
@@ -184,7 +184,8 @@ int	exit_flag, 				/* Global 'stop working' flag			*/
 	idle_flag;				/* A global idle flag				*/
 						/* A size of single buffer			*/
 
-#define	IOBUFSZ		4096			/* An I/O buffers size				*/
+
+#define	IOBUFSZ		0xFFFF			/* An I/O buffers size				*/
 						/* An I/O size alignet to MPEG TS packet size	*/
 #define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
 #define	IOBUFCNT	(512+1024)		/* A total number of buffers			*/
