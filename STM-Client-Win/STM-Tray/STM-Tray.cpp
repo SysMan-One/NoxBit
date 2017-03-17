@@ -19,6 +19,9 @@
 **				added Restart as Stop/Start actine there is need;
 **	18-NOV-2016	RRL	Fixed a problem during Stop/Sart (1056 and 1062) by adding delay between start and stop.
 **	 2-DEC-2016	RRL	SysMan's Day!!! Fixed a bug with garbage characters at end of 'Password' stored in the registry.
+**	17-MAR-2017	RRL	Moved actual validation and credentials updating to external;
+**				removed or disabled unused stuff;
+**				added message box "You already have the latest version of NoxBit".
 **
 **--
 */
@@ -26,7 +29,7 @@
 #include	"stdafx.h"
 #include	"STM-Tray.h"
 #include	<stdio.h>
-#include	<openssl/sha.h> 
+//#include	<openssl/sha.h> 
 
 #include	"StarLet.h"
 
@@ -88,7 +91,26 @@ DWORD	type = 0,
 	return	status;
 }
 
-int	_do_exec	(char *prog, char *arg)
+/*
+** Description: Start process. If waitflag is set - then wait when child has been started will be end,
+**	obtain and return exit code of the child process.
+**
+**  Input:
+**
+**	prog:	an programm name, path to executable and so on ...
+**	arg:	a string with arguments
+**	waitflag: a flag to wait when child will ben end
+**	rc:	an exit/return code of the has been started child
+**
+**  Output:
+**
+**	NONE.
+**
+**  Return:
+**	Condition code.
+**
+*/
+int	_do_exec	(char *prog, char *arg, int waitflag, int *rc)
 {
 STARTUPINFO si;
 PROCESS_INFORMATION pi; 
@@ -101,6 +123,22 @@ int	status;
 		return $LOG(STS$K_FATAL, "CreateProcess('%s', '%s') : %d", prog, arg ? arg : "", status = GetLastError());
 
 	$LOG(STS$K_FATAL, "CreateProcess('%s', '%s') : %d", prog, arg ? arg : "", status = GetLastError());
+
+	if ( waitflag )
+		{
+		/*
+		** Wait until child process exits, get exit code
+		*/
+		WaitForSingleObject(pi.hProcess, INFINITE );
+
+		GetExitCodeProcess(pi.hProcess, (LPDWORD) rc);
+		}
+
+	/*
+	** Close process and thread handles. 
+	*/
+	CloseHandle( pi.hProcess );
+	CloseHandle( pi.hThread );
 
 	return	SS$_NORMAL;
 }
@@ -404,6 +442,7 @@ HKEY	stms_key;
 }
 
 
+#if	0
 
 /*
  *++
@@ -459,7 +498,7 @@ DWORD key_len;
 
 	return STS$K_SUCCESS;	
 }
- 
+#endif
 
 // Message handler for about box.
 INT_PTR CALLBACK ModLogin(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
@@ -470,7 +509,6 @@ static int olduid = 0;
 char	buf[128], pass[128];
 static char oldpass[128];
 HKEY	stms_key;
-SHA_CTX	sha;
 
 	switch (message)
 		{
@@ -499,6 +537,8 @@ SHA_CTX	sha;
 			return (INT_PTR)TRUE;
 
 		case WM_COMMAND:
+			status = restart = 0;
+
 			if (LOWORD(wParam) == IDCANCEL)
 				{
 				EndDialog(hDlg, LOWORD(wParam));
@@ -513,33 +553,26 @@ SHA_CTX	sha;
 				buf[ulen] = '\0';
 
 				/* Sanity check for zero length and 999=Red Devil account	*/
-				if ( !(uid = atoi(buf)) )
+				if ( 999 == (uid = atoi(buf)) )
 					break;
-				else if ( uid == 999 )
-					break;
-
 				if ( !(plen = GetDlgItemText(hDlg, IDC_PASSWORD, pass, sizeof(pass))) )
 					break;
 
 				pass[plen] = '\0';
 
-				if ( (uid == olduid) && (!memcmp(oldpass, pass, 8)) )
+				if ( (uid != olduid) || (memcmp(oldpass, pass, 8)) )
+					{
+					char cmdline[1024];
+
+					sprintf(cmdline, "\"%s\" -auth -login=%.*s -pass=%.*s", update_path, ulen, buf, plen, pass);
+					_do_exec(update_path, cmdline, 1, &status);
+					}
+
+				if ( !(restart = (1 & status)) )
 					break;
 
-				/* SHA1(UID + pwd), convert binary hash in to hex ASCI string	*/
-				SHA1_Init(&sha);
-				SHA1_Update(&sha, buf, ulen);
-				SHA1_Update(&sha, pass, plen);
-				SHA1_Final((unsigned char*)pass, &sha);
-
-				__starlet$bin2hex(pass, buf, SHA_DIGEST_LENGTH);
-				buf[SHA_DIGEST_LENGTH * 2] = '\0';
-				/* Update registry data with new UID, Password			*/
-				status = update_acc_info(uid, buf);
-				restart = 1;
-
 				EndDialog(hDlg, LOWORD(wParam));
-				return (INT_PTR)TRUE;
+				return (INT_PTR) TRUE;
 				}
 
 			
@@ -644,7 +677,7 @@ HANDLE	hMutex = NULL;
 						{
 						_do_restart();
 
-						MessageBox(NULL, _T("UID, Password hass been updated."), _T("Set UID, Password"), MB_OK);
+						//MessageBox(NULL, _T("UID, Password has been updated."), _T("Set UID, Password"), MB_OK);
 
 						restart	= 0;
 						}
@@ -661,7 +694,13 @@ HANDLE	hMutex = NULL;
 					break;
 
 				case IDM_UPDATE:
-					_do_exec(update_path, NULL);
+					_do_exec(update_path, NULL, 1, &status);
+					if ( !status )
+						MessageBox(NULL,
+							_T("You already have the latest version of NoxBit"),
+							_T("Check for Updates"),
+							MB_OK);
+
 					break;
 
 				case IDM_CLEARCACHE:

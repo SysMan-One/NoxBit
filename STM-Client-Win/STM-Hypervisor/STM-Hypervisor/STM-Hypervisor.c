@@ -70,6 +70,8 @@
  *	20-FEB-2017	RRL	Correct format specifier of the "-keep" arguments.
  *
  *	27-FEB-2017	RRL	Disabled killing the STM-Downloader at regular basis.
+ *
+ *	14-MAR-2013	RRL	Added display of UID in trace mode;
  * --
  *
  *
@@ -1015,6 +1017,10 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		RegCloseKey(stms_key);	
 		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' not found, status = %d", status);
 		} 
+
+
+	$IFTRACE(trace, "UID = %d", uid);
+
 
 	/*
 	 * Get password SHA1 digest
