@@ -1,4 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
+#define	__REVISION__	"X.54"
 
 /*
  *++
@@ -13,40 +14,64 @@
  *  CREATION DATE: 31-AUG-2015
  *
  *  MODIFICATION HISTORY:
+ *
  *	 8-OCT-2015	RRL	Some cosmetic changes.
+ *
  *	19-NOV-2015	RRL	Socket decsriptor now is -chan=<socket descriptor>;
  *				some code cleanuping and reorganizing.
+ *
  *	21-NOV-2015	RRL	Stop process execution in case of 13 idle loops.
+ *
  *	25-NOV-2015	RRL	Corrected buffers counter computation in the "ready buffers count" trace messages;
  *				added -log=<logfile> option.
+ *
  *	27-SEP-2016	ARL	Back port from Windows.
+ *
  *	14-FEB-2017	RRL	Improving error diagnostic, fixed incorrect semaphore name.
+ *
  *	16-FEB-2017	RRL	Fixed format typoes "% ;", added signal handler to catching possible crashes.
  *
  *	23-FEB-2017	RRL	Changed size of buffers to reorganize I/O.
+ *
+ *	28-FEB-2017	RRL	Correct a bug with using close() instead of fclose().
+ *
+ *	14-MAR-2017	RRL	Changed IO_WRITE_CLOSE to IO_MODIFY; fixed a bug with incorrect IOTMO;
+ *
+ *	16-MAR-2017	RRL	Correct diagnostic message in the __sendw ();
+ *				added closing of semaphores in the signal's handler;
+ *
+ *	31-MAR-2017	RRL	Added __REVISION__ module's attribute;
+ *				increment revision level to X.54;
+ *				added /CONFIG and /LOGFILE&/LOGSIZE options;
+ *				improved I/O error handling in the __sendw();
+ *				xmit_stream(): changed IN_MODIFY to IN_CLOSE, replaced incorrect cloe() with fclose();
+ *				read_stream(): replaced incorrect cloe() with fclose();
+ *				improved error diagnostics;
+ *
  *--
  */
-#include	<sys/socket.h>
-#include	<sys/inotify.h>
-#include	<unistd.h>
+
 #include	<stdio.h>
+#include	<stdlib.h>
+#include	<unistd.h>
 #include	<errno.h>
 #include	<string.h>
 #include	<dirent.h>
-#include	<pthread.h>
 #include	<poll.h>
 #include	<fcntl.h>
 #include	<time.h>
 #include	<sys/stat.h>
 #include	<semaphore.h>
 #include	<signal.h>
-
+#include	<pthread.h>
+#include	<sys/socket.h>
+#include	<sys/inotify.h>
 
 /*
  * Defines and includes for enable extend trace and logging
  */
-#define		__TRACE__		/* Enable $TRACE facility macro				*/
-#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
+//#define		__TRACE__		/* Enable $TRACE facility macro				*/
+//#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
 
 #define		__FAC__	"AGENT"		/* Enable empty FAC prefix				*/
 #define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE		*/
@@ -58,33 +83,38 @@
 
 
 /* Global configuration parameters  */
-ASC	vcache = {$ASCINI("/tmp/vcache")}; /* A directory to keep accumulated files	*/
+ASC	vcache = {$ASCINI("/tmp/vcache")}, /* A directory to keep accumulated files	*/
+	cfgfile = {0},		/* A name of the config file				*/
+	logfile = {$ASCINI("")};/* Log file name					*/
 
 int		trace = 0,			/* Produce extensible diagnostic output		*/
 		clnt_sd = -1,			/* Descriptor of I/O network channel		*/
 		cid = 0,			/* A channel id, used internally		*/
 		delay = 7,			/* Delay in seconds before start streaming	*/
 		hls = 0,			/* A flag that VT is the HTML5 Video player	*/
-		duration = 55;			/* A duration of the videofragment (chunk)	*/
+		duration = 55,			/* A duration of the videofragment (chunk)	*/
+		logsize = 0;
 
 int		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 						/* keep a file size to be sent to VT		*/
 
 OPTS optstbl [] =
 {
-	{$ASCINI("cid"),	&cid,	0,		OPTS$K_INT},
-	{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),OPTS$K_STR},
-	{$ASCINI("trace"),	&trace,	0,		OPTS$K_OPT},
-	{$ASCINI("chan"),	&clnt_sd,	0,	OPTS$K_INT},
-	{$ASCINI("delay"),	&delay,	0,		OPTS$K_INT},
-	{$ASCINI("hls"),	&hls,	0,		OPTS$K_OPT},
-	{$ASCINI("duration"),	&duration,	0,	OPTS$K_INT},
+	{$ASCINI("config"),	&cfgfile,sizeof(cfgfile.sts),	OPTS$K_CONF},
+	{$ASCINI("cid"),	&cid,	0,			OPTS$K_INT},
+	{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),	OPTS$K_STR},
+	{$ASCINI("trace"),	&trace,	0,			OPTS$K_OPT},
+	{$ASCINI("chan"),	&clnt_sd,	0,		OPTS$K_INT},
+	{$ASCINI("delay"),	&delay,	0,			OPTS$K_INT},
+	{$ASCINI("hls"),	&hls,	0,			OPTS$K_OPT},
+	{$ASCINI("duration"),	&duration,	0,		OPTS$K_INT},
 
+	{$ASCINI("logfile"),	&logfile, sizeof(logfile.sts),	OPTS$K_STR},
+	{$ASCINI("logsize"),	&logsize,	0,		OPTS$K_INT},
 
 	OPTS_NULL
 };
-
-const int optslen = sizeof(optstbl) / sizeof(optstbl[0]);
+const int optslen = $ARRSZ(optstbl);
 
 const char _usage [] =
 {
@@ -107,7 +137,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"Content-Length: %d" CRLF
 	"Cache-Control: no-cache, max-age=0" CRLF
 	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-	"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__ CRLF
+	"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
 	CRLF},
 
 	plist_fmt [] = {
@@ -125,7 +155,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF
 				"Cache-Control: no-cache, max-age=0" CRLF
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__
+				"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__
 				CRLF CRLF },
 
 	ans_hls[] = {	"HTTP/1.1 200 OK" CRLF
@@ -137,7 +167,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF
 				"Cache-Control: no-cache, max-age=0" CRLF
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-				"Server: StarLet-TV/Peer-Agent/X.53/Build at " __DATE__ " " __TIME__
+				"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__
 				CRLF CRLF};
 
 
@@ -150,8 +180,8 @@ int	exit_flag, 			/* Global 'stop working' flag			*/
 					/* An I/O size alignet to MPEG TS packet size	*/
 #define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
 #define	IOBUFCNT	(512+1024)	/* A total number of buffers			*/
-#define	RETRYCOUNT	13		/* Initial retry count			*/
-#define	IOTMO		((55*1000)/RETRYCOUNT)	/* I/O timeout in milliseconds			*/
+#define	RETRYCOUNT	13		/* Initial retry count				*/
+#define	IOTMO		(1 + (55/RETRYCOUNT))/* I/O timeout in seconds			*/
 #define	MAXDEVIATION	120		/* A maximum deviation of the sequence number	*/
 
 
@@ -169,6 +199,11 @@ QUEUE	free_bufs = QUEUE_INITIALIZER,
 pthread_cond_t	start_reading_sign,
 		start_sending_sign;
 
+
+char	sema_name [NAME_MAX];
+sem_t	*sema_hnd;
+
+
 /*
  * Output usage syntax
  */
@@ -177,10 +212,6 @@ int usage ()
 	puts(_usage);
 	return STS$K_WARN;
 }
-
-
-
-
 
 /*
 **  Description:
@@ -267,7 +298,7 @@ struct pollfd pfd = {sd, POLLIN, 0};
 */
 static inline int __sendw	(
 		int	sd,
-		void	*buf,
+		char	*buf,
 		int	 bufsz
 			)
 
@@ -287,27 +318,29 @@ time_t	now, etime;
 		 * Wait ready socket or error
 		*/
 		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
-			{
-			$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
-			break;
-			}
-
-//		$IFTRACE(trace, __TFAC__ "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
-//			sd, status,  pfd.revents, pfd.events, (status < 0) ? errno : 0);
+			return	$LOG(STS$K_FATAL, "[#%d] CID=%d : poll() -> %d, errno = %d", sd, cid, status, errno);
 
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
 			break;
 
+		/* Unexpected events ?!			*/
+		if ( pfd.revents & (~POLLOUT) )
+			return	$LOG(STS$K_FATAL, "[#%d] CID=%d : poll() -> %d, .revents = %08x(%08x), errno = %d",
+					sd, cid, status, pfd.revents, pfd.events, errno);
+
+		/* No needed event at all ?!		*/
 		if ( !(pfd.revents & POLLOUT) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : poll(), .revents = %08x(%08x)",
-						sd, cid, pfd.revents, pfd.events);
+			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : poll() -> %d, .revents = %08x(%08x), errno = %d",
+						sd, cid, status, pfd.revents, pfd.events, errno);
 			continue;
 			}
 
 		if ( len == (status = send(sd, cp, len, 0)) )
 			return	STS$K_SUCCESS;
+		else if ( !status )
+			continue;
 
 		if ( status < 0 )
 			break;
@@ -317,10 +350,8 @@ time_t	now, etime;
 		}
 
 
-
-	return	$LOG(STS$K_FATAL, "[#%d] CID=%d : Sending %d (rest %d) octets (tmo=%d), errno = %d", sd, cid, bufsz, len, etime - now, errno);
-
-
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Sending %d (rest %d) octets (tmo=%d), status = %d, errno = %d",
+			sd, cid, bufsz, len, etime - now, status, errno);
 }
 
 /*
@@ -620,11 +651,10 @@ struct  dirent *dent;
 char    fname[NAME_MAX], fname2[NAME_MAX] = {0}, FileMask[NAME_MAX];
 FILE    *inpf;
 struct stat	sb, __sb2 = {0};
-int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
+int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event), fseq = 0;
 char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
-unsigned fseq = 0;
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&vcache));
 
@@ -634,7 +664,7 @@ unsigned fseq = 0;
 	if ( (fd = inotify_init()) == -1 )
 		return	$LOG(exit_flag = STS$K_FATAL, "[#%d] CID=%d : inotify_init(), errno = %d", clnt_sd, cid, errno);
 
-	if ( (wd = inotify_add_watch(fd, $ASCPTR(&vcache), /*IN_CREATE | IN_MOVED_TO |*/ IN_CLOSE_WRITE)) == -1 )
+	if ( (wd = inotify_add_watch(fd, $ASCPTR(&vcache), /*IN_CREATE | IN_MOVED_TO |*/ IN_MODIFY)) == -1 )
 		return	$LOG(exit_flag = STS$K_FATAL, "[#%d] CID=%d : inotify_add_watch() failure -> %d", clnt_sd, cid, errno);
 
 	pfd.fd = fd;
@@ -689,7 +719,7 @@ unsigned fseq = 0;
 		if ( !(1 & xmit_stream_file(inpf, fname)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
 
-		close(inpf);
+		fclose(inpf);
 		}
 	else	{
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
@@ -812,11 +842,11 @@ struct  dirent *dent;
 char    fname[NAME_MAX], fname2[NAME_MAX] = {0}, FileMask[NAME_MAX];
 FILE    *inpf;
 struct stat	sb, __sb2 = {0};
-int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event);
+int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event), fseq = 0;
 char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
-unsigned fseq = 0;
+
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&vcache));
 
@@ -881,7 +911,7 @@ unsigned fseq = 0;
 		if ( !(1 & read_stream_file(inpf, fname)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
 
-		close(inpf);
+		fclose(inpf);
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Transferring '%s' finished", clnt_sd, cid, fname);
 		}
 	else	{
@@ -1076,12 +1106,14 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 	if ( (status = pthread_cond_signal(&start_reading_sign)) )
 		$LOG(STS$K_FATAL, "[#%d] CID=%d : pthread_cond_signal() -> %d", clnt_sd, cid, status);
 
-	return $LOG(STS$K_INFO, "[#%d] CID=%d : Streaming thread has been stopped, %d octets sent", clnt_sd, cid, bcnt);
+	return exit_flag = $LOG(STS$K_INFO, "[#%d] CID=%d : Streaming thread has been stopped, %d octets sent", clnt_sd, cid, bcnt);
 }
 
 
 void	sig_handler (int signo)
 {
+	int	status;
+
 	if ( signo == SIGUSR1 )
 		{
 		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
@@ -1090,6 +1122,9 @@ void	sig_handler (int signo)
 	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
 		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
 	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+
+	if ( status = sem_close(sema_hnd) )
+		$LOG(STS$K_ERROR, "Close %s -> %d, errno = %d", sema_name, status, errno);
 
 	exit(signo);
 }
@@ -1104,10 +1139,28 @@ int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
 
-char	sema_name [NAME_MAX];
-sem_t	*sema_hnd;
-
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+
+	/*
+	 * Process command line arguments
+	 */
+	__starlet$getparams(argc, argv, optstbl);
+
+	/*
+	 * Log file name generation
+	*/
+	if ( $ASCLEN(&logfile) )
+		{
+		char	buf[1024];
+
+		sprintf(buf, $ASCPTR(&logfile), __MODULE__, getpid ());
+
+		__starlet$setlogfile(buf);
+		}
+
+	__starlet$showparams(optstbl);
+
+	delay	= $RANGE(delay, 2, 17);
 
 	/*
 	 * Establishning a signals handler
@@ -1123,13 +1176,6 @@ sem_t	*sema_hnd;
 	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 
-
-	/*
-	 * Process command line arguments
-	 */
-	__starlet$getparams(argc, argv, optstbl);
-	__starlet$showparams(optstbl);
-
 	/**
 	*/
 	sprintf(sema_name, "/StarLet-TV-CID=%d", cid);
@@ -1137,12 +1183,10 @@ sem_t	*sema_hnd;
 	if ( !(sema_hnd = sem_open(sema_name, O_CREAT)) )
 		return	$LOG(STS$K_ERROR, "Create %s, errno = %d", sema_name, errno);
 
-
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Started, sema = %s/%08x", clnt_sd, cid, sema_name, sema_hnd);
 
-
 	/*
-	 * Experimental feature:  try to allocate a big buffer for sendind data and small buffer for received
+	 * Allocate a big buffer for sendind data and small buffer for received
 	 */
 	{
 	int	val;
@@ -1163,7 +1207,7 @@ sem_t	*sema_hnd;
 		{
 		if ( 0 > setsockopt(clnt_sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_RCVBUF, %d octets), errno = %d", clnt_sd, cid, status, errno);
-		else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d ->%d bytes", val, status);
+		else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d -> %d octets", clnt_sd, cid, val, status);
 		}
 	}
 
@@ -1220,9 +1264,16 @@ sem_t	*sema_hnd;
 			}
 		}
 
+
 	/* Looping ... waiting for something ... */
 	while ( !exit_flag && ((idle_flag++)  < 60) )
+		{
 		for (i = 3; i = sleep(i); );
+
+		/* Rewind logfile ... */
+		__starlet$rewindlogfile(logsize);
+		}
+
 
 	exit_flag = exit_flag ? exit_flag : SS$_NORMAL;
 

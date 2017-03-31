@@ -1,4 +1,6 @@
 #define	__MODULE__	"STM-HYPER"
+#define	__REVISION__	"X.54"
+
 
 /*
  * ++
@@ -42,6 +44,11 @@
  *				changed cast of configuration params;
  *
  *	23-FEB-2017	RRL	Fixed a bug in the qi_auth(), added a logic to prevent bumping the Hypervisor by request and transiting it to the QI.
+ 
+ *				added functionality to support options: /LOGFILE, /LOGSIZE, /BIND, /CONFIG;
+ *				added peerid code to designate MIPS32 platform; 
+ *				added routine to purge semaphores in the /dev/shm/;
+ *
  * --
  */
 
@@ -149,7 +156,7 @@ const char http_ans [][512] = {
 	"Cache-Control: max-age=1209600" CRLF
 	"Connection: keep-alive" CRLF
 	"Content-Type: text/xml"  CRLF
-	"Server: StarLet-TV PA/Snake Oil/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
+	"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
 	"<?xml version=\"1.0\"?>" CRLF
 	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
@@ -167,13 +174,17 @@ const size_t http_ans_sz = $ARRSZ(http_ans);
  * Global configuration parameters
  */
 int		port = 6689,		/* Main port to accept request to PeerAgent		*/
-		iotmo = 5;		/* An I/O timout of network operations			*/
+		iotmo = 5;		/* An I/O timeout of network operations			*/
 
 					/* A host address for RPC communication			*/
 ASC		qiaddrs = {$ASCINI("50.7.141.10,185.74.220.78")},
 		vcache = {0},		/* A directory root to keep accumulated files		*/
 		pass = {$ASCINI("KuC1w0n")},
-		speer_id = {0};		/* Bit Torrent's Peer Id				*/
+		speer_id = {0},		/* Bit Torrent's Peer Id				*/
+		cfgfile = {0},		/* A name of the config file				*/
+		logfile = {$ASCINI("")},/* Log file name					*/
+					/* A default local socket name				*/
+		bindto = {$ASCINI("0.0.0.0:6689")};
 
 					/* A host address for RPC communication			*/
 //		pipe_name = {$ASCINI("/tmp/dwnldr-pipe")};
@@ -183,16 +194,17 @@ int		keep = 67,		/* A time to keep torrent / *.dat files in seconds	*/
 		port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
 		time_update = 7,	/* Interval for update torrent files on RPC		*/
 		delay = 7,		/* Delay in seconds before start streaming		*/
-		uid = 999;
+		uid = 999,
+		logsize = 0;
 
 OPTS optstbl [] =
 {
-		{$ASCINI("config"),	NULL,	0,				OPTS$K_CONF},
+		{$ASCINI("config"),	&cfgfile,sizeof(cfgfile.sts),		OPTS$K_CONF},
 		{$ASCINI("uid"),	&uid, 0,				OPTS$K_INT},
 		{$ASCINI("pass"),	&pass, sizeof(pass.sts),		OPTS$K_PWD},
 
-		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
-		{$ASCINI("host"),	&qiaddrs, sizeof(qiaddrs.sts),		OPTS$K_STR},
+		{$ASCINI("bind"),	&bindto, sizeof(bindto.sts),		OPTS$K_STR},
+		{$ASCINI("qi"),		&qiaddrs, sizeof(qiaddrs.sts),		OPTS$K_STR},
 		{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),		OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
@@ -200,6 +212,9 @@ OPTS optstbl [] =
 		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
 		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
 		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
+
+		{$ASCINI("logfile"),	&logfile, sizeof(logfile.sts),		OPTS$K_STR},
+		{$ASCINI("logsize"),	&logsize,	0,			OPTS$K_INT},
 
 		OPTS_NULL		/* Options list terminator		*/
 };
@@ -388,12 +403,12 @@ int	create_and_listen	(
 {
 struct sockaddr_in local;       /* server socket address structure  */
 int on = 1;
+char	lia[512] = {0}, lpn[32] = {0};
 
 	/*
 	 * Create an TCP socket and checking that creation is success,
 	 *	otherwise return bad status and save error code
-	 */
-	if ( ( *sd = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
+	 */	if ( ( *sd = socket(AF_INET, SOCK_STREAM, 0) ) == -1 )
 		return $LOG(STS$K_FATAL, "socket() -> %d, errno = %d", *sd, errno);
 
 	if ( setsockopt(*sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1 )
@@ -411,6 +426,17 @@ int on = 1;
 	local.sin_family = AF_INET;
 	local.sin_addr.s_addr = INADDR_ANY;
 	local.sin_port = htons(port);
+
+	if ( sscanf($ASCPTR(&bindto), "%256[^:\n]:%8[0-9]", lia, lpn) )
+		{
+		if ( ! (port = atoi(lpn)) )
+			port = 6689;
+
+		inet_aton(lia, &local.sin_addr.s_addr);
+		}
+
+
+	$LOG(STS$K_INFO, "[#%d] Init listener on  %s:%d ...", *sd, inet_ntoa(local.sin_addr), ntohs(local.sin_port));
 
 	/*
 	 * Trying to bind created TCP socket to specific port
@@ -431,7 +457,7 @@ int on = 1;
 		return $LOG(STS$K_FATAL, "listen(%d, %d) -> %d", *sd, MAXCONNQLEN, errno);
 		}
 
-	return $LOG(STS$K_SUCCESS, "Start listening sd = %d, port %d", *sd, port);
+	return $LOG(STS$K_SUCCESS, "[#%d] Start listening on %s:%d", *sd, inet_ntoa(local.sin_addr), ntohs(local.sin_port));
 }
 
 
@@ -574,8 +600,7 @@ int status = STS$K_SUCCESS, len;
 int	start_downloader_process	(void)
 {
 int	lsd[2], i, status;
-char	args[16][NAME_MAX], *argv[16];
-extern char **environ;
+char	args[16][NAME_MAX];
 pid_t	pid;
 
 	/* Sanity check : STM-Downloader process has been started ?	*/
@@ -600,7 +625,7 @@ pid_t	pid;
 	switch ( pid = fork() )
 		{
 		case -1:
-			return $LOG(STS$K_FATAL, "Forking Downloader failure -> %d", errno);
+			return $LOG(STS$K_FATAL, "Forking Downloader, errno = %d", errno);
 
 		case 0:
 			{
@@ -614,48 +639,27 @@ pid_t	pid;
 			sprintf(args[3], "-keep=%d", keep);
 			sprintf(args[4], "%s", trace ? "-trace" : "");
 			sprintf(args[5], "-time_update=%d", time_update);
-			sprintf(args[i = 6], "-peer_id=%.*s", $ASC(&speer_id));
+			sprintf(args[6], "-config=%.*s", $ASC(&cfgfile));
+			sprintf(args[i = 7], "-peer_id=%.*s", $ASC(&speer_id));
 
-			if ( status = execl(args[0], args[0], args[1], args[2], args[3], args[4], args[5], args[6], NULL) )
+			if ( status = execl(args[0], args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], NULL) )
 				return $LOG(STS$K_FATAL, "execl(%s,...)-> %d, errno = %d", args[0], status, errno);
 			}
+
+			break;
+
 			/* Main branch */
 		default:
-			$LOG(STS$K_SUCCESS, "%s was started with PID = %d, pipe_fd = %d <- %d", args[0], pid, lsd[0], lsd[1]);
+			$LOG(STS$K_SUCCESS, "%s" __PATH_SEPARATOR_S "%s was started with PID = %d, pipe_fd = %d -> %d",
+				exe_path, stm_dldr, pid, lsd[0], lsd[1]);
 		}
-
-#if	0
-	/* Prepare arguments for STM-Downloader */
-	memset(args, 0, sizeof(args));
-	memset(argv, 0, sizeof(argv));
-
-	sprintf(args[i = 0], "%s" __PATH_SEPARATOR_S "%s", exe_path, stm_dldr);
-	sprintf(args[1], "-dir=%.*s", $ASC(&vcache));
-	sprintf(args[2], "-pipe_fd=%d", lsd[1]);
-	sprintf(args[3], "-keep=%d", keep);
-	sprintf(args[4], "%s", trace ? "-trace" : "");
-	sprintf(args[5], "-time_update=%d", time_update);
-	sprintf(args[i = 6], "-peer_id=%.*s", $ASC(&speer_id));
-
-	/* Initialize the argv[]		*/
-	for ( status = 0; status < i; status++)
-		argv[status] = args[status];
-
-	if ( status = posix_spawn(&pid, args[0], NULL, NULL, argv, environ) )
-		{
-		close(lsd[0]);
-		return $LOG(STS$K_FATAL, "posix_spawn(%s) -> %d, errno = %d", args, status, errno);
-		}
-
-#endif
-
 
 
 	/* first SD is our , the second - Downloader's			*/
 	stm_dldr_ctl = lsd[0];
 	stm_dldr_pid = pid;
 
-	return	$LOG(STS$K_SUCCESS, "STM-Downloader has been started, PID = %d, pipe_fd = %d -> %d", stm_dldr_pid, stm_dldr_ctl, lsd[1]);
+	return	STS$K_SUCCESS;
 }
 
 /*
@@ -678,7 +682,7 @@ pid_t	pid;
  */
 void *	downloader_monitor	(void *arg)
 {
-int status = STS$K_SUCCESS, pind, cid, i;
+int status = STS$K_SUCCESS, cid, i;
 time_t	stime = 0, etime;
 CID	*cidp;
 
@@ -704,12 +708,14 @@ CID	*cidp;
 			if ( status = kill(stm_dldr_pid, SIGKILL) )
 				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", stm_dldr_pid, status, errno);
 			}
+#if	0
 		else if ( stime && ((stime + 7200) < time(&etime)))
 			{
 			$LOG(STS$K_INFO, "STM-Downloader run time is expired, killing.");
 			if ( status = kill(stm_dldr_pid, SIGKILL) )
 				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", stm_dldr_pid, status, errno);
 			}
+#endif
 		else	continue;
 
 
@@ -722,7 +728,7 @@ CID	*cidp;
 		/*
 		 * Send all active CIDs via Named Pipe to Downloader
 		 */
-		for (i = 0, cidp = cids_tbl; i < cids_cnt; i++, cidp++)
+		for (cid = i = 0, cidp = cids_tbl; i < cids_cnt; i++, cidp++)
 			{
 			if ( cid == cidp->cid )
 				continue;
@@ -783,7 +789,7 @@ int	status, i;
 		/* STM-agent branch (entry point) */
 		case 0:
 			{
-			char args[7][255]; /* "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"; */
+			char args[16][NAME_MAX]; /* "../../build/build-STM-Agent-Desktop-Debug/./STM-Agent"; */
 
 			prctl(PR_SET_NAME, stm_agnt);
 
@@ -798,8 +804,11 @@ int	status, i;
 			sprintf(args[3], "-dir=%.*s", $ASC(&vcache));
 			sprintf(args[4], "%s", trace ? "-trace" : "");
 			sprintf(args[5], "%s", agent_type == REQ$K_HLS ? "-hls" : "");
+			sprintf(args[6], "-delay=%d", delay);
+			sprintf(args[7], "-config=%.*s", $ASC(&cfgfile));
 
-			if ( status = execl(args[0], args[0], args[1], args[2], args[3], args[4], args[5], NULL) )
+
+			if ( status = execl(args[0], args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], NULL) )
 				return $LOG(STS$K_FATAL, "execl(%s,...)-> %d, errno = %d", args[0], status, errno);
 			}
 			/* Main branch */
@@ -810,9 +819,6 @@ int	status, i;
 
 	return STS$K_SUCCESS;
 }
-
-
-
 
 
 /*
@@ -898,7 +904,7 @@ char tmp[255], *ptr, param[255];
 	 *	...<param_name>="<param_value>"...
 	 *	...<param_name>=%22<param_value>%22...
 	 */
-	sscanf(buf, "GET /%*16[^?]?%255[^\n ]", &tmp);
+	sscanf(buf, "GET /%*16[^?\n]?%255[^\n ]", &tmp);
 	for (i = 0; i < PARAMS_COUNT; i++)
 		{
 		if ( !(ptr = strstr(tmp, $ASCPTR(&params[i].name))) )
@@ -1114,14 +1120,20 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int qi_req (int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
+int	qi_req	(
+	int	chan,
+	int	cid,
+	unsigned req_type,
+	ASC *	vtid,
+	ASC *	udata
+		)
 {
 int status = 0;
 STMQR_PDU pdu;
 unsigned _cid = htonl(cid);
 ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
-		{STMQR$ATTR_VTID, $ASCLEN(&vtid), $ASCPTR(&vtid)},
-		{STMQR$ATTR_UDATA, $ASCLEN(&udata), $ASCPTR(&udata)},
+		{STMQR$ATTR_VTID, $ASCLEN(vtid), $ASCPTR(vtid)},
+		{STMQR$ATTR_UDATA, $ASCLEN(udata), $ASCPTR(udata)},
 		$ILENULL};
 
 	/*
@@ -1179,6 +1191,37 @@ int	status;
 	return	STS$K_SUCCESS;
 }
 #endif
+/**
+ * @brief sem_clenaup - scan and remove OS semaphores in the /dev/shm/ for *StarLet-TV-CID*.
+ *
+ * @return
+ */
+int	sem_clenaup	(void)
+{
+int	status;
+DIR     *dir;
+struct  dirent *dent;
+
+	if ( !(dir = opendir("/dev/shm/")) )
+		return	$LOG(STS$K_WARN, "opendir(%s), errno = %d", "/dev/shm/", errno);
+
+	/* Looking for a latest stream file for the <CID> */
+	while ( dent = readdir(dir) )
+		{
+		/*
+		 * Skip unrelated files ...
+		 */
+		if ( !(1 & __starlet$pattern_match(dent->d_name, "*StarLet-TV-CID=*")) )
+			continue;
+
+		if ( status = sem_unlink(dent->d_name + strlen("sem.")) )
+			$LOG(STS$K_FATAL, "sem_unlink(%s) -> %d, errno = %d", dent->d_name, status, errno);
+		}
+
+	closedir(dir);
+
+	return	SS$_NORMAL;
+}
 
 /*
  *++
@@ -1197,14 +1240,13 @@ int	status;
  *
  *--
  */
-int main(int argc, char* argv[])
+int	main	(int argc, char* argv[])
 {
 int sock, clnt_sd = 0, i, status = 0, qi_sd, ___delay = 0;
 struct sigaction act;			/* struct for redefine signal handler   */
 struct sockaddr_in remote;		/* client socket address structure      */
 socklen_t len;				/* length of address structure           */
 char	buf[1024], *tmp;
-pid_t	pid;
 pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 CID	cid_info;
 
@@ -1214,7 +1256,21 @@ CID	cid_info;
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	/*
+	 * Log file name generation
+	*/
+	if ( $ASCLEN(&logfile) )
+		{
+		sprintf(buf, $ASCPTR(&logfile), __MODULE__, getpid ());
+
+		__starlet$setlogfile(buf);
+		}
+
 	__starlet$showparams(optstbl);
+
+	/* Remove has been created semaphores	*/
+	sem_clenaup ();
 
 	/*
 	 * Register own signal handler for receiving SIGCHLD signal form STM-Downloader and STM-Agents
@@ -1259,9 +1315,13 @@ CID	cid_info;
 	{
 	unsigned	r[2];
 	for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
-	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMU", r[0], r[1]);
-	}
 
+#ifdef	_MIPS_ARCH
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMM", r[0], r[1]);
+#else
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMU", r[0], r[1]);
+#endif
+	}
 
 	/*
 	 * Start downloader process
@@ -1286,6 +1346,9 @@ CID	cid_info;
 	 */
 	for (len = sizeof(remote), ___delay = 0; !exit_flag ; len = sizeof(remote))
 		{
+		/* Rewind logfile ... */
+		__starlet$rewindlogfile(logsize);
+
 		memset(&req, 0, sizeof(req));
 
 		/*
@@ -1324,7 +1387,7 @@ CID	cid_info;
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(clnt_sd, HTTP_401);
 				}
-			else if ( !(1 & (qi_req(qi_sd, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata))) )
+			else if ( !(1 & (qi_req(qi_sd, req.cid, STMQR$REQ_LINKUID, &req.vtid, &req.udata))) )
 				{
 				$LOG(STS$K_ERROR, "Error Link UID for CID=%d", req.cid);
 				send_ans(clnt_sd, HTTP_500);
@@ -1357,7 +1420,7 @@ CID	cid_info;
 			send_ans(clnt_sd, HTTP_401);
 			continue;
 			}
-		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata)) )
+		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, &req.vtid, &req.udata)) )
 			{
 			$LOG(STS$K_ERROR, "Start CID=%d", req.cid);
 

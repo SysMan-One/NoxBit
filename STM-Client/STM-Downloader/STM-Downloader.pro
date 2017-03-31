@@ -17,15 +17,28 @@ HEADERS += \
     ../../STM-QInfo2/STM-QInfo.h
 
 
+
+
+#
+#Essential for MIPSel
+#
+
+#INCLUDEPATH +=	/noxbit/mipsel/include/
+#LIBS	+= -L/noxbit/mipsel/lib/
+#QMAKE_CXXFLAGS += -std=c++11 -std=gnu++11
+#QMAKE_CXXFLAGS	+= -mips32
+
 LIBS		+= -pthread
+#LIBS		+= -static -static-libgcc -ltorrent -lboost_system  -lssl -lcrypto -ldl
+
+LIBS		+= -static -static-libgcc -ltorrent-rasterbar -lboost_system  -lssl -lcrypto -ldl
+
 
 CONFIG(debug, debug|release) {
 	DEFINES		+= _DEBUG=1 __TRACE__=1
+	CONFIG		+= -static
 
-	LIBS		+= -lssl -lcrypto -lboost_system -ltorrent-rasterbar
 } else {
 	DEFINES		+= _DEBUG=1 __TRACE__=1
-
 	CONFIG		+= -static
-	LIBS		+= -static -static-libgcc -lboost_system -ltorrent-rasterbar -lssl -lcrypto -ldl
 }

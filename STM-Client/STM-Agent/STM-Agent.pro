@@ -4,14 +4,15 @@ CONFIG -= app_bundle
 CONFIG -= qt
 CONFIG += debug_and_release
 
+
+INCLUDEPATH += ../../
+
 SOURCES += \
     STM-agent.c \
     ../../StarLet.c
 
 HEADERS += \
     ../../StarLet.h
-
-INCLUDEPATH += ../../
 
 LIBS	+= -pthread
 

@@ -19,6 +19,13 @@ INCLUDEPATH += ../../STM-QInfo2/
 
 LIBS	+= -pthread
 
+#
+#Essential for MIPSel
+#
+INCLUDEPATH +=	/noxbit/mipsel/include/
+LIBS	+= -L/noxbit/mipsel/lib/
+
+
 CONFIG (debug, debug|release) {
 	DEFINES	+=_DEBUG=1 __TRACE__=1
 	LIBS	+= -lssl -lcrypto

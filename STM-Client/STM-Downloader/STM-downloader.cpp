@@ -1,4 +1,6 @@
 #define	__MODULE__	"STM-DWNLD"
+#define	__REVISION__	"X.54"
+
 
 /*
  *++
@@ -59,8 +61,14 @@
  *
  *	17-FEB-2017	RRL	Fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
  *
- *	22-FEB-2017	RRL	Added handling of the EACCES/sem_open in the purge_torrents () to preventerrnously stoping
+ *	22-FEB-2017	RRL	Added handling of the EACCES/sem_open in the purge_torrents () to prevent errnously stoping
  *				downloading of the CID.
+ *
+ *	31-MAR-2017	RRL	Added __REVISION__ module's attribute;
+ *				increment revision level to X.54;
+ *				added functionality to support options: /LOGFILE, /LOGSIZE, /UPRATE, /DOWNRATE,
+ *				/MAXPEERS;
+ *				added peerid code to designate MIPS32 platform;
  *--
  */
 
@@ -86,6 +94,7 @@
  * libTorrent
  */
 #include	"libtorrent/session.hpp"
+#include	"libtorrent/session_settings.hpp"
 #include	"libtorrent/error_code.hpp"
 #include	"libtorrent/peer_info.hpp"
 
@@ -106,7 +115,8 @@ ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC com
 	vcache = {$ASCINI("/tmp/vcache")},		/* A directory root to keep accumulated files	*/
 					/* Name of Named Pipe				*/
 	pass = {$ASCINI("KuC1w0n")},
-	speer_id = {0};		/* Bit Torrent's Peer Id				*/
+	speer_id = {0},		/* Bit Torrent's Peer Id				*/
+	logfile = {0};		/* Log file name					*/
 
 int	stm_dldr_ctl,
 	keep = 120,		/* A time to keep torrent and *.dat files in seconds	*/
@@ -114,7 +124,9 @@ int	stm_dldr_ctl,
 	port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
 	port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
 	time_update = 5,	/* An interval of request for TI on QI			*/
-	uid = 999;
+	uid = 999,
+	logsize = 0,
+	uprate = 0, downrate = 0, maxpeers = 0;
 
 
 OPTS optstbl [] =
@@ -123,7 +135,6 @@ OPTS optstbl [] =
 	{$ASCINI("uid"),	&uid, 0,				OPTS$K_INT},
 	{$ASCINI("pass"),	&pass, sizeof(pass.sts),		OPTS$K_PWD},
 
-	{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
 	{$ASCINI("dir"),	&vcache,	sizeof(vcache.sts),	OPTS$K_STR},
 	{$ASCINI("pipe_fd"),	&stm_dldr_ctl,	0,			OPTS$K_INT},
 	{$ASCINI("keep"),	&keep,		0,			OPTS$K_INT},
@@ -132,6 +143,13 @@ OPTS optstbl [] =
 	{$ASCINI("port_max"),	&port_max,	0,			OPTS$K_INT},
 	{$ASCINI("time_update"),&time_update,	0,			OPTS$K_INT},
 	{$ASCINI("peer_id"),	&speer_id,	sizeof(speer_id.sts),	OPTS$K_STR},
+
+	{$ASCINI("logfile"),	&logfile, sizeof(logfile.sts),		OPTS$K_STR},
+	{$ASCINI("logsize"),	&logsize,	0,			OPTS$K_INT},
+
+	{$ASCINI("uprate"),	&uprate,	0,			OPTS$K_INT},
+	{$ASCINI("downrate"),	&downrate,	0,			OPTS$K_INT},
+	{$ASCINI("maxpeers"),	&maxpeers,	0,			OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -888,12 +906,25 @@ pthread_t	dwnldr_tid,	/* Downloader thread			*/
 std::deque<alert*> alerts;
 time_t	lasttime = 0, nowtime = 0;
 
-	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Starting ... (built  at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
+
+	/*
+	 * Log file name generation
+	*/
+	if ( $ASCLEN(&logfile) )
+		{
+		char	buf[1024];
+
+		sprintf(buf, $ASCPTR(&logfile), __MODULE__, getpid ());
+
+		__starlet$setlogfile(buf);
+		}
+
 	__starlet$showparams(optstbl);
 
 	/*
@@ -913,32 +944,48 @@ time_t	lasttime = 0, nowtime = 0;
 	/*
 	 * Create libTorent session and start listen
 	 */
-	s.set_alert_mask (alert::error_notification
-		| alert::peer_notification
-		//| alert::port_mapping_notification
-		| alert::storage_notification
-		| alert::tracker_notification
-		| alert::debug_notification
-		| alert::status_notification
-		| alert::progress_notification
-		| alert::ip_block_notification
-		//| alert::performance_warning
-		//| alert::dht_notification
-		//| alert::stats_notification
-		);
+	if ( trace )
+		{
+		s.set_alert_mask (alert::error_notification
+			| alert::peer_notification
+			//| alert::port_mapping_notification
+			//| alert::storage_notification
+			| alert::tracker_notification
+			| alert::debug_notification
+			| alert::status_notification
+			| alert::progress_notification
+			| alert::ip_block_notification
+			//| alert::performance_warning
+			//| alert::dht_notification
+			//| alert::stats_notification
+			);
+		}
+	else	s.set_alert_mask (alert::error_notification);
 
+	/* We don't need consume resources by high latency facilities	*/
 	s.stop_dht();
 	s.stop_lsd ();
+
 	s.start_natpmp ();
 	s.start_upnp ();
 
 	s.listen_on(std::make_pair(port_min, port_max), ec);
 	if ( ec.value() != 0 )
-		return $LOG(STS$K_FATAL, "Error while create libTorrent session : %s", ec.message().c_str());
-
-	$TRACE(__TFAC__ "libTorrent session listening on port: %d", s.listen_port ());
+		return $LOG(STS$K_FATAL, "Error while create P2P session : %s", ec.message().c_str());
+	$LOG( STS$K_SUCCESS, "P2P session start listening on port: %d", s.listen_port ());
 
 	session_settings settings = s.settings();
+
+	/* Configurable limits ...	*/
+	settings.upload_rate_limit = uprate;
+	settings.download_rate_limit = downrate;
+
+	if ( maxpeers )
+		{
+		s.set_max_uploads (maxpeers);
+		s.set_max_connections (maxpeers);
+		s.set_max_half_open_connections (maxpeers);
+		}
 
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
@@ -946,11 +993,10 @@ time_t	lasttime = 0, nowtime = 0;
 	settings.announce_to_all_tiers = true;
 	settings.torrent_connect_boost = 32;
 
-	settings.upload_rate_limit = settings.download_rate_limit = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet-TV PA/Snake Oil/X.53/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV PA/Snake Oil/" __REVISION__ "/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -970,6 +1016,7 @@ time_t	lasttime = 0, nowtime = 0;
 	settings.active_downloads = 16;
 	settings.active_seeds = 2*16;
 	settings.upnp_ignore_nonrouters = false;
+	settings.handshake_timeout = 55;
 
 	s.set_settings(settings);
 
@@ -979,7 +1026,12 @@ time_t	lasttime = 0, nowtime = 0;
 		{
 		unsigned	r[2], i;
 		for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
+
+#ifdef	_MIPS_ARCH
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMM", r[0], r[1]);
+#else
 		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMU", r[0], r[1]);
+#endif
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));
