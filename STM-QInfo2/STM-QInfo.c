@@ -47,6 +47,8 @@
 *				changed logic to handling I/O timeout;
 *
 *	18-FEB-2017	RRL	Fixed incorrect poll's timeout in the ___read_n_bytes()
+*
+*	 4-MAR-2017	RRL	Removed a 'retry count' logic in the ___read_n_bytes();
 *--
 */
 
@@ -541,7 +543,7 @@ int ___read_n_bytes
 			int	bufsz
 			)
 {
-int	status, retrycount = 13, restbytes = bufsz;
+int	status, restbytes = bufsz;
 time_t	now, etime;
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
@@ -556,7 +558,7 @@ struct timeval	tmos = {0, 0};
 	/* Compute an end of I/O operation time	*/
 	etime = tmo + time(&now);
 
-	for ( restbytes = bufsz, retrycount = 13; restbytes && retrycount; retrycount-- )
+	for ( restbytes = bufsz; restbytes; )
 		{
 		/*
 		 * Check firstly that  data has been ready to be fetched
