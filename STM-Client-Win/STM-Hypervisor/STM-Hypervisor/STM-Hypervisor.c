@@ -1,4 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
+#define __REVISION__	"X.54"
 
 
 /*
@@ -21,7 +22,7 @@
  *	25-NOV-2015	ARL	Fully realized child process monitor
  *	27-NOV-2015	ARL	Add getting path of system %TEMP% folder if it exist
  *	27-NOV-2015	ARL	Fixed incorrect index 'i' in child_monitor()
- *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childes from gotten dir
+ *	01-DEC-2015	ARL	Added getting directory of Binary file and launching of childs from gotten dir
  *	08-DEC-2015	ARL	Added creation of Job object for terminating all child process if STM-Hypervisor was stopped/get killed/broken
  *	15-MAR-2016	ARL	Realized starting STM-Movie if user request archive/movie
  *	16-MAR-2016	ARL	Added parsing field 'User-Agent' from every HTTP request
@@ -72,13 +73,17 @@
  *	27-FEB-2017	RRL	Disabled killing the STM-Downloader at regular basis.
  *
  *	14-MAR-2013	RRL	Added display of UID in trace mode;
- * --
  *
+ *	30-MAR-2017	RRL	Added handling of STMQR$ATTR_GOURL, implement a start default browser with URL hass been returned
+ *				within STMQR$ATTR_GOURL attribute;
+ *				changed a qi_req() and cast of some arguments;
  *
- *				
+ *	 4-MAR-2017	RRL	Fixed a bug with incorrect checking of active CIDs in the child_monitor().
+ *				introduced  __REVISION__ module attribute;
  *
  * --
  */
+
 #include	<stdio.h>
 #include	<stdlib.h>
 #include	<WinSock2.h>
@@ -132,13 +137,16 @@ struct __req__
 /*
  * Names of HTTP request params
  */
-#define REQ$K_VERIFY		0	/* Check available of PeerAgent				*/
-#define REQ$K_CROSSDOMAIN	1	/* Flash Player request crossdomain before start	*/
-#define REQ$K_LINK		2	/* Link user NoxBit UID with user Broadcaster UID	*/
-#define REQ$K_STREAM		3	/* Request content as TV stream				*/
-#define REQ$K_MOVIE		4	/* Request content as movie or TV archive		*/
-#define REQ$K_HLS		5	/* Request HLS						*/
-#define REQ$K_MAX		6
+enum	{
+	REQ$K_VERIFY,			/* Check available of PeerAgent				*/
+	REQ$K_CROSSDOMAIN,		/* Flash Player request crossdomain before start	*/
+	REQ$K_LINK,			/* Link user NoxBit UID with user Broadcaster UID	*/
+	REQ$K_STREAM,			/* Request content as TV stream				*/
+	REQ$K_MOVIE,			/* Request content as movie or TV archive		*/
+	REQ$K_HLS,			/* Request HLS						*/
+	REQ$K_MAX
+} HTTP_Requests;
+
 const ASC reqs[REQ$K_MAX] =
 {
 	$ASCINI("verify"),
@@ -184,7 +192,7 @@ const char http_ans [][512] = {
 	"Cache-Control: max-age=1209600" CRLF 
 	"Connection: keep-alive" CRLF
 	"Content-Type: text/xml"  CRLF
-	"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
+	"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
 	"<?xml version=\"1.0\"?>" CRLF
 	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
@@ -203,11 +211,16 @@ const size_t http_ans_sz = $ARRSZ(http_ans);
  * Global configuration parameters
  */
 const char	svc_name [] = "NoxBit STM-Hypervisor";
+
+						/* A pipe name to send data to the STM-Tray		*/
+const char	tray_pipe_name []  = {"\\\\.\\pipe\\tray-pipe"};
+
+
 						/* A host address for RPC communication			*/
 ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
 		vcache = {0},			/* A directory root to keep accumulated files		*/			
 						/* A host address for RPC communication			*/
-		pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
+		dldr_pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 		speer_id = {0};			/* Bit Torrent's Peer Id				*/
 
 
@@ -224,7 +237,7 @@ OPTS optstbl [] =
 		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
 		{$ASCINI("host"),	&host, sizeof(host.sts),		OPTS$K_STR},
 		{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),		OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&pipe_name, sizeof(pipe_name.sts),	OPTS$K_STR},
+		{$ASCINI("dldr_pipe_name"),	&dldr_pipe_name, sizeof(dldr_pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
 		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
@@ -250,7 +263,7 @@ const char _usage [] =
 	"		-keep		- time to keep files before delete\n"
 	"		-trace		- additional tracing\n"
 	"		-time_update	- interval in seconds for update stream-files\n\n"
-//	"		-pipe_name	- for internal use\n"
+//	"		-dldr_pipe_name	- for internal use\n"
 	"		-port_min	- bottom border of range ports for download-engine\n"
 	"		-port_max	- top border of range ports for download-engine\n"
 	"example:	-port=6689\n"
@@ -279,7 +292,8 @@ const int cid_sz = sizeof(CID);
  */
 DWORD	stm_dldr_pid;				/* Pid of process					*/
 HANDLE	stm_dldr_hnd,				/* Handle of process					*/
-	stm_dldr_ctl;				/* Named Pipe Handle					*/	
+	stm_dldr_ctl,				/* Named Pipe Handle					*/
+	stm_tray_hnd;				/* A hand of the STM-Tray's pipe			*/
 
 CRITICAL_SECTION        crsec_dloader,		/* Synchronize monitor and main thread			*/
 			proc_hnd_lock;
@@ -443,7 +457,7 @@ char dwnld_path[MAX_PATH];
 	 * Create named pipe for sending content_id`s to STM-Downloader
 	 */		
 	if ( (stm_dldr_ctl = CreateNamedPipe(
-		(LPCSTR)&pipe_name.sts[0], 	// pipe name 
+		(LPCSTR)&dldr_pipe_name.sts[0], 	// pipe name 
 		PIPE_ACCESS_OUTBOUND,			// only write access 
 		PIPE_TYPE_MESSAGE |			// message type pipe 
 		PIPE_READMODE_MESSAGE |			// message-read mode 
@@ -454,17 +468,17 @@ char dwnld_path[MAX_PATH];
 		10000,					// client time-out 
 		NULL))					// default security attribute 
 		== INVALID_HANDLE_VALUE )
-		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&pipe_name), GetLastError());
+		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", $ASC(&dldr_pipe_name), GetLastError());
 
-	$IFTRACE(trace, __TFAC__ "Named pipe '%.*s' is created", $ASC(&pipe_name));
+	$IFTRACE(trace, __TFAC__ "Named pipe '%.*s' is created", $ASC(&dldr_pipe_name));
 
 	/*
 	 * Prepare command line arguments
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", exe_path);
 
-	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -pipe_name=%.*s -keep=%d -time_update=%d -peer_id=%.*s", 
-			$ASC(&vcache), $ASC(&pipe_name), keep, time_update, $ASC(&speer_id) );
+	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -dldr_pipe_name=%.*s -keep=%d -time_update=%d -peer_id=%.*s", 
+			$ASC(&vcache), $ASC(&dldr_pipe_name), keep, time_update, $ASC(&speer_id) );
 
 	if ( trace )
 		len += sprintf(&args[len], " -trace");
@@ -512,7 +526,7 @@ char dwnld_path[MAX_PATH];
 			&& (status != ERROR_PIPE_LISTENING) )
 	{
 		CloseHandle(stm_dldr_ctl);
-		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&pipe_name), GetLastError());
+		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&dldr_pipe_name), GetLastError());
 	}
 
 	return $LOG(STS$K_SUCCESS, "Downloader connected to Hypervisor");
@@ -547,7 +561,7 @@ CID	*cidp, oldcid;
 	$LOG(STS$K_SUCCESS, "Child processes monitor was started");
 
 	while ( !exit_flag )
-	{
+		{
 		/* 
 		 * Wait for any child process is stopped
 		 */
@@ -557,30 +571,14 @@ CID	*cidp, oldcid;
 			continue;
 			}
 		else if ( status == WAIT_TIMEOUT )
-			{
-			/*
-			 * Kill Downloader for prevent memory leak
-			 */
-
-#if	0
-			if ( DloaderKillTime >= 7200 )
-				{
-				$LOG(STS$K_INFO, "Kill Downloader on timeout (%d > 7200)", DloaderKillTime);
-				TerminateProcess(proc_hnd[0], STS$K_SUCCESS);
-				DloaderKillTime = 0;
-				}
-			else	DloaderKillTime++;
-#endif
-
 			continue;	
-			}
 
 		pind = status;
 
 		$IFTRACE(trace, __TFAC__ "Object's index returned = %d", status);
 
 		if ( pind >= cids_cnt )
-			$LOG(STS$K_FATAL, "Object's index (%d) is out of maximum (%d)", status,cids_cnt);
+			$LOG(STS$K_FATAL, "Object's index (%d) is out of maximum (%d)", status, cids_cnt);
 
 		EnterCriticalSection(&proc_hnd_lock);
 
@@ -617,12 +615,12 @@ CID	*cidp, oldcid;
 			/*
 			 * Send all active CIDs via Named Pipe to Downloader
 			 */
-			for (i = 1, cidp = &cids_tbl[1]; i < cids_cnt; i++, cidp++)
+			for (cidp = &cids_tbl[i = 1]; i <= cids_cnt; i++, cidp++)
 				{
 				if ( cid == cidp->cid )
 					continue;
 
-				$LOG(STS$K_INFO, "Send 'start downloading' CID=%d (%d bytes)", cidp->cid, cid_sz);
+				$LOG(STS$K_INFO, "[%d/%d] Send 'start downloading' CID=%d (%d bytes)", i, cids_cnt, cidp->cid, cid_sz);
 
 				EnterCriticalSection(&crsec_dloader);
 				WriteFile(stm_dldr_ctl, &(*cidp), cid_sz, &status, NULL);
@@ -637,6 +635,11 @@ CID	*cidp, oldcid;
 			}	
 		else	{/* One of STM-Agents/STM-Movies stopped */
 			$LOG(STS$K_INFO, "STM-Agent/STM-Movie has stopped, PID = %d", GetProcessId(proc_hnd[pind]));
+
+			for ( cidp = &cids_tbl[i = 1]; i < cids_cnt; i++, cidp++)
+				$IFTRACE(trace, __TFAC__  "[%d/%d] handle=%d (PID=%d), CID=%d, state = %d", 
+					i, cids_cnt, proc_hnd[i], GetProcessId(proc_hnd[i]), cidp->cid, cidp->state);
+
 
 			cidp = &cids_tbl[pind];
 			oldcid = *cidp;
@@ -655,7 +658,9 @@ CID	*cidp, oldcid;
 			/*
 			* If no more agents associated with CID - send 'stop downloading'
 			*/
-			for ( i = 1, status = 0, cidp = cids_tbl; (i < cids_cnt) && (status = (cid - cidp->cid)); i++, cidp++);
+			for ( status = 0, cidp = &cids_tbl[i = 1]; (i < cids_cnt) && (status = (cid == cidp->cid)); i++, cidp++)
+				$IFTRACE(trace, __TFAC__  "[%d/%d] handle=%d (PID=%d), CID=%d, state = %d", 
+					i, cids_cnt, proc_hnd[i], GetProcessId(proc_hnd[i]), cidp->cid, cidp->state);
 
 			if ( !status )
 				{
@@ -677,6 +682,7 @@ CID	*cidp, oldcid;
 					}
 				}		
 	  		}
+
 		LeaveCriticalSection(&proc_hnd_lock);
 		}	
 		
@@ -1081,11 +1087,12 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *	Send specific request to QI info server
  *
  *  INPUT:
- *	chan[in]	-	QI socket descriptor 
- *	cid[in]		-	target cid
- *	req_type[in]	-	type of sending request (LINK/START etc)
- *	vtid[in]	-	video player ID
- *	udata[in]	-	specific parameter
+ *	chan[in]	- QI socket descriptor 
+ *	cid[in]		- target cid
+ *	req_type[in]	- type of sending request (LINK/START etc)
+ *	vtid[in]	- VideoTerminal ID
+ *	udata[in]	- specific parameter
+ *	gourl		- An URL to be gor with default browser
  *
  *  OUTPUT:
  *	NONE
@@ -1095,16 +1102,24 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int qi_req (int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
+int	qi_req	(
+	int	chan,
+	int	cid,
+	unsigned req_type,
+	ASC *	vtid,
+	ASC  *	udata,
+	ASC *	gourl
+		)
 {
 int status = 0;
+unsigned short len = 0;
 STMQR_PDU pdu;
 unsigned _cid = htonl(cid);
 ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
-		{STMQR$ATTR_VTID, $ASCLEN(&vtid), $ASCPTR(&vtid)},
-		{STMQR$ATTR_UDATA, $ASCLEN(&udata), $ASCPTR(&udata)},
-		$ILENULL};
+		{STMQR$ATTR_VTID, $ASCLEN(vtid), $ASCPTR(vtid)},
+		{STMQR$ATTR_UDATA, $ASCLEN(udata), $ASCPTR(udata)},
 
+		$ILENULL};
 
 	Sleep(1000);	/* Try to reduce a rate of requests	*/
 
@@ -1123,6 +1138,17 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	
+	/*
+	** Is there Go-URL attribute ?
+	*/
+	if ( gourl )
+		{
+		ILE3  in [] = {	{STMQR$ATTR_GOURL, ASC$K_SZ, $ASCPTR(gourl), &len}, $ILENULL};
+
+		if ( !(1 & (status = _stmqr$pdu2ile(&pdu, in))) )
+			$ASCLEN(gourl) = (unsigned char) len;
+		}
+
 	return pdu.code;
 }
 
@@ -1248,8 +1274,9 @@ HANDLE	monitor_tid, hProc, hMutex;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
 CID	cid_info;
+ASC	gourl = {0};
 
-	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
+	$LOG(STS$K_INFO, "Starting ... (" __ARCH__ "/" __REVISION__ "/built  at "__DATE__ " " __TIME__ ")");
 
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, svc_name)) )
@@ -1306,6 +1333,15 @@ CID	cid_info;
 	 */
 	InitializeCriticalSection(&crsec_dloader);	
 	InitializeCriticalSection(&proc_hnd_lock);	
+
+	/*
+	 * Create pipe to send data to the STM-Tray
+	 */		
+	if ( INVALID_HANDLE_VALUE == (stm_tray_hnd = CreateNamedPipe( (LPCSTR)&tray_pipe_name, 
+		PIPE_ACCESS_OUTBOUND, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, BUFSIZE, BUFSIZE, 10 * 1000, NULL)) )
+		$LOG(STS$K_ERROR, "Named pipe '%s' creation failed : %d", tray_pipe_name, GetLastError());
+	else	$IFTRACE(trace, __TFAC__ "Named pipe 's' is created", tray_pipe_name);
+
 
 	/*
 	 * Get Path for current module
@@ -1404,7 +1440,7 @@ CID	cid_info;
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(clnt_sd, HTTP_401);
 				}					
-			else if ( !(1 & (qi_req(qi_sd, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata))) )
+			else if ( !(1 & (qi_req(qi_sd, req.cid, STMQR$REQ_LINKUID, &req.vtid, &req.udata, NULL))) )
 				{
 				$LOG(STS$K_ERROR, "Error Link UID for CID=%d", req.cid);
 				send_ans(clnt_sd, HTTP_500);
@@ -1437,7 +1473,7 @@ CID	cid_info;
 			send_ans(clnt_sd, HTTP_401);
 			continue;
 			}
-		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata)) )
+		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, &req.vtid, &req.udata, &gourl)) )
 			{
 			$LOG(STS$K_INFO, "Error Start CID=%d", req.cid);
 
