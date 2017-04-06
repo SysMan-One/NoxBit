@@ -18,14 +18,14 @@
  *	STM-Downloader	<options list>
  *	options:	-host
  *			-dir
- *			-pipe_name
+ *			-dldr_pipe_name
  *			-keep
  *			-trace
  *			-port_min
  *			-port_max
  *			-time_update
  *
- *	-host=192.168.2.238  -dir=C:\Temp\torrent -pipe_name=\\.\pipe\dwnldr-pipe -keep=300 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
+ *	-host=192.168.2.238  -dir=C:\Temp\torrent -dldr_pipe_name=\\.\pipe\dwnldr-pipe -keep=300 -trace=1 -port_min=7881 -port_max=7889 -time_update=5
  *
  *	      185.74.220.78
  *
@@ -78,7 +78,9 @@
  *
  *	17-FEB-2017	RRL	Fixed a connection bug has been introduced uninitialized addr/sport variables in the qi_auth();
  *	
- *	20-FEB-2017	RRL	Added some more diagnostic messages.			
+ *	20-FEB-2017	RRL	Added some more diagnostic messages.
+ *
+ *	 6-APR-2017	RRL	Hardcoded name of named pipe;
  *
  *--
  */
@@ -126,11 +128,12 @@
 /*
  * Declarations for use command line arguments
  */					
+					/* Name of Named Pipe					*/
+const char dldr_pipe_name []  = {"\\\\.\\pipe\\dwnldr-pipe"};
+
 					/* A host address for RPC communication			*/
 ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	
 	vcache = {$ASCINI(".\\vcache")},/* A directory root to keep accumulated files		*/
-					/* Name of Named Pipe					*/
-	pipe_name = {$ASCINI("\\\\.\\pipe\\dwnldr-pipe")},
 	speer_id = {0};			/* Bit Torrent's Peer Id				*/
 
 
@@ -145,7 +148,7 @@ OPTS optstbl [] =
 {
 		{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
 		{$ASCINI("dir"),	&vcache,	sizeof(vcache.sts),	OPTS$K_STR},
-		{$ASCINI("pipe_name"),	&pipe_name,	sizeof(pipe_name.sts),	OPTS$K_STR},
+//		{$ASCINI("dldr_pipe_name"),	&dldr_pipe_name,	sizeof(dldr_pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace,	0,				OPTS$K_OPT},
 		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
@@ -922,10 +925,10 @@ CID	cid = {0};
 	/*
 	 * Open named pipe for get new Content Id
 	 */
-	if ( (hPipe = CreateFile($ASCPTR(&pipe_name), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", $ASC(&pipe_name), GetLastError());
+	if ( (hPipe = CreateFile(dldr_pipe_name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %d", dldr_pipe_name, GetLastError());
 
-	$IFTRACE(trace, __TFAC__ "Named pipe '%.*s' is opened", $ASC(&pipe_name));	
+	$IFTRACE(trace, __TFAC__ "Named pipe '%s' is opened", dldr_pipe_name);	
 
 	/*
 	 * Initialize WSA

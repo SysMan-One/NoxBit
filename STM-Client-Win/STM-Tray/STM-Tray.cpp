@@ -1,3 +1,5 @@
+#define	__MODULE__	"STM-TRAY"
+
 /*
 **++
 **  Abstract: STM-Tray Control Program - is supposed to be started by STM-Service process at first time to
@@ -22,19 +24,24 @@
 **	17-MAR-2017	RRL	Moved actual validation and credentials updating to external;
 **				removed or disabled unused stuff;
 **				added message box "You already have the latest version of NoxBit".
+**	18-MAR-2017	RRL	Correct exit from "Set UID, Password" dialog when do not need change anything.
+**
+**	 6-APR-2017	RRL	Added show as tray notification of messages incoming from STM-processes through named pipe.
 **
 **--
 */
 
+#define _WIN32_IE 0x0501
+
 #include	"stdafx.h"
 #include	"STM-Tray.h"
 #include	<stdio.h>
-//#include	<openssl/sha.h> 
 
 #include	"StarLet.h"
 
 #define	MAX_LOADSTRING		100
 #define	WM_USER_SHELLICON	WM_USER + 1
+#define WM_USER_SHOWBALOON	WM_USER + 135
 
 // Global Variables:
 HINSTANCE hInst;				// current instance
@@ -44,6 +51,9 @@ TCHAR	szTitle[MAX_LOADSTRING],		// The title bar text
 	szWindowClass[MAX_LOADSTRING],		// the main window class name
 	szApplicationToolTip[MAX_LOADSTRING];	// the main window class name
 BOOL bDisable = FALSE;				// keep application state
+
+HWND hWnd;
+
 
 // Forward declarations of functions included in this code module:
 ATOM			MyRegisterClass(HINSTANCE hInstance);
@@ -60,12 +70,14 @@ int	restart = 0;		/* Global restart flag	*/
 const char	svc_name [] = "NoxBitService",
 		mtx_name [] = "Global\\STM-Tray.exe",
 		svc_mtx_name [] = "Global\\NoxBit STM-Service",
-		trace_mtx_name [] = "Global\\NoxBit Trace=ON";
+		trace_mtx_name [] = "Global\\NoxBit Trace=ON",
+		tray_pipe_name []  = "\\\\.\\pipe\\tray-pipe";	/* A pipe to receive messages from STM-	*/
 
-
-HANDLE	log_handle = NULL;
+HANDLE	log_handle = NULL,
+	tray_pipe_hnd;		/* A hand of the STM-Tray's pipe			*/
 
 #define	TIMEOUT	(7 * 1000)
+#define	BUFSIZE	1024		/* Size of buffer in Named Pipe				*/
 
 /*
  * Which registry key in HKLM should we get config info from?
@@ -97,7 +109,7 @@ DWORD	type = 0,
 **
 **  Input:
 **
-**	prog:	an programm name, path to executable and so on ...
+**	prog:	an program name, path to executable and so on ...
 **	arg:	a string with arguments
 **	waitflag: a flag to wait when child will ben end
 **	rc:	an exit/return code of the has been started child
@@ -263,6 +275,136 @@ SERVICE_STATUS service_status;
 }
 
 
+
+
+
+/*
+void	show_baloon	(
+	const char* info_title,
+	const char* info
+			)
+{
+	NOTIFYICONDATA nid;
+	nid.cbSize = sizeof(NOTIFYICONDATA);
+	nid.hWnd = GetSafeHwnd();
+	nid.uID = 0;
+	nid.uFlags = NIF_INFO;
+	nid.dwInfoFlags = NIIF_INFO;
+	if (info_title && strlen(info_title) < sizeof(nid.szInfoTitle))
+		strcpy(nid.szInfoTitle, info_title);
+	else
+		*nid.szInfoTitle = 0;
+	if (info && strlen(info) < sizeof(nid.szInfo))
+		strcpy(nid.szInfo, info);
+	else
+		*nid.szInfo = 0;
+	nid.uTimeout = 10;
+	Shell_NotifyIcon(NIM_MODIFY, &nid);
+}
+*/
+
+/*
+*   Description: read data from the pipe, display tray notification.
+*
+*
+*/
+DWORD	show_baloon	(
+		TCHAR* szInfoTitle,
+		TCHAR* szInfo
+			)
+{
+NOTIFYICONDATA Nim;
+DWORD status, buflen;
+char	buf[BUFSIZE];
+
+	/* read data from the pipe */
+	if ( !(status = ReadFile(tray_pipe_hnd, &buf, sizeof(buf), &buflen, NULL)) )		
+		$LOG(STS$K_FATAL, "Reading from Named Pipe failure : %d", status = GetLastError());
+
+	DisconnectNamedPipe(tray_pipe_hnd);
+
+	memset(&Nim, 0, sizeof(Nim) );
+
+	if ( szInfoTitle && szInfo )
+		{
+		lstrcpy(Nim.szInfoTitle, szInfoTitle);
+		lstrcpy(Nim.szInfo, szInfo);
+		}
+	else	{
+		strcpy(Nim.szInfoTitle, _T("NoxBit"));
+		strncpy(Nim.szInfo, buf, buflen);
+		}
+
+	Nim.uTimeout = 500;
+	Nim.cbSize = sizeof(NOTIFYICONDATA);
+	Nim.hWnd = hWnd;     
+	Nim.uID = 0;
+	Nim.dwInfoFlags = Nim.uFlags = NIF_INFO;
+
+	Nim.hIcon = LoadIcon(hInst, MAKEINTRESOURCE(IDI_SMALL) );
+	lstrcpy(Nim.szTip, _T("NoxBit messaging") );
+
+	Shell_NotifyIcon(NIM_ADD, &Nim);
+	Sleep(3 * 1000);
+	Shell_NotifyIcon(NIM_DELETE, &Nim);
+
+	return	SS$_NORMAL;
+}
+
+
+
+/*
+*
+*  Description: Initalize a pipe to accept messages, watching messages and posting WM_USER_SHOWBALOON.
+*
+*  Input:	NONE
+*  Output:	NONE
+*
+*  Returns:	Condition status.
+*
+*/
+DWORD WINAPI	pipe_reader (void *arg)
+{
+UNREFERENCED_PARAMETER(arg);
+DWORD status = 0;
+
+	/*
+	* Open named pipe for get new Content Id
+	*/
+	/*
+	 * Create named pipe for sending content_id`s to STM-Downloader
+	 */		
+	if ( (tray_pipe_hnd = CreateNamedPipe(tray_pipe_name, PIPE_ACCESS_INBOUND, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+			33, BUFSIZE, BUFSIZE, 3*1000, NULL)) == INVALID_HANDLE_VALUE )
+		return $LOG(STS$K_FATAL, "Named pipe '%.*s' creation failed : %d", tray_pipe_name, status = GetLastError());
+
+#if 0
+	if ( (tray_pipe_hnd = CreateFile(tray_pipe_name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%.*s' : %d", tray_pipe_name, status = GetLastError());
+#endif
+
+	/*
+	** Main loop: wait for ready data to be read from the  pipe, generate WM_USER_SHOWBALOON
+	*/
+	for (status = 0; ; status = 0 )
+		{
+		if ( ConnectNamedPipe(tray_pipe_hnd, NULL) )
+			{
+			if ( PeekNamedPipe(tray_pipe_hnd, NULL, 0, NULL, &status, NULL) && status )
+				PostMessage(hWnd, WM_USER_SHOWBALOON, 0 , 0);
+			}
+
+		Sleep ( 300 );
+		}
+
+	return	SS$_NORMAL;
+}
+
+
+
+/*
+**
+*/
 int APIENTRY _tWinMain	(
 		HINSTANCE hInstance, 
                 HINSTANCE hPrevInstance, 
@@ -275,9 +417,8 @@ UNREFERENCED_PARAMETER(lpCmdLine);
 MSG	msg;
 HACCEL	hAccelTable;
 char	buf[MAX_PATH + 1], *cp;
-HANDLE	hMutex;
+HANDLE	hMutex, pipe_reader_tid;
 int	status;
-
 
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, mtx_name)) )
@@ -287,7 +428,6 @@ int	status;
 		CloseHandle(hMutex);
 		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", mtx_name, GetLastError());
 		}
-
 
 	/* Get a path where we has been executed	*/
 	GetModuleFileName(0, buf, MAX_PATH);
@@ -300,12 +440,12 @@ int	status;
 	strcpy(buf, "C:\\Program Files\\NoxBit");
 
 	/* Log file ...					*/
-	if ( (cp = getenv("TEMP")) || (cp = getenv("TMP")) )
+	if ( (cp = getenv("USERPROFILE")) )
 		{
 		strcpy(log_fspec, cp);
-		strcat(log_fspec, "\\STM-Tray.log");
+		strcat(log_fspec, "\\NoxBit-PeerAgent.log");
 		}
-	else	strcpy(log_fspec, "%TEMP%\\STM-Tray.log");
+	else	strcpy(log_fspec, "%USERPROFILE%\\NoxBit-PeerAgent.log");
 
 	status = __starlet$setlogfile(log_fspec);
 #endif
@@ -328,10 +468,17 @@ int	status;
 
 	hAccelTable = LoadAccelerators(hInstance, MAKEINTRESOURCE(IDC_STMTRAY));
 
-	// Main message loop:
-	while (GetMessage(&msg, NULL, 0, 0))
+
+	/* Start thread to watching messages from STM-processes being sent to the STM-Try pipe */
+	if ( (pipe_reader_tid = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE) pipe_reader, NULL, 0, NULL)) == NULL )
+		return $LOG(STS$K_FATAL, "Starting process monitor failure : %d", GetLastError());
+
+	/*
+	** Main message loop
+	*/
+	while ( GetMessage(&msg, NULL, 0, 0) )
 		{
-		if (!TranslateAccelerator(msg.hwnd, hAccelTable, &msg))
+		if ( !TranslateAccelerator(msg.hwnd, hAccelTable, &msg) )
 			{
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
@@ -389,7 +536,6 @@ WNDCLASSEX wcex;
 //
 BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 {
-HWND hWnd;
 HICON hMainIcon;
 
 	hInst = hInstance; // Store instance handle in our global variable
@@ -404,11 +550,11 @@ HICON hMainIcon;
 
 	hMainIcon = LoadIcon(hInstance, (LPCTSTR)MAKEINTRESOURCE(IDI_STMTRAY)); 
 
-	nidApp.cbSize	= sizeof(NOTIFYICONDATA); // sizeof the struct in bytes 
-	nidApp.hWnd	= (HWND) hWnd;		//handle of the window which will process this app. messages 
-	nidApp.uID	= IDI_STMTRAY;		//ID of the icon that willl appear in the system tray 
-	nidApp.uFlags	= NIF_ICON | NIF_MESSAGE | NIF_TIP; //ORing of all the flags 
-	nidApp.hIcon	= hMainIcon;		// handle of the Icon to be displayed, obtained from LoadIcon 
+	nidApp.cbSize	= sizeof(NOTIFYICONDATA); /* sizeof the struct in bytes	*/
+	nidApp.hWnd	= (HWND) hWnd;		/* handle of the window which will process this app. messages	*/
+	nidApp.uID	= IDI_STMTRAY;		/* ID of the icon that will appear in the system tray		*/
+	nidApp.uFlags	= NIF_ICON | NIF_MESSAGE | NIF_TIP; /* ORing of all the flags				*/
+	nidApp.hIcon	= hMainIcon;		/* handle of the Icon to be displayed, obtained from LoadIcon	*/
 	nidApp.uCallbackMessage = WM_USER_SHELLICON; 
 
 	LoadString(hInstance, IDS_APPTOOLTIP, nidApp.szTip, MAX_LOADSTRING);
@@ -418,8 +564,9 @@ HICON hMainIcon;
 	return TRUE;
 }
 
-void Init()
+void	Init()
 {
+	
 	// user defined message that will be sent as the notification message to the Window Procedure 
 }
 
@@ -442,65 +589,9 @@ HKEY	stms_key;
 }
 
 
-#if	0
-
 /*
- *++
- *
- *  DESCRIPTION:
- *      Update Account information in Registry
- *
- *  INPUT:
- *      uid[in]	- UID of user
- *	pwd[in] - SHA1(uid + password)
- *
- *  OUTPUT:
- *	NONE
- *
- *  RETURN VALUE:
- *	Status code (See StarLet.h -> Logging facility (STS$K codes)
- *
- *--
- */
-int update_acc_info(int uid, char* pwd)
-{
-HKEY stms_key;
-int	status = 0;
-DWORD key_len;
-
-	/*
-	 * Open Registry key for set UID and password 
-	 */
-	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
-	
-	/*
-	 * Set UID
-	 */
-	key_len = sizeof(uid); 
-	if ( (status = RegSetValueEx(stms_key, REG_UID, 0, REG_DWORD, (LPBYTE)&uid, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-	}
-
-	/*
-	 * Set PWD
-	 */
-	key_len = SHA_DIGEST_LENGTH*2; 
-	if ( (status = RegSetValueEx(stms_key, REG_PWD, 0, REG_SZ, (LPBYTE)pwd, key_len)) != ERROR_SUCCESS )			
-	{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' -> %d", GetLastError());
-	}
-
-	RegCloseKey(stms_key);
-
-	return STS$K_SUCCESS;	
-}
-#endif
-
-// Message handler for about box.
+** Description: Message handler for Set UID, Password
+*/
 INT_PTR CALLBACK ModLogin(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
 UNREFERENCED_PARAMETER(lParam);
@@ -567,6 +658,7 @@ HKEY	stms_key;
 					sprintf(cmdline, "\"%s\" -auth -login=%.*s -pass=%.*s", update_path, ulen, buf, plen, pass);
 					_do_exec(update_path, cmdline, 1, &status);
 					}
+				else	status = 1;
 
 				if ( !(restart = (1 & status)) )
 					break;
@@ -574,14 +666,12 @@ HKEY	stms_key;
 				EndDialog(hDlg, LOWORD(wParam));
 				return (INT_PTR) TRUE;
 				}
-
-			
-
   			break;
 		}
 
 	return (INT_PTR)FALSE;
 }
+
 
 
 //
@@ -606,7 +696,7 @@ HANDLE	hMutex = NULL;
 	switch (message)
 		{
 		case WM_USER_SHELLICON: 
-			// systray msg callback 
+			/* systray msg callback	*/
 			switch(LOWORD(lParam)) 
 				{   
 				case WM_RBUTTONDOWN: 
@@ -659,6 +749,7 @@ HANDLE	hMutex = NULL;
 
 				}
 			break;
+
 		case WM_COMMAND:
 			wmId    = LOWORD(wParam);
 			wmEvent = HIWORD(wParam);
@@ -740,12 +831,23 @@ HANDLE	hMutex = NULL;
 				}
 			break;
 
+		case WM_USER_SHOWBALOON:
+			show_baloon( NULL, NULL);
+
 			/*
-		case WM_PAINT:
 			hdc = BeginPaint(hWnd, &ps);
 			// TODO: Add any drawing code here...
 			EndPaint(hWnd, &ps);
 			break;*/
+			break;
+
+		case WM_PAINT:
+			/*
+			hdc = BeginPaint(hWnd, &ps);
+			// TODO: Add any drawing code here...
+			EndPaint(hWnd, &ps);
+			break;*/
+			break;
 
 		case WM_DESTROY:
 			PostQuitMessage(0);

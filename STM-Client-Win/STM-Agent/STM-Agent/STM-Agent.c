@@ -64,6 +64,8 @@
  *				
  *	 1-MAR-2017	RRL	Changed size of buffers to reorganize I/O.
  *
+ *	 6-APR-2017	RRL	Added log2tray() routine to performs sending messages to the STM-Tray.
+ *
  * --
  */
 
@@ -94,6 +96,9 @@
 /* MPEGDEFS.H	*/
 #define MPEG2TS$K_SYNCBYTE	0x47
 #define MPEG2TS$K_PKTSZ		188
+
+/* A pipe name to send data to the STM-Tray		*/
+const char	tray_pipe_name []  = {"\\\\.\\pipe\\tray-pipe"};
 
 /* Global configuration parameters  */
 ASC		vcache = {$ASCINI("%TEMP\\vcache")};/* A directory to keep accumulated files	*/
@@ -192,6 +197,7 @@ int	exit_flag, 				/* Global 'stop working' flag			*/
 #define	RETRYCOUNT	13			/* Initial retry count			*/
 #define	IOTMO		((55*1000)/RETRYCOUNT)	/* I/O timeout in milliseconds			*/
 #define	MAXDEVIATION	120			/* A maximum deviation of the sequence number	*/
+#define BUFSIZE		1024			/* Size of buffer in Named Pipe				*/
 
 struct _stm_buf					/* One item of Stream buffer			*/
 {
@@ -211,6 +217,7 @@ CONDITION_VARIABLE	start_reading_sign,
 CRITICAL_SECTION	read_crsec,
 			send_crsec;
 
+
 /*
  * Output usage syntax
  */
@@ -219,6 +226,57 @@ int usage (void)
 	puts(_usage);
 	return STS$K_WARN;
 }
+
+
+
+/*
+ *++
+ *  Description: format a message string and send it over name pipe to the STM-Tray process.
+ *
+ * Input:
+ *	fmt:	A format string
+ *	...	Format string arguments
+ * Output:
+ *	NONE
+ * Return:
+ *	NONE
+ *
+ *--
+ */
+
+int	log2tray	(
+	const char *	fmt,
+			...
+			)
+{
+va_list arglist;
+char	out[BUFSIZE];
+unsigned olen = 0, status;
+HANDLE	stm_tray_hnd = INVALID_HANDLE_VALUE;
+
+	/* Format variable part of string line	*/
+	va_start (arglist, fmt);
+	olen += vsnprintf(out, sizeof(out), fmt, arglist);
+	va_end (arglist);
+
+	/* Add NUL-char at end of record	*/
+	out[olen++] = '\0';
+
+	/* Open pipe, write message to pipe, close pipe	*/
+	if ( (stm_tray_hnd = CreateFile(tray_pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
+		return $LOG(STS$K_FATAL, "Open  '%s' : %d", tray_pipe_name, status = GetLastError());
+
+	if ( !WriteFile(stm_tray_hnd, out, olen, &status, NULL) )
+		status = $LOG(STS$K_FATAL, "Write to  #%d/'%s' : %d", stm_tray_hnd, tray_pipe_name, status = GetLastError());
+	else	status = SS$_NORMAL;
+
+	CloseHandle(stm_tray_hnd);
+
+	$IFTRACE(trace, "Sent : '%.*s' , %d octets", status, out, status);
+
+	return	status;
+}
+
 
 
 int	send_playlist	(
@@ -1121,6 +1179,7 @@ HANDLE	sema_hnd;
 	 */
 	if ( WSAStartup(MAKEWORD(2, 2), &WsaData) != NO_ERROR )
 		return $LOG(STS$K_FATAL, "[#%d] CID=%d : WSAStartup(2.2), errno = %d", clnt_sd, cid, GetLastError());
+
 
 	if ( hls )
 		{
