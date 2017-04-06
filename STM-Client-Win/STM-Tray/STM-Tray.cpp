@@ -41,7 +41,7 @@
 
 #define	MAX_LOADSTRING		100
 #define	WM_USER_SHELLICON	WM_USER + 1
-#define WM_USER_SHOWBALOON	WM_USER + 135
+#define WM_USER_SHOWBALLOON	WM_USER + 135
 
 // Global Variables:
 HINSTANCE hInst;				// current instance
@@ -308,7 +308,7 @@ void	show_baloon	(
 *
 *
 */
-DWORD	show_baloon	(
+DWORD	show_balloon	(
 		TCHAR* szInfoTitle,
 		TCHAR* szInfo
 			)
@@ -331,7 +331,7 @@ char	buf[BUFSIZE];
 		lstrcpy(Nim.szInfo, szInfo);
 		}
 	else	{
-		strcpy(Nim.szInfoTitle, _T("NoxBit"));
+		//strcpy(Nim.szInfoTitle, _T("NoxBit"));
 		strncpy(Nim.szInfo, buf, buflen);
 		}
 
@@ -391,7 +391,7 @@ DWORD status = 0;
 		if ( ConnectNamedPipe(tray_pipe_hnd, NULL) )
 			{
 			if ( PeekNamedPipe(tray_pipe_hnd, NULL, 0, NULL, &status, NULL) && status )
-				PostMessage(hWnd, WM_USER_SHOWBALOON, 0 , 0);
+				PostMessage(hWnd, WM_USER_SHOWBALLOON, 0 , 0);
 			}
 
 		Sleep ( 300 );
@@ -831,8 +831,8 @@ HANDLE	hMutex = NULL;
 				}
 			break;
 
-		case WM_USER_SHOWBALOON:
-			show_baloon( NULL, NULL);
+		case WM_USER_SHOWBALLOON:
+			show_balloon( NULL, NULL);
 
 			/*
 			hdc = BeginPaint(hWnd, &ps);
