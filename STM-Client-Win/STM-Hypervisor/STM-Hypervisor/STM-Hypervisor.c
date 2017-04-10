@@ -79,7 +79,8 @@
  *	 6-APR-2017	RRL	Added log2tray() routine to performs sending message to be show as tray notofication;
  *				hardcoded pipe name for downloader;
  *
- *	 10-APR-2017	RRL	Added some more diagnostics messages to be show at tray.
+ *	 10-APR-2017	RRL	Added some more diagnostics messages to be show at tray;
+ *				mode log2tray("Stopped") to a couple line upper;
  * --
  */
 
@@ -1596,6 +1597,8 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		closesocket(clnt_sd);
 		}
 
+	log2tray("NoxBit PeerAgent stopped");
+
 	WaitForSingleObject(monitor_tid, 5000);
 
 	CloseHandle(stm_dldr_ctl);
@@ -1605,8 +1608,6 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 
 	DeleteCriticalSection(&crsec_dloader);
 	DeleteCriticalSection(&proc_hnd_lock);
-
-	log2tray("NoxBit PeerAgent stopped");
 
 	ExitProcess(exit_flag);
 }

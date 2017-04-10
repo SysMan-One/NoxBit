@@ -29,6 +29,7 @@
 **	 6-APR-2017	RRL	Added show as tray notification of messages incoming from STM-processes through named pipe.
 **
 **	10-APR-2017	RRL	Replaced display messages MessageBox() with show_ballon();
+**				changed show_balloon() to use existen nidApp.
 **--
 */
 
@@ -262,9 +263,7 @@ SERVICE_STATUS service_status;
 	if ( !ControlService(Service, SERVICE_CONTROL_STOP, &service_status) )
 		$LOG(STS$K_FATAL, "ControlService(SERVICE_CONTROL_STOP, %s) -> %d", svc_name, GetLastError());
 
-
 	Sleep(3 * 1000);
-
 
 	if ( !StartService(Service, 0, 0) )
 		$LOG(STS$K_FATAL, "StartService(%s, 0, 0) -> %d", svc_name, GetLastError());
@@ -285,16 +284,16 @@ DWORD	show_balloon	(
 		TCHAR* szInfo
 			)
 {
-NOTIFYICONDATA NIM;
+//NOTIFYICONDATA NIM;
 DWORD status, buflen = 0;
 char	buf[BUFSIZE];
 
-	memset(&NIM, 0, sizeof(NIM) );
+	//memset(&NIM, 0, sizeof(NIM) );
 
 	if ( szInfoTitle && szInfo )
 		{
-		lstrcpy(NIM.szInfoTitle, szInfoTitle);
-		lstrcpy(NIM.szInfo, szInfo);
+		//lstrcpy(NIM.szInfoTitle, szInfoTitle);
+		lstrcpy(nidApp.szInfo, szInfo);
 		}
 	else	{
 		/* read data from the pipe */
@@ -304,22 +303,25 @@ char	buf[BUFSIZE];
 		DisconnectNamedPipe(tray_pipe_hnd);
 
 		//strcpy(Nim.szInfoTitle, _T("NoxBit"));
-		strncpy(NIM.szInfo, buf, buflen);
+		strncpy(nidApp.szInfo, buf, buflen);
 		}
 
-	NIM.uTimeout = 500;
-	NIM.cbSize = sizeof(NOTIFYICONDATA);
-	NIM.hWnd = hWnd;     
-	NIM.uID = 0;
-	NIM.dwInfoFlags = NIIF_INFO | NIIF_USER;
-	NIM.uFlags = NIF_INFO | NIF_ICON;
+	nidApp.uTimeout = 3500;
 
-	NIM.hIcon = LoadIcon(hInst, MAKEINTRESOURCE(IDI_SMALL) );
-	lstrcpy(NIM.szTip, _T("NoxBit messaging") );
+	//nidApp.cbSize = sizeof(NOTIFYICONDATA);
+	//nidApp.hWnd = hWnd;     
+	//nidApp.uID = 0;
+	nidApp.dwInfoFlags = NIIF_INFO | NIIF_USER;
+	nidApp.uFlags = NIF_INFO | NIF_ICON;
 
-	Shell_NotifyIcon(NIM_ADD, &NIM);
-	Sleep(3500);
-	Shell_NotifyIcon(NIM_DELETE, &NIM);
+	//nidApp.hIcon = LoadIcon(hInst, MAKEINTRESOURCE(IDI_SMALL) );
+	//lstrcpy(NIM.szTip, _T("NoxBit messaging") );
+
+	Shell_NotifyIcon(NIM_MODIFY, &nidApp);
+
+	//Shell_NotifyIcon(NIM_ADD, &NIM);
+	//Sleep(3500);
+	//Shell_NotifyIcon(NIM_DELETE, &NIM);
 
 	return	SS$_NORMAL;
 }
