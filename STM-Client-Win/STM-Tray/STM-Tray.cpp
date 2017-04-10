@@ -28,6 +28,7 @@
 **
 **	 6-APR-2017	RRL	Added show as tray notification of messages incoming from STM-processes through named pipe.
 **
+**	10-APR-2017	RRL	Replaced display messages MessageBox() with show_ballon();
 **--
 */
 
@@ -274,35 +275,6 @@ SERVICE_STATUS service_status;
 	return	SS$_NORMAL;
 }
 
-
-
-
-
-/*
-void	show_baloon	(
-	const char* info_title,
-	const char* info
-			)
-{
-	NOTIFYICONDATA nid;
-	nid.cbSize = sizeof(NOTIFYICONDATA);
-	nid.hWnd = GetSafeHwnd();
-	nid.uID = 0;
-	nid.uFlags = NIF_INFO;
-	nid.dwInfoFlags = NIIF_INFO;
-	if (info_title && strlen(info_title) < sizeof(nid.szInfoTitle))
-		strcpy(nid.szInfoTitle, info_title);
-	else
-		*nid.szInfoTitle = 0;
-	if (info && strlen(info) < sizeof(nid.szInfo))
-		strcpy(nid.szInfo, info);
-	else
-		*nid.szInfo = 0;
-	nid.uTimeout = 10;
-	Shell_NotifyIcon(NIM_MODIFY, &nid);
-}
-*/
-
 /*
 *   Description: read data from the pipe, display tray notification.
 *
@@ -313,40 +285,41 @@ DWORD	show_balloon	(
 		TCHAR* szInfo
 			)
 {
-NOTIFYICONDATA Nim;
-DWORD status, buflen;
+NOTIFYICONDATA NIM;
+DWORD status, buflen = 0;
 char	buf[BUFSIZE];
 
-	/* read data from the pipe */
-	if ( !(status = ReadFile(tray_pipe_hnd, &buf, sizeof(buf), &buflen, NULL)) )		
-		$LOG(STS$K_FATAL, "Reading from Named Pipe failure : %d", status = GetLastError());
-
-	DisconnectNamedPipe(tray_pipe_hnd);
-
-	memset(&Nim, 0, sizeof(Nim) );
+	memset(&NIM, 0, sizeof(NIM) );
 
 	if ( szInfoTitle && szInfo )
 		{
-		lstrcpy(Nim.szInfoTitle, szInfoTitle);
-		lstrcpy(Nim.szInfo, szInfo);
+		lstrcpy(NIM.szInfoTitle, szInfoTitle);
+		lstrcpy(NIM.szInfo, szInfo);
 		}
 	else	{
+		/* read data from the pipe */
+		if ( !(status = ReadFile(tray_pipe_hnd, &buf, sizeof(buf), &buflen, NULL)) )		
+			$LOG(STS$K_FATAL, "Reading from Named Pipe failure : %d", status = GetLastError());
+
+		DisconnectNamedPipe(tray_pipe_hnd);
+
 		//strcpy(Nim.szInfoTitle, _T("NoxBit"));
-		strncpy(Nim.szInfo, buf, buflen);
+		strncpy(NIM.szInfo, buf, buflen);
 		}
 
-	Nim.uTimeout = 500;
-	Nim.cbSize = sizeof(NOTIFYICONDATA);
-	Nim.hWnd = hWnd;     
-	Nim.uID = 0;
-	Nim.dwInfoFlags = Nim.uFlags = NIF_INFO;
+	NIM.uTimeout = 500;
+	NIM.cbSize = sizeof(NOTIFYICONDATA);
+	NIM.hWnd = hWnd;     
+	NIM.uID = 0;
+	NIM.dwInfoFlags = NIIF_INFO | NIIF_USER;
+	NIM.uFlags = NIF_INFO | NIF_ICON;
 
-	Nim.hIcon = LoadIcon(hInst, MAKEINTRESOURCE(IDI_SMALL) );
-	lstrcpy(Nim.szTip, _T("NoxBit messaging") );
+	NIM.hIcon = LoadIcon(hInst, MAKEINTRESOURCE(IDI_SMALL) );
+	lstrcpy(NIM.szTip, _T("NoxBit messaging") );
 
-	Shell_NotifyIcon(NIM_ADD, &Nim);
-	Sleep(3 * 1000);
-	Shell_NotifyIcon(NIM_DELETE, &Nim);
+	Shell_NotifyIcon(NIM_ADD, &NIM);
+	Sleep(3500);
+	Shell_NotifyIcon(NIM_DELETE, &NIM);
 
 	return	SS$_NORMAL;
 }
@@ -585,7 +558,8 @@ HKEY	stms_key;
 
 	sprintf(buf, "NoxBit Peer Agent, Version: %.*s", len, sts);
 
-	MessageBox(NULL, _T(buf), _T("About"), MB_OK);
+	//MessageBox(NULL, _T(buf), _T("About"), MB_OK);
+	show_balloon( _T("About"), _T(buf) );
 }
 
 
@@ -777,26 +751,36 @@ HANDLE	hMutex = NULL;
 
 				case IDM_START:
 					_do_start();
-					MessageBox(NULL, _T("NoxBit Peer Agent has been started"), _T("Start"), MB_OK);
+					//MessageBox(NULL, _T("NoxBit Peer Agent has been started"), _T("Start"), MB_OK);
+
+					show_balloon(_T("Start"), _T("Starting NoxBit Peer Agent ...") );
 					break;
 				case IDM_STOP:
 					_do_stop();
-					MessageBox(NULL, _T("NoxBit Peer Agent has been stopped"), _T("Stop"), MB_OK);
+					//MessageBox(NULL, _T("NoxBit Peer Agent has been stopped"), _T("Stop"), MB_OK);
+
+					show_balloon(_T("Stop"), _T("Stoping NoxBit Peer Agent ...") );
 					break;
 
 				case IDM_UPDATE:
 					_do_exec(update_path, NULL, 1, &status);
 					if ( !status )
+						show_balloon(_T("Update"), _T("You already have the latest version of NoxBit") );
+
+					/*
 						MessageBox(NULL,
 							_T("You already have the latest version of NoxBit"),
 							_T("Check for Updates"),
 							MB_OK);
+					*/
 
 					break;
 
 				case IDM_CLEARCACHE:
 					_do_clearcache();
-					MessageBox(NULL, _T("Cache has been cleared"), _T("Clear Cache"), MB_OK);
+					//MessageBox(NULL, _T("Cache has been cleared"), _T("Clear Cache"), MB_OK);
+
+					show_balloon(_T("Stop"), _T("Cache has been cleared") );
 					break;
 
 				case IDM_DISABLE:	/* Set /TRACE=OFF	*/
@@ -805,7 +789,9 @@ HANDLE	hMutex = NULL;
 
 					_do_restart();
 
-					MessageBox(NULL, _T("Tracing has been switched off"), _T("Trace Off"), MB_OK);
+					//MessageBox(NULL, _T("Tracing has been switched off"), _T("Trace Off"), MB_OK);
+
+					show_balloon(_T("Trace"), _T("Tracing has been switched off") );
 					break;
 
 				case IDM_ENABLE:	/* Set /TRACE=ON	*/
@@ -813,12 +799,16 @@ HANDLE	hMutex = NULL;
 						{
 						char sts[255];
 						sprintf(sts, "Error: %d", GetLastError());
-						MessageBox(NULL, _T(sts), _T("Error Trace On"), MB_OK);
+						//MessageBox(NULL, _T(sts), _T("Error Trace On"), MB_OK);
+
+						show_balloon(_T(sts), _T("Error Trace On") );
 						}
 					else	{
 						_do_restart();
 
-						MessageBox(NULL, _T("Tracing has been switched on"), _T("Trace On"), MB_OK);
+						//MessageBox(NULL, _T("Tracing has been switched on"), _T("Trace On"), MB_OK);
+
+						show_balloon(_T("Trace On"), _T("Tracing has been switched on") );
 						}
 					break;
 

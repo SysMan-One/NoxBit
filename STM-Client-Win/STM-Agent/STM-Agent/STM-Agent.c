@@ -66,6 +66,8 @@
  *
  *	 6-APR-2017	RRL	Added log2tray() routine to performs sending messages to the STM-Tray.
  *
+ *	10-APR-2017	RRL	Corrected octets computation.
+ *
  * --
  */
 
@@ -368,7 +370,7 @@ struct _stm_buf	*sbuf = NULL;
 			}
 
 		/*
-		 * Check a data in the buffer for a consecution of zero octets (we don't expect so in the real multimedia stream),
+		 * Check a data in the buffer for a consecutive zero octets (we don't expect so in the real multimedia stream),
 		 * for performance reason  stepping by 4 bytes.
 		 */
 		for (i = MPEG2TS$K_PKTSZ, iptr = (int *) &sbuf->buf[IOREADSZ - i*sizeof(int)]; i && !(*iptr); i--, iptr++);
@@ -377,7 +379,7 @@ struct _stm_buf	*sbuf = NULL;
 			{
 			/* Put ready buffer into the 'ready buffers pool'	*/
 			if ( !(1 & (status = $INSQTAIL(&busy_bufs, sbuf, &i))) )
-				return	exit_flag = status = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to busy buffers pool, status = %08x", clnt_sd, cid, status);
+				return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to busy buffers pool, status = %08x", clnt_sd, cid, status);
 			
 			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/			
 			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
@@ -394,16 +396,16 @@ struct _stm_buf	*sbuf = NULL;
 		 * we have to wait some time and re-read current fragment from file - but no more then RETRYCOUNT times
 		 */
 		if ( ++misscnt > RETRYCOUNT )
-			{
 			return	$LOG(STS$K_ERROR, "[#%d] CID=%d : '%s' - stop reading file after %d attempts (zero-blocks).", clnt_sd, cid, fname, RETRYCOUNT);
-			}
 
 		/*
 		 * Move file pointer back to previous position (before read first buffer),
-		 * wait 0,5 seconds for incomming data from a network ...
+		 * wait 0,5 seconds for incoming data from a network ...
 		 */
 		if ( INVALID_SET_FILE_POINTER == (status = SetFilePointer(hFile, -sbuf->len, 0, FILE_CURRENT)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : SetFilePointer() -> %d, errno = %d", clnt_sd, cid, status, GetLastError());
+
+		bcnt -= sbuf->len;
 
 		$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - waiting %d milliseconds ... (%d/%d)", clnt_sd, cid, fname, IOTMO, misscnt, RETRYCOUNT);
 

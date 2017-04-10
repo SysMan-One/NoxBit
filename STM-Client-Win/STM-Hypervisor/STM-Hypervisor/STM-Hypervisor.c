@@ -79,6 +79,7 @@
  *	 6-APR-2017	RRL	Added log2tray() routine to performs sending message to be show as tray notofication;
  *				hardcoded pipe name for downloader;
  *
+ *	 10-APR-2017	RRL	Added some more diagnostics messages to be show at tray.
  * --
  */
 
@@ -556,7 +557,7 @@ char dwnld_path[MAX_PATH];
 	if ( !AssignProcessToJobObject(hJob, pi.hProcess))
 		{
 		CloseHandle(stm_dldr_ctl);
-		return $LOG(STS$K_FATAL, "AssignProcessToJobObject() -> %d", GetLastError());
+		return $LOG(STS$K_FATAL, "AssignProcessToJobObject(), errno = %d", GetLastError());
 		}
 
 	$LOG(STS$K_SUCCESS, "%s was started with PID = %d, handle=%d/0x%x", 
@@ -565,13 +566,12 @@ char dwnld_path[MAX_PATH];
 	/*
 	 * Wait until STM-Downloader open Named Pipe
 	 */
-	if ( !ConnectNamedPipe(stm_dldr_ctl, NULL)
-			&& ( (status = GetLastError()) != ERROR_PIPE_CONNECTED ) 
+	if ( !ConnectNamedPipe(stm_dldr_ctl, NULL) && ( (status = GetLastError()) != ERROR_PIPE_CONNECTED ) 
 			&& (status != ERROR_PIPE_LISTENING) )
-	{
+		{
 		CloseHandle(stm_dldr_ctl);
-		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%.*s') : %d", $ASC(&dldr_pipe_name), GetLastError());
-	}
+		return $LOG(STS$K_FATAL, "ConnectNamedPipe('%s') : errno = %d", dldr_pipe_name, GetLastError());
+		}
 
 	return $LOG(STS$K_SUCCESS, "Downloader connected to Hypervisor");
 }
@@ -1472,15 +1472,21 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 				{
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(clnt_sd, HTTP_401);
+
+				log2tray("Authentication error, check UID and Password");
 				}					
 			else if ( !(1 & (qi_req(qi_sd, req.cid, STMQR$REQ_LINKUID, &req.vtid, &req.udata, NULL))) )
 				{
 				$LOG(STS$K_ERROR, "Error Link UID for CID=%d", req.cid);
 				send_ans(clnt_sd, HTTP_500);
+
+				log2tray("Error linking UID, contact support");
 				}
 			else	{
 				$IFTRACE(trace, __TFAC__ "Link UID for CID=%d SUCCESS", req.cid);
 				send_ans(clnt_sd, HTTP_200);
+
+				log2tray("UID has been linked successfully");
 				}
 
 			closesocket(qi_sd);
@@ -1515,7 +1521,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 			closesocket(qi_sd);
 			send_ans(clnt_sd, HTTP_403);
 
-			log2tray("CID=%d is not accessible", req.cid );
+			log2tray("CID=%d is not accessible, try later", req.cid );
 			continue;
 			}
 
@@ -1599,6 +1605,8 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 
 	DeleteCriticalSection(&crsec_dloader);
 	DeleteCriticalSection(&proc_hnd_lock);
+
+	log2tray("NoxBit PeerAgent stopped");
 
 	ExitProcess(exit_flag);
 }

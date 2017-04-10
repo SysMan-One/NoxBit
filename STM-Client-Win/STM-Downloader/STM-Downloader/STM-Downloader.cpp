@@ -598,7 +598,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	$IFTRACE(trace, __TFAC__ "[#%d] Connected to '%s:%d'", chan, addr, port);
 
-	/* Retrive and save remote socket for logging and debuging purpose */
+	/* Retrieve and save remote socket for logging and debugging purpose */
 	status = sizeof(struct sockaddr);
 	getpeername(cid_info->qi_sd, (struct sockaddr *) &cid_info->rsock, (int *) &status);
 
@@ -926,7 +926,7 @@ CID	cid = {0};
 	 * Open named pipe for get new Content Id
 	 */
 	if ( (hPipe = CreateFile(dldr_pipe_name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
-		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s' : %d", dldr_pipe_name, GetLastError());
+		return $LOG(STS$K_FATAL, "Cannot open Named pipe  '%s', errno = %d", dldr_pipe_name, GetLastError());
 
 	$IFTRACE(trace, __TFAC__ "Named pipe '%s' is opened", dldr_pipe_name);	
 
