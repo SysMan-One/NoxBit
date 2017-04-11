@@ -216,7 +216,7 @@ const char	tray_pipe_name []  = {"\\\\.\\pipe\\tray-pipe"},
 
 
 						/* A host address for RPC communication			*/
-ASC		host = {$ASCINI("50.7.141.10,185.74.220.78")},
+ASC		host = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},
 		vcache = {0},			/* A directory root to keep accumulated files		*/			
 						/* A host address for RPC communication			*/
 		speer_id = {0};			/* Bit Torrent's Peer Id				*/

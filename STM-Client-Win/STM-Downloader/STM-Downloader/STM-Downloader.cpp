@@ -132,7 +132,7 @@
 const char dldr_pipe_name []  = {"\\\\.\\pipe\\dwnldr-pipe"};
 
 					/* A host address for RPC communication			*/
-ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	
+ASC	host = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},	
 	vcache = {$ASCINI(".\\vcache")},/* A directory root to keep accumulated files		*/
 	speer_id = {0};			/* Bit Torrent's Peer Id				*/
 

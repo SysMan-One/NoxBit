@@ -33,7 +33,7 @@
 **--
 */
 
-#define _WIN32_IE 0x0501
+#define _WIN32_IE	_WIN32_IE_IE70
 
 #include	"stdafx.h"
 #include	"STM-Tray.h"
@@ -284,49 +284,31 @@ DWORD	show_balloon	(
 		TCHAR* szInfo
 			)
 {
-//NOTIFYICONDATA NIM;
 DWORD status, buflen = 0;
 char	buf[BUFSIZE];
 
-	//memset(&NIM, 0, sizeof(NIM) );
-
 	if ( szInfoTitle && szInfo )
 		{
-		//lstrcpy(NIM.szInfoTitle, szInfoTitle);
-		lstrcpy(nidApp.szInfo, szInfo);
+		strcpy(nidApp.szInfo, szInfo);
 		}
 	else	{
 		/* read data from the pipe */
 		if ( !(status = ReadFile(tray_pipe_hnd, &buf, sizeof(buf), &buflen, NULL)) )		
-			$LOG(STS$K_FATAL, "Reading from Named Pipe failure : %d", status = GetLastError());
+			$LOG(STS$K_FATAL, "Reading from Named Pipe failure, errno = %d", status = GetLastError());
 
 		DisconnectNamedPipe(tray_pipe_hnd);
 
-		//strcpy(Nim.szInfoTitle, _T("NoxBit"));
 		strncpy(nidApp.szInfo, buf, buflen);
 		}
 
 	nidApp.uTimeout = 3500;
-
-	//nidApp.cbSize = sizeof(NOTIFYICONDATA);
-	//nidApp.hWnd = hWnd;     
-	//nidApp.uID = 0;
-	nidApp.dwInfoFlags = NIIF_INFO | NIIF_USER;
-	nidApp.uFlags = NIF_INFO | NIF_ICON;
-
-	//nidApp.hIcon = LoadIcon(hInst, MAKEINTRESOURCE(IDI_SMALL) );
-	//lstrcpy(NIM.szTip, _T("NoxBit messaging") );
+	nidApp.dwInfoFlags |= NIIF_INFO | NIIF_USER;
+	nidApp.uFlags |= NIF_INFO | NIF_ICON;
 
 	Shell_NotifyIcon(NIM_MODIFY, &nidApp);
 
-	//Shell_NotifyIcon(NIM_ADD, &NIM);
-	//Sleep(3500);
-	//Shell_NotifyIcon(NIM_DELETE, &NIM);
-
 	return	SS$_NORMAL;
 }
-
-
 
 /*
 *
@@ -850,8 +832,6 @@ HANDLE	hMutex = NULL;
 
 	return 0;
 }
-
-
 
 
 // Message handler for about box.
