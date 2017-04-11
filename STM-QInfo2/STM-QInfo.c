@@ -49,6 +49,9 @@
 *	18-FEB-2017	RRL	Fixed incorrect poll's timeout in the ___read_n_bytes()
 *
 *	 4-MAR-2017	RRL	Removed a 'retry count' logic in the ___read_n_bytes();
+*
+*	11-APR-2017	RRL	Improved socket/select error handling to fixing a consuming CPU after droping of
+*				TCP-connection with the QI server.
 *--
 */
 
@@ -548,7 +551,7 @@ time_t	now, etime;
 #ifndef	WIN32
 struct pollfd pfd = {sd, POLLIN, 0};
 #else
-fd_set	fds;
+fd_set	fds, fde;
 struct timeval	tmos = {0, 0};
 #endif
 
@@ -567,12 +570,16 @@ struct timeval	tmos = {0, 0};
 #ifndef	WIN32
 		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
 #else
+		/* Prepare FD sets to checked for I/O readability and errors	*/
 		FD_ZERO(&fds);
 		FD_SET(sd, &fds);
 
+		FD_ZERO(&fde);
+		FD_SET(sd, &fde);
+
 		tmos.tv_sec = tmo;
 
-		if ( 0 > (status = select(sd + 1, &fds, NULL, NULL, &tmos)) )
+		if ( 0 > (status = select(sd + 1, &fds, NULL, &fde, &tmos)) )
 #endif
 			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno = %d, requested %d octets, rest %d octets", sd, errno, status, bufsz, restbytes);
 
@@ -585,26 +592,39 @@ struct timeval	tmos = {0, 0};
 
 		/* Check result of poll/select	*/
 #ifndef	WIN32
+
+		/* Unexpected events ?!			*/
+		if ( pfd.revents & (~POLLIN) )
+			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
+					sd, status, pfd.revents, pfd.events, errno);
+
 		if ( !(pfd.revents & POLLIN) )
 			continue;
 #else
+		if ( FD_ISSET(sd, &fde) )
+			return	$LOG(STS$K_FATAL, "[#%d] select() -> %d, errno = %d", sd, status, errno);
 
 		if ( !FD_ISSET(sd, &fds) )
 			continue;
 #endif
 
 		/*
-		 * Retreive data from socket buffer
+		 * Retrieve data from socket buffer
 		 */
 		if ( (status = recv(sd, buf, restbytes, 0)) == restbytes )
-			return	STS$K_SUCCESS;	/* We has been received a reqested amount of data */
+			return	STS$K_SUCCESS;	/* We has been received a requested amount of data */
 		else if ( status > 0 )
-			{	/* Adjance buffer pointer and decrease expected byte counter */
+			{	/* Advance buffer pointer and decrease expected byte counter */
 			restbytes -= status;
 			buf	+= status;
 			}
+#ifndef	WIN32
+		else	$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, .revents = %08x(%08x), errno = %d",
+				sd, restbytes, status, pfd.revents, pfd.events, errno);
+#else
 		else	$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, errno = %d", sd, restbytes, status, errno);
-;
+#endif
+
 		}
 
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d octets in %d seconds, rest %d octets", sd, bufsz, tmo, restbytes);
