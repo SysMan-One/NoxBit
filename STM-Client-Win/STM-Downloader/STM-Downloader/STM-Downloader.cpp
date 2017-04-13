@@ -1,4 +1,5 @@
 #define	__MODULE__	"STM-DWNLD"
+#define	__REVISION__	"X.54"
 
 /*
  *++
@@ -82,6 +83,14 @@
  *
  *	 6-APR-2017	RRL	Hardcoded name of named pipe;
  *
+ *	12-APR-2017	RRL	Use session_settings settings (min_memory_usage()) in hope to reduce memory usage;
+ *				changed defaults of timeouts of peer communication;
+ *
+ *	13-APR-2017	RRL	Revision X.54: 
+ *				аdded options /PRESETS, /UPRATE, /DOWNRATE, /MAXPEERS;
+ *				added routine getparams() to retrieve options from registry:
+ *				set exit_flag on alert = 1037;
+ *
  *--
  */
 #include	<stdio.h>
@@ -134,27 +143,41 @@ const char dldr_pipe_name []  = {"\\\\.\\pipe\\dwnldr-pipe"};
 					/* A host address for RPC communication			*/
 ASC	host = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},	
 	vcache = {$ASCINI(".\\vcache")},/* A directory root to keep accumulated files		*/
-	speer_id = {0};			/* Bit Torrent's Peer Id				*/
-
+	speer_id = {0},			/* Bit Torrent's Peer Id				*/
+	pass = {$ASCINI("KuC1w0n")};
 
 int	keep = 67,			/* A time to keep torrent and *.dat files in seconds	*/
 	trace = 0,			/* Produce extensible diagnostic output			*/
 	port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 	port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
 	time_update = 5,		/* Interval for update torrent files on QI-Server	*/
-	cidseeder = 0;
+	cidseeder = 0,
+	uid = 999,
+	preset = 0,			/* 0 - default, 1 - min memory usage, 2 - high performance*/
+	uprate = 0, downrate = 0, maxpeers = 0;
 
 OPTS optstbl [] =
 {
 		{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
-		{$ASCINI("dir"),	&vcache,	sizeof(vcache.sts),	OPTS$K_STR},
-//		{$ASCINI("dldr_pipe_name"),	&dldr_pipe_name,	sizeof(dldr_pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace,	0,				OPTS$K_OPT},
 		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
 		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
 		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
 		{$ASCINI("peer_id"),	&speer_id,	sizeof(speer_id.sts),	OPTS$K_STR},
+
+		{$ASCINI("presets"),	&preset, 0,				OPTS$K_INT},
+
+		{$ASCINI("uprate"),	&uprate,	0,			OPTS$K_INT},
+		{$ASCINI("downrate"),	&downrate,	0,			OPTS$K_INT},
+		{$ASCINI("maxpeers"),	&maxpeers,	0,			OPTS$K_INT},
+
+		{$ASCINI("UserName"),	&uid,	0,				OPTS$K_INT},
+		{$ASCINI("Password"),	&pass,	sizeof(pass.sts),		OPTS$K_STR},
+
+		{$ASCINI("CachePath"),	&vcache,	sizeof(vcache.sts),	OPTS$K_STR},
+		{$ASCINI("dir"),	&vcache,	sizeof(vcache.sts),	OPTS$K_STR},
+
 
 		OPTS_NULL
 };
@@ -546,7 +569,7 @@ HANDLE	sema_hnd;
  */
 int	qi_auth	(CID *cid_info)
 {
-int  status, i, chan = 0, port = 0, uid = 0;
+int  status, i, chan = 0, port = 0;
 STMQR_PDU pdu;
 char  nonce[128], welcome[1024], *qi, *ctx, qilist[256] = {0}, addr[128], sport[32] = {0};
 unsigned short  tilen = 0, lenwel = 0, nonlen = 0;
@@ -615,38 +638,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	status = _stmqr$pdu2ile(&pdu, in_items);
 
 	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
-	HKEY stms_key;
-	DWORD type, len;
-	char  buf[128], digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
-	
-	/*
-	 * Open Registry key for getting UID and password 
-	 */
-	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' not found, status = %d", status);
-
-	/*
-	 * Get UID
-	 */
-	len = sizeof(uid); 
-	if ( (status = RegQueryValueEx(stms_key, REG_UID, NULL, &type, (LPBYTE)&uid, &len)) != ERROR_SUCCESS || type != REG_DWORD ) 
-		{ 	
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' not found, status = %d", status);
-		} 
-
-	/*
-	 * Get password SHA1 digest
-	 */	
-	len = sizeof(buf);
-	if ( (status = RegQueryValueEx(stms_key, REG_PWD, NULL, &type, (LPBYTE)buf, &len)) != ERROR_SUCCESS || type != REG_SZ ) 
-		{ 		
-		RegCloseKey(stms_key);	
-		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_PWD "' not found, status = %d", status);
-		}
-
-	RegCloseKey(stms_key);	
-
+	char digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
 	unsigned  _uid = htonl(uid);
 	SHA_CTX  sha;
 	ILE2  out [] = {
@@ -657,7 +649,7 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
 	SHA1_Init(&sha);
-	SHA1_Update(&sha, buf, SHA_DIGEST_LENGTH * 2);
+	SHA1_Update(&sha, $ASCPTR(&pass), $ASCLEN(&pass));
 
 	__starlet$bin2hex(nonce, snonce, nonlen);
 
@@ -778,45 +770,6 @@ HANDLE	sema_hnd;
 
 		for (pcid = cids.begin(); (pcid != cids.cend()) && !exit_flag; ++pcid)
 			{
-#if	0 //???
-			/*
-			* Staget I : check for inactive and too old torrents
-			*/
-			if ( !pcid->state || (pcid->tstamp < (curtime - keep)) )
-				{
-				$IFTRACE(trace, __TFAC__ "[#%d] %08X Remove CID=%d has not been updated for the past %d seconds, state = %d",
-					pcid->qi_sd, pcid, pcid->cid, keep, pcid->state);				
-
-				_stmqr$shut(pcid->qi_sd);
-				pcid = cids.erase(pcid);
-
-				continue;
-				}
-
-			if ( pcid->state && (pcid->tstamp < (curtime - 13)) )
-				{
-				/*
-				** We expect that 13 seconds is enough time to start the STM-Agent for the CID
-				** Check an existen semaphore for the CID, and killing torrents has not served by
-				** died STM-Agents
-				*/
-				sprintf(sema_name, "Global\\StarLet-TV-CID=%d", pcid->cid);
-	
-				if ( !(sema_hnd = OpenSemaphore(NULL, FALSE, sema_name))
-						&& (GetLastError() != ERROR_ACCESS_DENIED) )
-					{
-					$IFTRACE(trace, __TFAC__ "No STM-Agent for the CID=%d (%s), errno = %d", pcid->cid, sema_name, GetLastError());
-
-					_stmqr$shut(pcid->qi_sd);
-					pcid = cids.erase(pcid);
-
-					continue;
-					}
-
-				CloseHandle(sema_hnd);
-				}
-#endif	//???
-
 			/*
 			** Do we need to restore a session to the QI-server ?
 			** (If channel is 0 - connect and login at QI server)
@@ -900,6 +853,88 @@ HANDLE	sema_hnd;
 		
 	return	exit_flag = $LOG(STS$K_INFO, "Downloader thread was stopped, exit_flag = %d, status = %d", exit_flag, status);	
 }
+/*
+*   Description: read configuration values from Windows registry
+*
+*   Input:
+*	opts:	an options keyword=value_buffer table to be read
+*
+*   Output:
+*	opts:	filled by has been read values
+*
+*   Returns:
+*	Condition code, see STS$
+*/
+static	DWORD	getparams	(
+		OPTS * opts
+			)
+{
+DWORD	type, len, status;
+OPTS	*optp;
+HKEY	stms_key;
+char	buf[1024];
+
+	/*
+	 * Open Registry NoxBit key
+	 */
+	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' not found, status = %d, errno = %d", status, GetLastError());
+
+	/*
+	* Main option's processing loop ...
+	*/
+	for (type = len = 0, optp = opts; $ASCLEN(&optp->name); optp++)
+		{
+		if ( !$ASCLEN(&optp->name) )
+			continue;
+
+		/*
+		** Lookup the key in the registry, get the value in the local buffer
+		*/
+		len = sizeof(buf); 
+		if ( (status = RegQueryValueEx(stms_key, $ASCPTR(&optp->name), NULL, &type, (LPBYTE) buf, &len)) != ERROR_SUCCESS ) 
+			{ 	
+			$IFTRACE(trace, __TFAC__ "Registry key 'HKLM\\" REG_KEY "\\%.*s' not found, status = %d, errno = %d", 
+				$ASC(&optp->name), status, GetLastError() );
+			continue;
+			} 
+
+		/* Process the value according option type	*/
+		switch ( optp->type )
+			{
+			case	OPTS$K_PORT:
+				if ( type == REG_DWORD )
+					* ((unsigned short  *) optp->ptr) = * ((unsigned short *) buf);
+				break;
+
+			case	OPTS$K_OPT:
+				* ((int *)optp->ptr) = 1;
+				break;
+
+			case	OPTS$K_INT:
+				if ( type == REG_DWORD )
+					* ((int *) optp->ptr) = * ((unsigned int *) buf);
+				break;
+
+			case	OPTS$K_PWD:
+			case	OPTS$K_STR:
+				if ( type == REG_SZ )
+					{
+					((ASC *)optp->ptr)->len  = (unsigned char) $MIN(len, optp->sz);
+					memcpy( ((ASC *)optp->ptr)->sts, buf, ((ASC *)optp->ptr)->len);
+					((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
+					}
+				break;
+
+			default:
+				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
+			}
+		}
+
+	RegCloseKey(stms_key);	
+
+	return	STS$K_SUCCESS;
+}
 
 
 /*
@@ -915,6 +950,11 @@ WSADATA WsaData;
 time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
 CID	cid = {0};
+
+	$LOG(STS$K_INFO, "Rev: " __ARCH__ "/" __REVISION__ ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC %u)", _MSC_FULL_VER);
+
+	/* Retrieve has been saved options from registry ...	*/
+	getparams(optstbl);
 
 	/*
 	 * Process command line arguments
@@ -972,19 +1012,43 @@ CID	cid = {0};
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while starting session : %s", ec.message().c_str());
 
-	session_settings settings = s.settings();
-	
+	//session_settings settings = s.settings();
+	session_settings settings ;
+
+	switch (preset)
+		{
+		case 1:
+			settings = min_memory_usage();
+			break;
+		case 2:
+			settings = high_performance_seed();
+			break;
+		}
+
+	/* Configurable limits ...	*/
+	settings.upload_rate_limit = uprate;
+	settings.download_rate_limit = downrate;
+
+	if ( maxpeers )
+		{
+		s.set_max_uploads (maxpeers);
+		s.set_max_connections (maxpeers);
+		s.set_max_half_open_connections (maxpeers);
+		}
+
+	settings.peer_timeout = 13;
+	settings.peer_connect_timeout = 7;
+
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
 	settings.announce_to_all_trackers = true;
 	settings.announce_to_all_tiers = true;
 	settings.torrent_connect_boost = 32;
 
-	settings.upload_rate_limit = settings.download_rate_limit = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet-TV PA/" __ARCH__ "/X.53/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -1063,6 +1127,10 @@ CID	cid = {0};
 			{
 			switch( (*a)->type() )
 				{
+				case	1037:	/* 1037: udp_error_alert 'UDP error: —делана попытка выполнить операцию на объекте, не €вл€ющемс€ сокетом from: 0.0.0.0' */
+					exit_flag = $LOG(STS$K_FATAL, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());														
+					break;
+
 				//case	651:	//torrent_finished					
 				case	717:
 				case	733:	// block_downloading_alert
