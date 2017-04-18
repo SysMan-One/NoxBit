@@ -1,4 +1,6 @@
 #define	__MODULE__	"STM-AGENT"
+#define	__REVISION__	"X.54"
+
 
 /*
  * ++
@@ -51,7 +53,6 @@
  *	23-JAN-2017	RRL	Resolved a bug with new file skipping; s
  *				split processing of HLS and STREAM requests to two independed set of routines;
  *				correct ReadFile's EOF handling;
- *				added /DUARTION=<seconds> to designate a duration of a videofragment (chunk)
  *				this is supposed to be used in HLS mode to form correct 'duration' .M3U8 attributes.
  *	24-JAN-2017	RRL	Some code cosmetic changes; fixed bug in the read_request() with incorrect input buffer pointer;
  *	27-JAN-2017	RRL	Fixed disconnection handling in the read_request();
@@ -67,6 +68,11 @@
  *	 6-APR-2017	RRL	Added log2tray() routine to performs sending messages to the STM-Tray.
  *
  *	10-APR-2017	RRL	Corrected octets computation.
+ *
+ *	14-APR-2017	RRL	X.54
+ *				Changed behavior of the STM-Agent in the /hls mode, close TCP-connection after sending
+ *				HLS and video chunk pair.
+ *	18-APR-2017	RRL	Resolved problem with the HLS mode: now it are two variants: m3u8 and chunk.
  *
  * --
  */
@@ -103,27 +109,32 @@
 const char	tray_pipe_name []  = {"\\\\.\\pipe\\tray-pipe"};
 
 /* Global configuration parameters  */
-ASC		vcache = {$ASCINI("%TEMP\\vcache")};/* A directory to keep accumulated files	*/
+ASC		vcache = {$ASCINI("%TEMP\\vcache")},/* A directory to keep accumulated files	*/
+		req_sid = {$ASCINI("%SYSTEM-F-GAMEOVER, all your base are belong to us")};
+
 
 int		trace = 0,			/* Produce extensible diagnostic output		*/
 		clnt_sd = -1,			/* Descriptor of I/O network channel		*/
 		cid = 0,			/* A channel id, used internally		*/
 		delay = 7,			/* Delay in seconds before start streaming	*/
 		hls = 0,			/* A flag that VT is the HTML5 Video player	*/
-		duration = 55;			/* A duration of the videofragment (chunk)	*/
+		duration = 55,			/* A duration of the videofragment (chunk)	*/
+		chunk = 0;
 
 DWORD		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 						/* keep a file size to be sent to VT		*/
 
 OPTS optstbl [] =
 {
-	{$ASCINI("cid"),	&cid,	0,	OPTS$K_INT},
-	{$ASCINI("dir"),	&vcache,sizeof(vcache.sts),OPTS$K_STR},
-	{$ASCINI("trace"),	&trace,	0,	OPTS$K_OPT},
-	{$ASCINI("chan"),	&clnt_sd, 0,	OPTS$K_INT},
-	{$ASCINI("delay"),	&delay,	0,	OPTS$K_INT},
-	{$ASCINI("hls"),	&hls,	0,	OPTS$K_OPT},
-	{$ASCINI("duration"),	&duration,0,	OPTS$K_INT},
+	{$ASCINI("sid"),	&req_sid, sizeof(req_sid.sts),	OPTS$K_STR},
+	{$ASCINI("chunk"),	&chunk, 0,			OPTS$K_INT},
+	{$ASCINI("cid"),	&cid,	0,			OPTS$K_INT},
+	{$ASCINI("dir"),	&vcache,sizeof(vcache.sts),	OPTS$K_STR},
+	{$ASCINI("trace"),	&trace,	0,			OPTS$K_OPT},
+	{$ASCINI("chan"),	&clnt_sd, 0,			OPTS$K_INT},
+	{$ASCINI("delay"),	&delay,	0,			OPTS$K_INT},
+	{$ASCINI("hls"),	&hls,	0,			OPTS$K_OPT},
+	{$ASCINI("duration"),	&duration,0,			OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -142,17 +153,18 @@ const char _usage [] =
 
 
 /*
-**	From and send an answer with a plyalist in the .M3U8 format
+**	From and send an answer with a playlist in the .M3U8 format
 **
 */
 const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF 
 	"Content-Type: application/vnd.apple.mpegurl" CRLF
 	"Access-Control-Allow-Origin: *" CRLF
-	"Connection: keep-alive" CRLF
-	"Content-Length: %d" CRLF
+	"Connection: close" CRLF
 	"Cache-Control: no-cache, max-age=0" CRLF 				
 	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-	"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ CRLF
+	"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
+	"Content-Length: %d" CRLF
+
 	CRLF},
 
 	plist_fmt [] = {
@@ -161,28 +173,29 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"#EXT-X-MEDIA-SEQUENCE:%d" CRLF	/*	"#EXT-X-DISCONTINUITY-SEQUENCE" CRLF	*/
 	"#EXT-X-TARGETDURATION:%d" CRLF
 	"#EXTINF:%d.0," CRLF
-	"/hls?cid=%d" CRLF},		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
+	"/hls?cid=%d&sid=%d&chunk=%d" CRLF},		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
 
 	ans[] = {	"HTTP/1.1 200 OK" CRLF 
 				"Version: HTTP/1.1" CRLF
+				"Access-Control-Allow-Origin: *" CRLF
 				"Content-Type: video/mp2t" CRLF 
-				"Connection: keep-alive" CRLF
+				"Connection: close" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF },
 
 	ans_hls[] = {"HTTP/1.1 200 OK" CRLF 
 				"Version: HTTP/1.1" CRLF
 				"Access-Control-Allow-Origin: *" CRLF
 				"Content-Type: video/mp2t" CRLF 
-				"Connection: keep-alive" CRLF
+				"Connection: close" CRLF /* keep-alive */
 				"Content-Length: %d" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV PA/" __ARCH__ "X.53/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF};
 
 
@@ -292,8 +305,10 @@ static time_t	seq = 0;
 	if ( !seq )
 		seq = time(&seq);
 
-	blen = sprintf(body, plist_fmt,  seq++, duration + 2, duration + 1, cid );
+	blen = sprintf(body, plist_fmt,  seq, duration + 2, duration + 1, cid, GetCurrentProcessId(), seq );
 	hlen = sprintf(hdr, hdr_fmt, blen);
+
+	seq++;
 
 	if ( (status = send(clnt_sd, hdr, hlen, 0)) != hlen )
 		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, hlen, status, WSAGetLastError());
@@ -419,7 +434,7 @@ struct _stm_buf	*sbuf = NULL;
 /*
  *++
  *
- * DESCRIPTION: Tranmsit a file to remonet client over TCP-connection. Thsi routine is supposed to be
+ * DESCRIPTION: Transmit a file to remote client over TCP-connection. This routine is supposed to be
  *	used in the HLS mode to performs sync I/O.
  *
  *  INPUT:
@@ -438,11 +453,7 @@ int status = STS$K_SUCCESS, len, *iptr, i;
 DWORD	misscnt = 0, bcnt = 0;
 char	buf[IOREADSZ];
 
-	/* Expect STREAM request	*/
-	if ( !(1 & (status = read_request(clnt_sd, buf, sizeof(buf), &len))) )
-		return	status;
-
-	/* Send HTTP's header of answer to client */
+	/* Send HTTP's header MP2TS */
 	len = sprintf(buf, ans_hls, chunklen = GetFileSize(hFile, &chunklen));
 	$IFTRACE(trace, __TFAC__  "[#%d] CID=%d : ---------\n%.*s", clnt_sd, cid, len, buf);
 
@@ -450,7 +461,8 @@ char	buf[IOREADSZ];
 		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets) -> %d, errno = %d", 
 				cid, clnt_sd, len, status, GetLastError());
 
-	/* Main reading - send loop .... */
+
+	/* Send content body ...*/
 	while ( !exit_flag )
 		{
 		if ( !ReadFile(hFile, buf, IOREADSZ, (LPDWORD ) &len, NULL) ) 
@@ -482,7 +494,7 @@ char	buf[IOREADSZ];
 			{
 			if ( len != (status = send(clnt_sd, buf, len, 0)) )
 				{
-				status = $LOG(STS$K_INFO, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, GetLastError());
+				status = $LOG(STS$K_INFO, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, len, status, GetLastError());
 				break;
 				}
 
@@ -500,7 +512,7 @@ char	buf[IOREADSZ];
 
 			if ( len != (status = send(clnt_sd, buf, len, 0)) )
 				{
-				status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, len, GetLastError());
+				status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets) -> %d, errno = %d", clnt_sd, cid, len, status, GetLastError());
 				break;
 				}
 
@@ -525,16 +537,6 @@ char	buf[IOREADSZ];
 
 	$LOG(status , "[#%d] CID=%d : Loaded from '%s' %d from %d octets", clnt_sd, cid, fname, bcnt, chunklen);
 
-	if ( 1 & status )
-		{
-		/* Expect HLS request	*/
-		if ( !(1 & (status = read_request(clnt_sd, buf, sizeof(buf), &status))) )
-			return	status;
-
-		if ( !(1 & (status = send_playlist(clnt_sd))) )
-			return	status;
-		}
-
 	return	status;
 }
 
@@ -556,7 +558,7 @@ char	buf[IOREADSZ];
  *
  *--
  */
-DWORD WINAPI xmit_stream(void *arg)
+DWORD WINAPI xmit_stream	(void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], FileMask[MAX_PATH], Buffer[1024 * 128], 
 	FileName[MAX_PATH] = {0};
@@ -566,23 +568,7 @@ FILE_NOTIFY_INFORMATION* pInfo = NULL;
 HANDLE	hFile, hDir;
 OVERLAPPED RDCOverlapped;
 
-	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, dirname);
-
-	/*
-	 * Now we will wait new files via Win32 API notify mechanism
-	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
-	 * and wait notifications by using ReadDirectoryChanges(...)
-	 */
-	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, 
-			NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL)) == INVALID_HANDLE_VALUE )  
-		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : CreateFile('%s'), errno = %d", clnt_sd, cid, dirname, GetLastError());
-
-	memset(&RDCOverlapped, 0,  sizeof(RDCOverlapped));
-	RDCOverlapped.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-
-	if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE,
-			&bcnt, &RDCOverlapped, NULL) )
-		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : ReadDirectoryChangesW('%s'), errno = %d", clnt_sd, cid, PathMask, GetLastError());
+	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Scaning '%s' ...", clnt_sd, cid, dirname);
 
 	/*
 	 * Make a full and short file specification
@@ -610,7 +596,7 @@ OVERLAPPED RDCOverlapped;
 	FindClose(hFile);
 
 	/*
-	 * Is there has been found existen file - send it to VT ...
+	 * Is there has been found file - send it to VT ...
 	 */
 	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, 
 			OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) ) // FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN
@@ -625,23 +611,40 @@ OVERLAPPED RDCOverlapped;
 			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
 
 		CloseHandle(hFile);
-		}
-	else	{
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
-		Sleep(delay * 1000);	
+
+		return	SS$_NORMAL;
 		}
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Start waiting new files ...", clnt_sd, cid);
-	
+
+	/*
+	 * Now we will wait new files via Win32 API notify mechanism
+	 * For realize it we need to open target dir with flag FILE_LIST_DIRECTORY 
+	 * and wait notifications by using ReadDirectoryChanges(...)
+	 */
+	if ( (hDir = CreateFile(dirname, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, 
+			NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL)) == INVALID_HANDLE_VALUE )  
+		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : CreateFile('%s'), errno = %d", clnt_sd, cid, dirname, GetLastError());
+
+	memset(&RDCOverlapped, 0,  sizeof(RDCOverlapped));
+	RDCOverlapped.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+
+	if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE,
+			&bcnt, &RDCOverlapped, NULL) )
+		return exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : ReadDirectoryChangesW('%s'), errno = %d", clnt_sd, cid, PathMask, GetLastError());
+
+	$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
+	Sleep(delay * 1000);	
+
 	/*
 	 * Wait new files via notify mechanism
 	 */
 	while ( !exit_flag )
 	{
-		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, 5000)) == WAIT_TIMEOUT )
+		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, duration * 1000)) == WAIT_TIMEOUT )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Waiting new files ...", clnt_sd, cid);
-			continue;
+			return	$LOG(STS$K_ERROR,  "[#%d] CID=%d : No new files", clnt_sd, cid);
+			break;
 			}
 		else if ( status == WAIT_FAILED )
 			return exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : WaitForSingleObject(), errno = %d", clnt_sd, cid, GetLastError());
@@ -650,8 +653,6 @@ OVERLAPPED RDCOverlapped;
 			{		 
 			pInfo = (FILE_NOTIFY_INFORMATION*)&Buffer[boff];
 			noff = (pInfo->NextEntryOffset == 0);
-
-			//$IFTRACE(trace, __TFAC__ "Got event for '%s', pInfo->Action = %08x (expect=%08x)", dirname, pInfo->Action, FILE_ACTION_MODIFIED);
 
 			if ( pInfo->Action != (FILE_ACTION_MODIFIED) )
 				continue;
@@ -721,6 +722,8 @@ OVERLAPPED RDCOverlapped;
 				exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
 
 			CloseHandle(hFile);
+
+			break;
 			} 
 
 		if ( !ReadDirectoryChangesW(hDir, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE, &bcnt, &RDCOverlapped, NULL) )
@@ -832,7 +835,7 @@ DWORD	bcnt, boff = 0;
 	 */
 	while ( !exit_flag )
 	{
-		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, 5000)) == WAIT_TIMEOUT )
+		if ( (status = WaitForSingleObject(RDCOverlapped.hEvent, duration * 1000)) == WAIT_TIMEOUT )
 			continue;
 		else if ( status == WAIT_FAILED )
 			return exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : WaitForSingleObject(), errno = %d", clnt_sd, cid, GetLastError());
@@ -1037,7 +1040,7 @@ int	init_security_attributes_allow_all (struct security_attributes *obj)
 
 /*
 **  Description:
-**	Read from netwrk socket HTTP URL-encoded formed request with timeout
+**	Read from network socket HTTP URL-encoded formed request with timeout
 
 **  Input:
 **	sd	- socket descriptor
@@ -1185,13 +1188,18 @@ HANDLE	sema_hnd;
 
 	if ( hls )
 		{
-		status = send_playlist(clnt_sd);
-
+		if ( !chunk )
+			/* Send M3U8	*/
+			status = send_playlist(clnt_sd);
+			/* Send chunk	*/
+		else	status = xmit_stream($ASCPTR(&vcache));
+/*
 		if ( (scan_tid = CreateThread(NULL, 0, xmit_stream, (void*)$ASCPTR(&vcache), 0, NULL)) == NULL )
 			{
 			closesocket(clnt_sd);
 			return $LOG(STS$K_FATAL, "[#%d] CID=%d : Creation scanning thread, errno = %d", clnt_sd, cid, GetLastError());
 			}
+*/
 		}
 	else	{
 		/*
@@ -1222,22 +1230,23 @@ HANDLE	sema_hnd;
 		}
 
 	/* Looping ... waiting for something ... */
-	while ( !exit_flag && ((idle_flag++)  < 60) )
-		Sleep(13 * 1000);
+	while (!hls &&  !exit_flag && ((idle_flag++)  < duration) )
+		Sleep(1 * 1000);
+
+	closesocket(clnt_sd);
 
 	exit_flag = exit_flag ? exit_flag : idle_flag;
 
-	WaitForSingleObject(scan_tid, 5 * 1000);
-
 	if ( !hls )
 		{
+		WaitForSingleObject(scan_tid, 5 * 1000);
+
 		WaitForSingleObject(strm_tid, 5 * 1000);	
 	
 		DeleteCriticalSection(&read_crsec);
 		DeleteCriticalSection(&send_crsec);
 		}
 
-	closesocket(clnt_sd);
 
 	return	$LOG(exit_flag, "[#%d] CID=%d : Stopped, idle_flag = %d", clnt_sd, cid, idle_flag);
 }

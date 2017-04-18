@@ -1,4 +1,6 @@
 #define	__MODULE__	"STM-HYPER"
+#define	__REVISION__	"X.54"
+
 
 /*
  * ++
@@ -81,6 +83,8 @@
  *
  *	 10-APR-2017	RRL	Added some more diagnostics messages to be show at tray;
  *				mode log2tray("Stopped") to a couple line upper;
+ *
+ *	18-APR-2014	RRL	Refactoring logic of processing HLS request.
  * --
  */
 
@@ -127,23 +131,32 @@ struct __req__
 {
 	int	req_type,
 		cid,
-		start_pos;
+		start_pos,
+		chunk;
+
 	ASC	qi_ip, 
 		udata,
-		vtid;
+		vtid,
+		sid;
+
 	// Add here future params;
+
 } req;
 
 /*
  * Names of HTTP request params
  */
-#define REQ$K_VERIFY		0	/* Check available of PeerAgent				*/
-#define REQ$K_CROSSDOMAIN	1	/* Flash Player request crossdomain before start	*/
-#define REQ$K_LINK		2	/* Link user NoxBit UID with user Broadcaster UID	*/
-#define REQ$K_STREAM		3	/* Request content as TV stream				*/
-#define REQ$K_MOVIE		4	/* Request content as movie or TV archive		*/
-#define REQ$K_HLS		5	/* Request HLS						*/
-#define REQ$K_MAX		6
+enum	{
+	REQ$K_VERIFY = 0,		/* Check available of PeerAgent			*/
+	REQ$K_CROSSDOMAIN,		/* Flash Player request crossdomain before start*/
+	REQ$K_LINK,			/* Link user NoxBit UID with user Broadcaster UID*/
+	REQ$K_STREAM,			/* Request content as TV stream			*/
+	REQ$K_MOVIE,			/* Request content as movie or TV archive	*/
+	REQ$K_HLS,			/* Request playlist				*/
+
+	REQ$K_MAX
+};
+
 const ASC reqs[REQ$K_MAX] =
 {
 	$ASCINI("verify"),
@@ -158,12 +171,15 @@ const ASC reqs[REQ$K_MAX] =
  * Names of URL params
  */
 
-#define PARAMS_COUNT	3
+#define PARAMS_COUNT	5
 OPTS params[PARAMS_COUNT] = 
 {
 	{$ASCINI("cid"),	&req.cid,	0,			OPTS$K_INT},
 	{$ASCINI("qi"),		&req.qi_ip,	sizeof(req.qi_ip.sts),	OPTS$K_STR},	
-	{$ASCINI("udata"),	&req.udata,	sizeof(req.udata.sts),	OPTS$K_STR}
+	{$ASCINI("udata"),	&req.udata,	sizeof(req.udata.sts),	OPTS$K_STR},
+	{$ASCINI("sid"),	&req.sid,	sizeof(req.sid.sts),	OPTS$K_STR},
+	{$ASCINI("chunk"),	&req.chunk,	0,			OPTS$K_INT}
+
 };
 
 /*
@@ -177,7 +193,7 @@ enum	{
 	HTTP_408,
 	HTTP_500,
 	HTTP_CRSDMN
-} HTTP_Responses;
+};
 const char http_ans [][512] = {	
 {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF "Access-Control-Allow-Origin: *" CRLF CRLF},
 {"HTTP/1.1 400 Bad Request" CRLF "Access-Control-Allow-Origin: *" CRLF "Version: HTTP/1.1" CRLF CRLF},
@@ -202,7 +218,7 @@ const size_t http_ans_sz = $ARRSZ(http_ans);
 
 #define RSTCOUNT        13			/* Count of trying of restarting Downloader		*/
 #define BUFSIZE		1024			/* Size of buffer in Named Pipe				*/
-#define MAXCIDS		256			/* Maximum of child processes				*/
+#define MAXCIDS		512			/* Maximum of child processes				*/
 
 /*
  * Global configuration parameters
@@ -227,7 +243,6 @@ int		port = 6689,			/* Port for accept local connections			*/
 		trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
-		time_update = 7,		/* Interval for update torrent files on RPC		*/
 		delay = 5;			/* Delay in seconds before start streaming		*/
 
 OPTS optstbl [] =
@@ -235,12 +250,10 @@ OPTS optstbl [] =
 		{$ASCINI("port"),	&port, 0,				OPTS$K_INT},
 		{$ASCINI("host"),	&host, sizeof(host.sts),		OPTS$K_STR},
 		{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),		OPTS$K_STR},
-//		{$ASCINI("dldr_pipe_name"),	&dldr_pipe_name, sizeof(dldr_pipe_name.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace, 0,				OPTS$K_OPT},
 		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
 		{$ASCINI("port_max"),	&port_max, 0,				OPTS$K_INT},
-		{$ASCINI("time_update"),&time_update, 0,			OPTS$K_INT},
 		{$ASCINI("delay"),	&delay, 0,				OPTS$K_INT},
 
 		OPTS_NULL			/* Options list terminator				*/
@@ -279,6 +292,15 @@ typedef struct __cid__
 	ASC	qi_ip;				/* List of QI ip addresses				*/	
 	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket	*/
 } CID;
+
+typedef	struct __sid__
+{
+	char	sid[255];
+	time_t	lastaccess;
+} __SID;
+
+__SID	sids[MAXCIDS];
+DWORD	sids_cnt = 0;
 
 #pragma	pack(pop)
 
@@ -512,8 +534,7 @@ char dwnld_path[MAX_PATH];
 		BUFSIZE,				// output buffer size 
 		BUFSIZE,				// input buffer size 
 		10000,					// client time-out 
-		NULL))					// default security attribute 
-		== INVALID_HANDLE_VALUE )
+		NULL)) == INVALID_HANDLE_VALUE )
 		return $LOG(STS$K_FATAL, "Named pipe '%s' creation failed : %d", dldr_pipe_name, GetLastError());
 
 	$IFTRACE(trace, __TFAC__ "Named pipe '%s' is created", dldr_pipe_name);
@@ -523,8 +544,8 @@ char dwnld_path[MAX_PATH];
 	 */
 	sprintf(dwnld_path, "%s" __PATH_SEPARATOR_S "STM-Downloader.exe", exe_path);
 
-	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -keep=%d -time_update=%d -peer_id=%.*s", 
-			$ASC(&vcache), keep, time_update, $ASC(&speer_id) );
+	len = sprintf(args, "STM-Downloader.exe -dir=%.*s -keep=%d -peer_id=%.*s", 
+			$ASC(&vcache), keep, $ASC(&speer_id) );
 
 	if ( trace )
 		len += sprintf(&args[len], " -trace");
@@ -546,10 +567,10 @@ char dwnld_path[MAX_PATH];
 		NULL,				// use parent's starting directory 
 		&si,				// pointer to STARTUPINFO structure
 		&pi) )				// pointer to PROCESS_INFORMATION structure
-	{
+		{
 		CloseHandle(stm_dldr_ctl);
 		return $LOG(STS$K_FATAL, "CreateProcess('STM-Downloader.exe') : %d", GetLastError());	
-	}
+		}
 
 	stm_dldr_pid	= pi.dwProcessId;
 	stm_dldr_hnd	= pi.hProcess;
@@ -749,7 +770,7 @@ CID	*cidp, oldcid;
  *
  *--
  */
-int start_streamer_process (HANDLE *hProc, int clnt_sd, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
+int start_agent (HANDLE *hProc, int clnt_sd, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
 {
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
@@ -769,8 +790,8 @@ int len;
 		case	REQ$K_HLS:
 			//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
 			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", exe_path);
-			len = sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d %s %s", 
-				clnt_sd, cid, $ASC(&vcache), delay, 
+			len = sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d -sid=%.*s -chunk=%d %s %s", 
+				clnt_sd, cid, $ASC(&vcache), delay, $ASC(&req.sid), req.chunk,
 				trace ? "-trace" : "",
 				agent_type == REQ$K_HLS ? "-hls" : "");
 
@@ -839,7 +860,7 @@ char tmp[255], *ptr, param[255];
 	 * Possible variants
 	 *	GET /verify HTTP/1.1 ...
 	 *	GET /crossdomain.xml HTTP/1.1 ...
-	 *	GET /<req>?<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
+	 *	GET /<req>?<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>&sid=<sid>]
 	 *	GET /playlist?<cid_type>&<cid=value>[&qi=<ip1,ip2,ip3,...,ipn>&<udata=value>]
 	 *
 	 *		- req - /link, /stream, /movie...
@@ -897,7 +918,7 @@ char tmp[255], *ptr, param[255];
 		     sscanf(ptr, "=\"%255[^\"]", param) ||		     
 		     sscanf(ptr, "=%255[^& \n]", param)  )	
 			{
-			$IFTRACE(trace, "%.*s=%s", $ASC(&params[i].name), param);
+			$IFTRACE(trace, "%.*s[0:%d]='%s'", $ASC(&params[i].name), status = strlen(param), param);
 
 			if ( params[i].type == OPTS$K_INT ) 
 				*((int*)params[i].ptr) = atoi(param);				
@@ -1222,7 +1243,7 @@ fd_set	fdr;
 struct timeval	tmos = {tmo, 0};
 #endif
 
-	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, tmos.tv_sec);
+	//$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, tmos.tv_sec);
 
 	/* Compute an end of I/O operation time	*/
 	etime = tmo + time(&now);
@@ -1230,7 +1251,7 @@ struct timeval	tmos = {tmo, 0};
 	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
 		{
 		/*
-		 * Wait for data or disconection ...
+		 * Wait for data or disconnection ...
 		*/
 #ifndef	WIN32
 		if( 0 >  (status = poll(&pfd, 1, tmo)) )
@@ -1244,7 +1265,7 @@ struct timeval	tmos = {tmo, 0};
 #endif
 			return	$LOG(STS$K_FATAL, "[#%d] poll/select() -> %d, errno = %d", sd, errno, status);
 
-		$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, (status < 0) ? errno : 0);
+		//$IFTRACE(trace, __TFAC__ "select() -> %d, errno = %d", status, (status < 0) ? errno : 0);
 
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
@@ -1325,18 +1346,12 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		}
 
 	/*
-	 * Retreive params from registry
+	 * Retrieve params from registry
 	 */
 	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &runp_key)) )
 		$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' not found");
-	else	{ /* Get update period for Downloader GET TI request	*/
-		len = sizeof(time_update); 
-
-		if ( RegQueryValueEx(runp_key, REG_TU, NULL, (LPDWORD)&status, (LPBYTE)&type[0], (LPDWORD)&len) != ERROR_SUCCESS || status != REG_DWORD ) 
-			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_TU "' -> %d", GetLastError());
-		else time_update = (unsigned int)type[0];
-
-		/* cache dir path	*/
+	else	{ 
+		/* Cache dir path	*/
 		len = sizeof(buf);
 		if ( RegQueryValueEx(runp_key, REG_CP, NULL, (LPDWORD)&status, (LPBYTE)buf, (LPDWORD)&len) != ERROR_SUCCESS || status != REG_SZ ) 
 			$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_CP "' -> %d", GetLastError());
@@ -1504,8 +1519,11 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 			continue;
 			}
 
-		/* Check that access to CID is has been authorized for the consumer (UID) */
-		if ( !(1 & qi_auth(&qi_sd, &req.qi_ip)) )
+		/*
+		** We don't check anything in case of SID<>0, in other case:
+		** check that access to CID is has been authorized for the consumer (UID)
+		*/
+		if (!$ASCLEN(&req.sid) &&  !(1 & qi_auth(&qi_sd, &req.qi_ip)) )
 			{
 			$LOG(STS$K_ERROR, "Authentication to QI failed");
 
@@ -1515,7 +1533,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 			log2tray("Authentication error, check UID and Password");
 			continue;
 			}
-		else if ( !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, &req.vtid, &req.udata, &gourl)) )
+		else if (!$ASCLEN(&req.sid) &&  !(1 & qi_req(qi_sd, req.cid, STMQR$REQ_STARTCID, &req.vtid, &req.udata, &gourl)) )
 			{
 			$LOG(STS$K_INFO, "Error Start CID=%d", req.cid);
 
@@ -1541,7 +1559,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 
 		/* So, at this point we has been approved to serve stream/movie request
 		 * for the consumer.
-		 * Prepare CID information for adding to list of cids
+		 * Prepare CID information for adding to list of CIDs
 		 */
 		memset(&cid_info, 0, sizeof(cid_info));
 		cid_info.state	= 1;
@@ -1553,7 +1571,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		* Start STM-Agent process
 		*/
 		EnterCriticalSection(&proc_hnd_lock);
-		if ( !(1 & (status = start_streamer_process(&hProc, clnt_sd, req.cid, remote, req.req_type, req.start_pos))) )
+		if ( !(1 & (status = start_agent(&hProc, clnt_sd, req.cid, remote, req.req_type, req.start_pos))) )
 			{
 			LeaveCriticalSection(&proc_hnd_lock);
 
@@ -1573,7 +1591,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		/*
 		 * Create shared socket for Downloader
 		 */
-		if ( WSADuplicateSocket(qi_sd, stm_dldr_pid, &cid_info.wsa_proto_info) == SOCKET_ERROR )
+		if ( !$ASCLEN(&req.sid) && (WSADuplicateSocket(qi_sd, stm_dldr_pid, &cid_info.wsa_proto_info) == SOCKET_ERROR) )
 			{
 			$LOG(STS$K_ERROR, "WSADuplicateSocket failure : %d", WSAGetLastError());
 			TerminateProcess(hProc, STS$K_SUCCESS);
