@@ -75,6 +75,7 @@
  *
  *	18-APR-2017	RRL	Resolved problem with the HLS mode: now it are two variants: m3u8 and chunk;
  *				correct incorrect sscanf's format specs in the read_stream();
+ *				fixed an incorrect idle count computing;
  *
  * --
  */
@@ -460,7 +461,6 @@ char	buf[IOREADSZ];
 	if ( (len != (status = send(clnt_sd, buf, len, 0))) )
 		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error send header, send(%d octets) -> %d, errno = %d", 
 				cid, clnt_sd, len, status, GetLastError());
-
 
 	/* Send content body ...*/
 	while ( !exit_flag )
@@ -1152,6 +1152,8 @@ HANDLE scan_tid, strm_tid;
 WSADATA WsaData;
 char	sema_name [MAX_PATH], buf[1024];
 HANDLE	sema_hnd;
+time_t	stime, etime;
+
 
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
 
@@ -1233,8 +1235,8 @@ HANDLE	sema_hnd;
 		}
 
 	/* Looping ... waiting for something ... */
-	while (!hls &&  !exit_flag && ((idle_flag++)  < duration) )
-		Sleep(1 * 1000);
+	while (!hls &&  !exit_flag && ((idle_flag++)  < (2 * duration)) )
+		Sleep(2 * 1000);
 
 	closesocket(clnt_sd);
 
