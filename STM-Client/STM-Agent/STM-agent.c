@@ -48,6 +48,14 @@
  *				read_stream(): replaced incorrect cloe() with fclose();
  *				improved error diagnostics;
  *
+ *	 5-APR-2017	RRL	Fixed calling of sem_open() with incorrect set of arguments, added 'permission' and 'value',
+ *				we expect to fix sem_open()- > errno = 13.
+ *
+ *	 7-APR-2017	RRL	Improving error handling/diagnostic in the read_stream_file ();
+ *
+ *	18-APR-2017	RRL	Fixed a bug with extraction of the fseq for extistent file in the
+ *				read_stream();
+ *
  *--
  */
 
@@ -185,6 +193,9 @@ int	exit_flag, 			/* Global 'stop working' flag			*/
 #define	MAXDEVIATION	120		/* A maximum deviation of the sequence number	*/
 
 
+const mode_t semprot = S_IRWXU | S_IRWXG ;
+
+
 struct _stm_buf				/* One item of Stream buffer			*/
 {
 	ENTRY	links;			/* Left, right links, used by queue macros	*/
@@ -296,14 +307,15 @@ struct pollfd pfd = {sd, POLLIN, 0};
 **	Condition code: SS$_NORMAL - on success
 **
 */
-static inline int __sendw	(
+static inline int __sendw
+		(
 		int	sd,
 		char	*buf,
 		int	 bufsz
 			)
 
 {
-int	status, len, tmo = 27;
+int	status = 0, len = 0, tmo = 27;
 char	*cp;
 struct pollfd pfd = {sd, POLLOUT, 0};
 time_t	now, etime;
@@ -417,12 +429,12 @@ static time_t	seq = 0;
  */
 int read_stream_file(FILE *inpf, char *fname)
 {
-int status = STS$K_SUCCESS, i, *iptr, misscnt = 0;
+int status = STS$K_SUCCESS, i, *iptr, misscnt = 0, bcnt;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 struct _stm_buf	*sbuf = NULL;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
-	for ( sbuf = NULL; !exit_flag; )
+	for ( bcnt = 0, sbuf = NULL; !exit_flag; )
 		{
 		if ( !sbuf )
 			{
@@ -451,13 +463,20 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		if ( exit_flag )
 			break;
 
-
 		if ( (sbuf->len = fread(sbuf->buf, 1, IOREADSZ, inpf)) < 0 )
-			return $LOG(STS$K_ERROR, "CID=%d : fread() error -> %d", cid, errno);
-		else if ( sbuf->len < IOREADSZ )
-			{	/* EOF */
+			return $LOG(STS$K_ERROR, "[#%d] CID=%d : fread() error -> %d", clnt_sd, cid, errno);
+		else if ( !sbuf->len )	/* End-Of-File detected	*/
+			{
+			status = SS$_NORMAL;
+			break;
+			}
+
+		bcnt += sbuf->len;
+
+		if ( sbuf->len < IOREADSZ )
+			{/* Last portion of data from the file, EOF */
 			if ( !(1 & (status = $INSQTAIL(&busy_bufs, sbuf, &i))) )
-				exit_flag = $LOG(STS$K_FATAL, "CID=%d : Insert to busy buffers pool error -> %d", cid, status);
+				exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : Insert to busy buffers pool error -> %d", clnt_sd, cid, status);
 
 			break;
 			}
@@ -472,16 +491,13 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 			{
 			/* Put ready buffer into the 'ready buffers pool'	*/
 			if ( !(1 & (status = $INSQTAIL(&busy_bufs, sbuf, &i))) )
-				{
-				exit_flag = status = $LOG(STS$K_ERROR, "CID=%d : Insert to busy buffers pool error -> %d", cid, status);
-				break;
-				}
+				return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Insert to busy buffers pool error -> %d", clnt_sd, cid, status);
 
 			/* Signaling to waiters, level: 1 / 25% / 50% / 75% /100%	*/
 			if ( !i || (i == (IOBUFCNT/4-1)) || (i == (IOBUFCNT/2-1)) || (i == (IOBUFCNT-IOBUFCNT/4-1)) || (i == (IOBUFCNT-1)) )
 				{
 				if ( (status = pthread_cond_signal(&start_sending_sign)) )
-					exit_flag = $LOG(STS$K_ERROR, "CID=%d : pthread_cond_signal() error -> %d", cid, errno);
+					exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : pthread_cond_signal() error -> %d", clnt_sd, cid, errno);
 				}
 
 			sbuf = NULL;
@@ -495,9 +511,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		 * we have to wait some time and re-read current fragment from file - but no more then RETRYCOUNT times
 		 */
 		if ( ++misscnt > RETRYCOUNT )
-			{
 			return	$LOG(STS$K_ERROR, "[#%d] CID=%d : '%s' - stop reading file after %d attempts (zero-blocks).", clnt_sd, cid, fname, RETRYCOUNT);
-			}
 
 		/*
 		 * Move file pointer back to previous position (before read first buffer),
@@ -506,12 +520,14 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		if ( status = fseek(inpf, -sbuf->len, SEEK_CUR) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : fseek() -> %d, error -> %d", clnt_sd, cid, status, errno);
 
+		bcnt -= sbuf->len;
+
 		$LOG(STS$K_WARN, "[#%d] CID=%d : '%s' - waiting %d seconds ... (%d/%d)", clnt_sd, cid, fname, IOTMO, misscnt, RETRYCOUNT);
 
 		for ( i = IOTMO; i = sleep(i);  ); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 		}
 
-	return status;
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Loaded from '%s' %d octets, exit_flag = %d", clnt_sd, cid, fname, bcnt, exit_flag);
 }
 
 
@@ -839,9 +855,9 @@ int	read_stream(void *arg)
 {
 DIR     *dir;
 struct  dirent *dent;
-char    fname[NAME_MAX], fname2[NAME_MAX] = {0}, FileMask[NAME_MAX];
+char    fname[NAME_MAX], fname_old[NAME_MAX] = {0}, FileMask[NAME_MAX];
 FILE    *inpf;
-struct stat	sb, __sb2 = {0};
+struct stat	sb, sb_old = {0};
 int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event), fseq = 0;
 char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
@@ -885,14 +901,14 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			}
 
 		/* * Is the current file oldest then previous ? */
-		if ( sb.st_mtime < __sb2.st_mtime )
+		if ( sb.st_mtime < sb_old.st_mtime )
 			continue;
 
 		/*
 		 * Store status block of the current file
 		 */
-		__sb2 = sb;
-		strcpy(fname2, fname);
+		sb_old = sb;
+		strcpy(fname_old, fname);
 		}
 
 	closedir(dir);
@@ -900,19 +916,19 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Open next file in directory
 	 */
-	if ( fname2[0] && (inpf = fopen(fname2, "rb")) )
+	if ( fname_old[0] && (inpf = fopen(fname_old, "rb")) )
 		{
-		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
-			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
+		if ( 2 == sscanf(fname_old, "%d---%d", &fseq, &fseq) )
+			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname_old, fseq);
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname_old, idle_flag);
 		idle_flag = 0;
 
-		if ( !(1 & read_stream_file(inpf, fname)) )
-			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
+		if ( !(1 & read_stream_file(inpf, fname_old)) )
+			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname_old, errno);
 
 		fclose(inpf);
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Transferring '%s' finished", clnt_sd, cid, fname);
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Transferring '%s' finished", clnt_sd, cid, fname_old);
 		}
 	else	{
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
@@ -1139,7 +1155,7 @@ int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
 
-	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process command line arguments
@@ -1180,7 +1196,7 @@ pthread_condattr_t condattr;
 	*/
 	sprintf(sema_name, "/StarLet-TV-CID=%d", cid);
 
-	if ( !(sema_hnd = sem_open(sema_name, O_CREAT)) )
+	if ( !(sema_hnd = sem_open(sema_name, O_CREAT, semprot, cid)) )
 		return	$LOG(STS$K_ERROR, "Create %s, errno = %d", sema_name, errno);
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Started, sema = %s/%08x", clnt_sd, cid, sema_name, sema_hnd);
