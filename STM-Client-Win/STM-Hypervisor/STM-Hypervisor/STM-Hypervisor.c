@@ -84,7 +84,8 @@
  *	 10-APR-2017	RRL	Added some more diagnostics messages to be show at tray;
  *				mode log2tray("Stopped") to a couple line upper;
  *
- *	18-APR-2014	RRL	Refactoring logic of processing HLS request.
+ *	18-APR-2014	RRL	Refactoring logic of processing HLS request;
+ *				fixed popuping balon every request (every 50+ seconds) in the HLS mode;
  * --
  */
 
@@ -1544,10 +1545,6 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 			continue;
 			}
 
-		if ( $ASCLEN(&gourl) )
-			log2tray("Start streaming CID=%d (http://%.*s)", req.cid, $ASC(&gourl));
-		else	log2tray("Start streaming CID=%d", req.cid);
-
 		if ( cids_cnt > MAXCIDS )
 			{
 			$LOG(STS$K_ERROR, "Failed to start agent, process count limit %d", MAXCIDS);
@@ -1607,6 +1604,14 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 
 		if ( status != cid_sz )		
 			exit_flag = $LOG(STS$K_FATAL, "Writing CID=%d to Named pipe failure (%d bytes) : %d", req.cid, status, GetLastError());			
+
+		/* So we can show balloon!!!	*/
+		if ( !$ASCLEN(&req.sid) )
+			{
+			if ( $ASCLEN(&gourl) )
+				log2tray("Start streaming CID=%d (http://%.*s)", req.cid, $ASC(&gourl));
+			else	log2tray("Start streaming CID=%d", req.cid);
+			}
 
 		/*
 		** Prevent bumping the Hypervisor by requests ...
