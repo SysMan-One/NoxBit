@@ -72,7 +72,9 @@
  *	14-APR-2017	RRL	X.54
  *				Changed behavior of the STM-Agent in the /hls mode, close TCP-connection after sending
  *				HLS and video chunk pair.
- *	18-APR-2017	RRL	Resolved problem with the HLS mode: now it are two variants: m3u8 and chunk.
+ *
+ *	18-APR-2017	RRL	Resolved problem with the HLS mode: now it are two variants: m3u8 and chunk;
+ *				correct incorrect sscanf's format specs in the read_stream();
  *
  * --
  */
@@ -241,8 +243,6 @@ int usage (void)
 	puts(_usage);
 	return STS$K_WARN;
 }
-
-
 
 /*
  *++
@@ -811,7 +811,7 @@ DWORD	bcnt, boff = 0;
 	if ( fname[0] && ((hFile = CreateFile(fname, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, 
 			OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) ) // FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN
 		{
-		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
+		if ( 2 == sscanf(fname, "%d---%d", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
 
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
@@ -1038,7 +1038,8 @@ int	init_security_attributes_allow_all (struct security_attributes *obj)
 	return	1;
 } 
 
-/*
+#if	0
+
 **  Description:
 **	Read from network socket HTTP URL-encoded formed request with timeout
 
@@ -1128,6 +1129,8 @@ struct timeval	tmos = {__tmo__, 0};
 
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, __tmo__, len);
 }
+
+#endif
 
 void	sig_handler (int signo)
 {
