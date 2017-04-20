@@ -379,11 +379,11 @@ int	status;
 
 	/* We are alone ?	*/
 	if ( !(hMutex = CreateMutex (NULL, TRUE, mtx_name)) )
-		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", mtx_name, GetLastError());
+		$LOG(STS$K_FATAL, "CreateMutex (%s) -> %d", mtx_name, status = GetLastError());
 	else if ( GetLastError() == ERROR_ALREADY_EXISTS ) 
 		{
 		CloseHandle(hMutex);
-		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", mtx_name, GetLastError());
+		return	$LOG(STS$K_INFO, "CreateMutex (%s) -> %d", mtx_name, status = GetLastError());
 		}
 
 	/* Get a path where we has been executed	*/

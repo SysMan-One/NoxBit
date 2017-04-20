@@ -77,6 +77,7 @@
  *				correct incorrect sscanf's format specs in the read_stream();
  *				fixed an incorrect idle count computing;
  *
+ *	20-APR-2017	RRL	Correct processing of the HLS requests.
  * --
  */
 
@@ -88,9 +89,9 @@
 
 #if	WIN32
 	#if	(_WIN64)
-		#define	__ARCH__	"Win64"
+		#define	__ARCH_NAME__	"Win64"
 	#else
-		#define	__ARCH__	"Win32"
+		#define	__ARCH_NAME__	"Win32"
 	#endif
 #endif
 
@@ -165,7 +166,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"Connection: close" CRLF
 	"Cache-Control: no-cache, max-age=0" CRLF 				
 	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-	"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
+	"Server: StarLet-TV PA/" __ARCH_NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
 	"Content-Length: %d" CRLF
 
 	CRLF},
@@ -176,7 +177,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"#EXT-X-MEDIA-SEQUENCE:%d" CRLF	/*	"#EXT-X-DISCONTINUITY-SEQUENCE" CRLF	*/
 	"#EXT-X-TARGETDURATION:%d" CRLF
 	"#EXTINF:%d.0," CRLF
-	"/hls?cid=%d&sid=%d&chunk=%d" CRLF},		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
+	"/hls.chunk?cid=%d&sid=%d&chunk=%d" CRLF},		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
 
 	ans[] = {	"HTTP/1.1 200 OK" CRLF 
 				"Version: HTTP/1.1" CRLF
@@ -186,7 +187,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH_NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF },
 
 	ans_hls[] = {"HTTP/1.1 200 OK" CRLF 
@@ -198,7 +199,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH_NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF};
 
 
@@ -1158,7 +1159,7 @@ time_t	stime, etime;
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
 
 	/*
-	 * Establishning a signals handler
+	 * Establishing signal handler
 	 */
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
@@ -1236,11 +1237,9 @@ time_t	stime, etime;
 
 	/* Looping ... waiting for something ... */
 	while (!hls &&  !exit_flag && ((idle_flag++)  < (2 * duration)) )
+		{
 		Sleep(2 * 1000);
-
-	closesocket(clnt_sd);
-
-	exit_flag = exit_flag ? exit_flag : idle_flag;
+		}
 
 	if ( !hls )
 		{
@@ -1253,5 +1252,7 @@ time_t	stime, etime;
 		}
 
 
-	return	$LOG(exit_flag, "[#%d] CID=%d : Stopped, idle_flag = %d", clnt_sd, cid, idle_flag);
+	closesocket(clnt_sd);
+
+	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
 }

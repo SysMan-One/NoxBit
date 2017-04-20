@@ -86,6 +86,8 @@
  *
  *	18-APR-2014	RRL	Refactoring logic of processing HLS request;
  *				fixed popuping balon every request (every 50+ seconds) in the HLS mode;
+ *
+ *	20-APR-2017	RRL	Reset qi_sd to initial state (INVALID_SOCKET)  in the main processing loop.
  * --
  */
 
@@ -1457,6 +1459,8 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 	for (len = sizeof(remote) ; !exit_flag; len = sizeof(remote))
 		{
 		memset(&req, 0, sizeof(req));
+		qi_sd = INVALID_SOCKET;
+
 		
 		/* Wait and accept incoming connection request	*/
 		len = sizeof(remote);

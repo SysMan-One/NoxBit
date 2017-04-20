@@ -91,6 +91,8 @@
  *				added routine getparams() to retrieve options from registry:
  *				set exit_flag on alert = 1037;
  *
+ *	20-APR-2017	RRL	Correct handling of non-active translaiton;
+ *					added some more logging.
  *--
  */
 #include	<stdio.h>
@@ -326,15 +328,18 @@ CID	cid_info;
 		status = 1;
 
 		if ( !cids.empty() )
-		{
-			for (std::list<CID>::iterator pcid = cids.begin(); (pcid != cids.end()) && !exit_flag; pcid++)
 			{
+			for (std::list<CID>::iterator pcid = cids.begin(); (pcid != cids.end()) && !exit_flag; pcid++)
+				{
+				$IFTRACE(trace, __TFAC__ "cid_info.qi_sd=%d vs pcid->cid=%d", cid_info.qi_sd, pcid->cid);
+
 				if ( !(status = (pcid->cid - cid_info.cid)) )
 					{
 					/*
 					** Save a state of the CID and fix a time when this CID is switched off
 					*/
 					pcid->tswoff = (pcid->state = cid_info.state) ? 0  : time(&pcid->tswoff);
+					pcid->tstamp = (cid_info.state) ? time(&cid_info.tstamp) : pcid->tstamp;
 
 					/* Just ignore has been received CID,
 					 * close channel, break loop ...
@@ -350,8 +355,8 @@ CID	cid_info;
 
 					break;						
 					}
+				}
 			}
-		}
 
 		/*
 		 * Add new content_id 
@@ -363,7 +368,7 @@ CID	cid_info;
 			 */
 			if ( (cid_info.qi_sd = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, &cid_info.wsapi, 0, 0)) != INVALID_SOCKET )
 				{						
-				/* Retreive and save remote socket for logging and debuging purpose */
+				/* Retrieve and save remote socket for logging and debugging purpose */
 				status = sizeof(struct sockaddr);
 				getpeername(cid_info.qi_sd, (struct sockaddr *) &cid_info.rsock, (int *) &status);
 
@@ -486,7 +491,7 @@ HANDLE	sema_hnd;
 		*/
 		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] Remove CID=%d has not been updated for the past %d seconds, state = %d",
+			$LOG(STS$K_WARN, "[#%d]  CID=%d : Removed has not been updated for the past %d seconds, state = %d",
 				pcid->qi_sd, pcid->cid, keep, pcid->state);				
 
 			_stmqr$shut(pcid->qi_sd);
@@ -499,7 +504,7 @@ HANDLE	sema_hnd;
 			{
 			/*
 			** We expect that 13 seconds is enough time to start the STM-Agent for the CID
-			** Check an existen semaphore for the CID, and killing torrents has not served by
+			** Check an existing semaphore for the CID, and killing torrents has not served by
 			** died STM-Agents
 			*/
 			sprintf(sema_name, "Global\\StarLet-TV-CID=%d", pcid->cid);
@@ -507,7 +512,7 @@ HANDLE	sema_hnd;
 			if ( !(sema_hnd = OpenSemaphore(NULL, FALSE, sema_name))
 					&& (GetLastError() != ERROR_ACCESS_DENIED) )
 				{
-				$IFTRACE(trace, __TFAC__ "No STM-Agent for the CID=%d (%s), errno = %d", pcid->cid, sema_name, GetLastError());
+				$LOG(STS$K_ERROR, "[#%d]  CID=%d : Removed due missing STM-Agent (%s), errno = %d", pcid->qi_sd, pcid->cid, sema_name, GetLastError());
 
 				_stmqr$shut(pcid->qi_sd);
 				pcid = cids.erase(pcid);
