@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-01"
 
 /*
  *++
@@ -44,7 +44,7 @@
  *				increment revision level to X.54;
  *				added /CONFIG and /LOGFILE&/LOGSIZE options;
  *				improved I/O error handling in the __sendw();
- *				xmit_stream(): changed IN_MODIFY to IN_CLOSE, replaced incorrect cloe() with fclose();
+ *				(): changed IN_MODIFY to IN_CLOSE, replaced incorrect cloe() with fclose();
  *				read_stream(): replaced incorrect cloe() with fclose();
  *				improved error diagnostics;
  *
@@ -55,6 +55,16 @@
  *
  *	18-APR-2017	RRL	Fixed a bug with extraction of the fseq for extistent file in the
  *				read_stream();
+ *
+ *	21-APR-2017	RRL	Introduced changes related to the HLS support from the STM-Agent.c/Win32.
+ *
+ *	25-APR-2017	RRL	Added streaming over mutlicast.
+ *
+ *	28-APR-2017	RRL	Added /BUFCNT
+ *
+ *	11-MAY-2017	ARL/RRL	Fixed a bug with extracting a file sequence number for existen file in the read_stream (), xmit_stream ();
+ *				redesiging a main loop;
+ *				improved diagnostic mesages.
  *
  *--
  */
@@ -75,25 +85,44 @@
 #include	<sys/socket.h>
 #include	<sys/inotify.h>
 
+#include	<arpa/inet.h>
+#include	<netinet/in.h>
+#include	<sys/socket.h>
+#include	<netdb.h>
+
 /*
  * Defines and includes for enable extend trace and logging
  */
-//#define		__TRACE__		/* Enable $TRACE facility macro				*/
-//#define		_DEBUG			/* Turn ON additional debuging output of the $LOG	*/
+//#define		__TRACE__		/* Enable $TRACE facility macro			*/
+//#define		_DEBUG			/* Turn ON additional debuging output of the $LOG*/
 
-#define		__FAC__	"AGENT"		/* Enable empty FAC prefix				*/
-#define		__TFAC__ __FAC__ ": "	/* Special prefix for $TRACE		*/
-#include	"StarLet.h"		/* Trace and logging utils				*/
+#define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
+#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE			*/
+#include	"StarLet.h"			/* Trace and logging utils			*/
+
+#ifndef	__ARCH__NAME__
+#define	__ARCH__NAME__	"VAX"
+#endif
 
 /* MPEGDEFS.H	*/
 #define MPEG2TS$K_SYNCBYTE	0x47
 #define MPEG2TS$K_PKTSZ		188
+#define	MCAST_SENDSZ	((1500/MPEG2TS$K_PKTSZ)*MPEG2TS$K_PKTSZ)
+
+
+#define	IOBUFSZ		0xFFFF		/* An I/O buffers size				*/
+					/* An I/O size aligned to MPEG TS packet size	*/
+#define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
+#define	IOBUFCNT	64		/* A total number of buffers			*/
+
 
 
 /* Global configuration parameters  */
-ASC	vcache = {$ASCINI("/tmp/vcache")}, /* A directory to keep accumulated files	*/
-	cfgfile = {0},		/* A name of the config file				*/
-	logfile = {$ASCINI("")};/* Log file name					*/
+ASC	vcache = {$ASCINI("/tmp/vcache")},	/* A directory to keep accumulated files*/
+	cfgfile = {0},				/* A name of the config file			*/
+	logfile = {0},				/* Log file name				*/
+	req_sid = {0},
+	req_mcast = {0};			/* Parameters set for multicatsing		*/
 
 int		trace = 0,			/* Produce extensible diagnostic output		*/
 		clnt_sd = -1,			/* Descriptor of I/O network channel		*/
@@ -101,7 +130,9 @@ int		trace = 0,			/* Produce extensible diagnostic output		*/
 		delay = 7,			/* Delay in seconds before start streaming	*/
 		hls = 0,			/* A flag that VT is the HTML5 Video player	*/
 		duration = 55,			/* A duration of the videofragment (chunk)	*/
-		logsize = 0;
+		logsize = 0,
+		chunk = 0,
+		bufcnt = IOBUFCNT;
 
 int		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 						/* keep a file size to be sent to VT		*/
@@ -109,6 +140,8 @@ int		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 OPTS optstbl [] =
 {
 	{$ASCINI("config"),	&cfgfile,sizeof(cfgfile.sts),	OPTS$K_CONF},
+	{$ASCINI("sid"),	&req_sid, sizeof(req_sid.sts),	OPTS$K_STR},
+	{$ASCINI("chunk"),	&chunk, 0,			OPTS$K_INT},
 	{$ASCINI("cid"),	&cid,	0,			OPTS$K_INT},
 	{$ASCINI("dir"),	&vcache, sizeof(vcache.sts),	OPTS$K_STR},
 	{$ASCINI("trace"),	&trace,	0,			OPTS$K_OPT},
@@ -117,22 +150,19 @@ OPTS optstbl [] =
 	{$ASCINI("hls"),	&hls,	0,			OPTS$K_OPT},
 	{$ASCINI("duration"),	&duration,	0,		OPTS$K_INT},
 
+	{$ASCINI("mcast"),	&req_mcast, sizeof(req_mcast.sts),OPTS$K_STR},
+
 	{$ASCINI("logfile"),	&logfile, sizeof(logfile.sts),	OPTS$K_STR},
 	{$ASCINI("logsize"),	&logsize,	0,		OPTS$K_INT},
+
+	{$ASCINI("bufcnt"),	&bufcnt,	0,		OPTS$K_INT},
+
 
 	OPTS_NULL
 };
 const int optslen = $ARRSZ(optstbl);
 
-const char _usage [] =
-{
-	"STM-Agent	<options list>\n"
-	"  options:	-dir		- where were store temp files\n"
-//	"		-cid		- for internal use\n"
-	"		-trace		- additional tracing\n"
-	"		-delay		- start streaming delay in seconds\n"
-	"example:	-dir=/tmp -trace=1\n"
-};
+struct sockaddr_in maddr;
 
 /*
 **	From and send an answer with a plyalist in the .M3U8 format
@@ -141,11 +171,11 @@ const char _usage [] =
 const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"Content-Type: application/vnd.apple.mpegurl" CRLF
 	"Access-Control-Allow-Origin: *" CRLF
-	"Connection: keep-alive" CRLF
+	"Connection: close" CRLF
 	"Content-Length: %d" CRLF
 	"Cache-Control: no-cache, max-age=0" CRLF
 	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-	"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
+	"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
 	CRLF},
 
 	plist_fmt [] = {
@@ -154,29 +184,29 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"#EXT-X-MEDIA-SEQUENCE:%d" CRLF	/*	"#EXT-X-DISCONTINUITY-SEQUENCE" CRLF	*/
 	"#EXT-X-TARGETDURATION:%d" CRLF
 	"#EXTINF:%d.0," CRLF
-	"/hls?cid=%d" CRLF},		/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
+	"hls.chunk?cid=%d&sid=%d&chunk=%d" CRLF},	/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
 
 	ans[] = {	"HTTP/1.1 200 OK" CRLF
 				"Version: HTTP/1.1" CRLF
 				"Content-Type: video/mp2t" CRLF
-				"Connection: keep-alive" CRLF
+				"Connection: close" CRLF
 				"Accept-Ranges: bytes" CRLF
 				"Cache-Control: no-cache, max-age=0" CRLF
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-				"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__
-				CRLF CRLF },
+				"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
+				CRLF },
 
 	ans_hls[] = {	"HTTP/1.1 200 OK" CRLF
 				"Version: HTTP/1.1" CRLF
 				"Access-Control-Allow-Origin: *" CRLF
 				"Content-Type: video/mp2t" CRLF
-				"Connection: keep-alive" CRLF
+				"Connection: close" CRLF
 				"Content-Length: %d" CRLF
 				"Accept-Ranges: bytes" CRLF
 				"Cache-Control: no-cache, max-age=0" CRLF
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-				"Server: StarLet-TV PA/Snake Oil/" __REVISION__ "/Build at " __DATE__ " " __TIME__
-				CRLF CRLF};
+				"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
+				CRLF };
 
 
 
@@ -184,10 +214,7 @@ pid_t	pid;				/* pid of process				*/
 int	exit_flag, 			/* Global 'stop working' flag			*/
 	idle_flag;			/* A global idle flag				*/
 
-#define	IOBUFSZ		0xFFFF		/* An I/O buffers size				*/
-					/* An I/O size alignet to MPEG TS packet size	*/
-#define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
-#define	IOBUFCNT	(512+1024)	/* A total number of buffers			*/
+
 #define	RETRYCOUNT	13		/* Initial retry count				*/
 #define	IOTMO		(1 + (55/RETRYCOUNT))/* I/O timeout in seconds			*/
 #define	MAXDEVIATION	120		/* A maximum deviation of the sequence number	*/
@@ -195,13 +222,16 @@ int	exit_flag, 			/* Global 'stop working' flag			*/
 
 const mode_t semprot = S_IRWXU | S_IRWXG ;
 
+struct timeval	interframe_sleep = {0, 2000000};
 
 struct _stm_buf				/* One item of Stream buffer			*/
 {
 	ENTRY	links;			/* Left, right links, used by queue macros	*/
+	struct timespec titnvl;		/* An interval of MPEG-TS frames		*/
 	int	len;			/* Actual length of data in the buffer		*/
 	char buf[IOBUFSZ];		/* Buffer itself				*/
-} _stm_buf_area[IOBUFCNT];		/* We declare a static buffers area		*/
+} * _stm_buf_area;			/* We declare a static buffers area		*/
+
 
 QUEUE	free_bufs = QUEUE_INITIALIZER,
 	busy_bufs = QUEUE_INITIALIZER;
@@ -213,85 +243,6 @@ pthread_cond_t	start_reading_sign,
 
 char	sema_name [NAME_MAX];
 sem_t	*sema_hnd;
-
-
-/*
- * Output usage syntax
- */
-int usage ()
-{
-	puts(_usage);
-	return STS$K_WARN;
-}
-
-/*
-**  Description:
-**	Read from network socket HTTP URL-encoded formed request with timeout
-**
-**  Input:
-**	sd	- socket descriptor
-**	buf	- a buffer to accept received request
-**	bufsz	- a size of the buffer
-**
-**  Output:
-**	retlen	- a length of the HTTP request w/o termination CRLFCRLF sequence
-**
-**  Returns:
-**	Condition code: SS$_NORMAL - on success
-**
-*/
-int	read_request	(
-			int	sd,
-			char *	buf,
-			int	bufsz,
-			int *	retlen
-			)
-{
-int	status, len, tmo = 5;
-char	*cp;
-struct pollfd pfd = {sd, POLLIN, 0};
-
-	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP URL-Encoded request (timeout = %d seconds) ...", sd, tmo);
-
-	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
-		{
-		/*
-		 * Wait for data or disconection ...
-		*/
-		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
-			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
-
-		if ( !(pfd.revents & POLLIN) )
-			continue;
-
-		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
-			{
-			cp	+= status;
-			len	+= status;
-
-			/* <CR><LF><CR><LF> ? */
-			if ( (len >= sizeof(CRLFCRLF))
-				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
-				{
-				*retlen = (len - sizeof(CRLFCRLF));
-				buf[*retlen] = '\0';
-
-				$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", len, len, buf);
-
-				return	STS$K_SUCCESS;
-				}
-
-			continue;
-			}
-
-		$IFTRACE(trace, __TFAC__ "recv() -> %d, errno = %d", status, errno);
-
-		if ( status <= 0 )
-			break;
-		}
-
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP URL-encoded request in %d seconds (got %d octets)", sd, tmo, len);
-}
 
 
 /*
@@ -334,7 +285,10 @@ time_t	now, etime;
 
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
+			{
+			$LOG(STS$K_FATAL, "[#%d] CID=%d : I/O timeout reached", sd, cid);
 			break;
+			}
 
 		/* Unexpected events ?!			*/
 		if ( pfd.revents & (~POLLOUT) )
@@ -345,7 +299,7 @@ time_t	now, etime;
 		if ( !(pfd.revents & POLLOUT) )
 			{
 			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : poll() -> %d, .revents = %08x(%08x), errno = %d",
-						sd, cid, status, pfd.revents, pfd.events, errno);
+					sd, cid, status, pfd.revents, pfd.events, errno);
 			continue;
 			}
 
@@ -361,10 +315,132 @@ time_t	now, etime;
 		len	-= status;
 		}
 
-
-	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Sending %d (rest %d) octets (tmo=%d), status = %d, errno = %d",
-			sd, cid, bufsz, len, etime - now, status, errno);
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Sending %d (rest %d) octets (tmo=%d), status = %d, errno = %d, exit_flag = %d",
+			sd, cid, bufsz, len, etime - now, status, errno, exit_flag);
 }
+
+
+/*
+**  Description:
+**	Wait for socket become ready to accept new data, send.
+**
+**  Input:
+**	sd	- socket descriptor
+**	buf	- a buffer with data
+**	bufsz	- a size of data in the buffer
+**	tintvl	- an interval of sending MPEG-TS frames.
+**
+**  Returns:
+**	Condition code: SS$_NORMAL - on success
+**
+*/
+static inline int __sendw_mcast
+		(
+		int	sd,
+		char	*buf,
+		int	 bufsz,
+	struct timespec *tintvl
+			)
+
+{
+int	status = 0, len = 0;
+char	*cp;
+static const socklen_t	alen = sizeof(struct sockaddr);
+struct	timespec tstart = {0, 0}, tend = {0, 0}, tdelta = {0, 0};
+
+	/* Main loop ... */
+	for ( len = bufsz, cp = buf; !exit_flag && len; )
+		{
+		clock_gettime(CLOCK_MONOTONIC, &tstart);
+
+		status = sendto(sd, cp,  $MIN(len,  MCAST_SENDSZ), 0, &maddr, alen);
+
+		clock_gettime(CLOCK_MONOTONIC, &tend);
+
+		__starlet$sub_time(&tend, &tstart, &tdelta);
+		__starlet$sub_time(tintvl, &tdelta, &tdelta);
+
+		tdelta.tv_nsec /= (MCAST_SENDSZ)/MPEG2TS$K_PKTSZ;
+
+
+		while ( nanosleep(&tdelta, &tdelta) < 0 && (errno == EINTR) );
+
+		if ( len == status )
+			return	STS$K_SUCCESS;
+		else if ( !status )
+			continue;
+
+		if ( status < 0 )
+			break;
+
+		cp	+= status;
+		len	-= status;
+		}
+
+	return	$LOG(STS$K_ERROR, "[#%d] CID=%d : Sent %d from %d octets, status = %d, errno = %d, exit_flag = %d",
+			sd, cid, len, bufsz, status, errno, exit_flag);
+}
+
+
+/*
+ *
+ *  Description: Initalize a socket  and binding it to a given multicast group.
+ *
+ *  Imlicit input:
+ *	runparams:	configuration vector
+ *
+ *  Output:
+ *	sock:		A socket descriptor
+ *
+ *  Return:
+ *	condition code
+ *
+ */
+int	__init_mcast	(
+			int *	sd
+			)
+{
+int	status, on = 1, port = 0;
+char	host[256] = {NAME_MAX}, buf[NAME_MAX] = {0}, intf [NAME_MAX] = {0} ;
+
+	if ( 2 != sscanf($ASCPTR(&req_mcast), "%[^:\n]:%[^/\n]/%[^\n]", host, buf, intf) )
+		return	$LOG(STS$K_FATAL, "CID=%d : Illformed arguments list '%.*s'", cid, $ASC(&req_mcast));
+
+	port = atoi(buf);
+
+	/*
+	 * Initialize socket structure
+	 */
+	memset( &maddr, 0, sizeof(maddr) );
+	maddr.sin_family = AF_INET;
+	maddr.sin_port   = htons(port);
+
+	if ( -1 !=  (status = inet_addr(host)) )
+		maddr.sin_addr.s_addr = status;
+	else	return  $LOG(STS$K_FATAL, "CID=%d : Cannot convert '%s' to internal representative", cid, host);
+
+	/*
+	 * Create handle of socket
+	 */
+	if ( 0 > (*sd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0)) )
+		return	$LOG(STS$K_FATAL, "CID=%d : socket(AF_INET, SOCK_DGRAM) -> %d", cid, errno);
+
+	if ( setsockopt(*sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
+		$LOG(STS$K_WARN, "setsockopt(%d, SO_REUSEADDR) : %s", *sd, strerror(errno));
+	else $IFTRACE(trace, __TFAC__ "[#%d] CID=%d : setsockopt(%d, SO_REUSEADDR) :  SUCCESS", *sd, cid);
+
+	/*
+	 * Optionaly try to bind the socket to particalar network interface
+	 */
+	if ( intf[0] && (status = setsockopt(*sd, SOL_SOCKET, SO_BINDTODEVICE, intf, strlen(intf))) )
+		$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_BINDTODEVICE, %s) -> %d, errno = %d", *sd, cid, intf, status, errno);
+
+	if ( trace && (status = setsockopt(*sd, IPPROTO_IP, IP_MULTICAST_LOOP, &on, sizeof(on))) )
+		$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_BINDTODEVICE) -> %d, errno = %d", *sd, cid, status, errno);
+
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Initialized multicast to %s:%d", *sd, cid, inet_ntoa(maddr.sin_addr), ntohs(maddr.sin_port));
+}
+
 
 /*
 **  Description:
@@ -382,32 +458,28 @@ int	send_playlist	(
 		int	clnt_sd
 			)
 {
-int	status, hlen, blen;
+int	hlen, blen;
 char	hdr[1024], body[1024];
 static time_t	seq = 0;
 
 	if ( !seq )
 		seq = time(&seq);
 
-	blen = sprintf(body, plist_fmt,  seq++, duration + 2, duration + 1, cid );
+	blen = sprintf(body, plist_fmt,  seq, duration + 2, duration + 1, cid, getpid(), seq);
 	hlen = sprintf(hdr, hdr_fmt, blen);
 
+	seq++;
+
 	if ( !( 1 & (__sendw(clnt_sd, hdr, hlen))) )
-		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, hlen, errno);
+		return	$LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, hlen, errno);
 
 	if ( !( 1 & (__sendw(clnt_sd, body, blen))) )
-		status = $LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, blen, errno);
-	else	{
-		status = SS$_NORMAL;
-		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent answer[0:%d] = \n%.*s%.*s", clnt_sd, cid, hlen, hlen, hdr, blen, body);
-		}
+		return	$LOG(STS$K_ERROR, "[#%d] CID=%d : send (%d octets), errno = %d", clnt_sd, cid, blen, errno);
 
-	return	status;
+	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent M3U8[0:%d] = \n%.*s%.*s", clnt_sd, cid, hlen, hlen, hdr, blen, body);
+
+	return	SS$_NORMAL;
 }
-
-
-
-
 
 
 /*
@@ -427,13 +499,18 @@ static time_t	seq = 0;
  *
  *--
  */
-int read_stream_file(FILE *inpf, char *fname)
+int read_stream_file(FILE *inpf, char *fname, int fsize)
 {
 int status = STS$K_SUCCESS, i, *iptr, misscnt = 0, bcnt;
-struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
+struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0}, tintvl = {0, 0};
 struct _stm_buf	*sbuf = NULL;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
+	tintvl.tv_nsec = (duration * 1000000000L)/(fsize/MPEG2TS$K_PKTSZ);
+
+	$IFTRACE(trace, "'%s', %d octets, %d nanosecs interval", fname, fsize, tintvl.tv_nsec);
+
+	/* Main reading loop ...	*/
 	for ( bcnt = 0, sbuf = NULL; !exit_flag; )
 		{
 		if ( !sbuf )
@@ -470,6 +547,10 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 			status = SS$_NORMAL;
 			break;
 			}
+
+
+		sbuf->titnvl = tintvl;
+
 
 		bcnt += sbuf->len;
 
@@ -552,14 +633,13 @@ int xmit_stream_file(FILE *inpf, char *fname)
 {
 int status = STS$K_SUCCESS, len, *iptr, i, misscnt = 0, bcnt = 0;
 char	buf[IOREADSZ];
+struct stat	sb;
 
+	stat(fname, &sb);
+	chunklen = sb.st_size;
 
-	/* Expect STREAM request	*/
-	if ( !(1 & (status = read_request(clnt_sd, buf, sizeof(buf), &len))) )
-		return	status;
-
-	/* Send HTTP's header of answer to client */
-	len = sprintf(buf, ans_hls, chunklen = ftell(inpf));
+	/* Send HTTP's header MP2TS */
+	len = sprintf(buf, ans_hls, chunklen);
 	$IFTRACE(trace, __TFAC__  "[#%d] CID=%d : ---------\n%.*s", clnt_sd, cid, len, buf);
 
 	if ( !(1 & __sendw(clnt_sd, buf, len)) )
@@ -571,6 +651,8 @@ char	buf[IOREADSZ];
 		{
 		if ( (len = fread(buf, 1, IOREADSZ, inpf)) < 0 )
 			return $LOG(STS$K_ERROR, "[#%d] CID=%d : fread() error -> %d", clnt_sd, cid, errno);
+
+		bcnt += len;
 
 		/*
 		 * Check a data in the buffer for a consecution of zero octets (we don't expect so in the real multimedia stream),
@@ -626,16 +708,6 @@ char	buf[IOREADSZ];
 
 	$LOG(status , "[#%d] CID=%d : Loaded from '%s' %d from %d octets", clnt_sd, cid, fname, bcnt, chunklen);
 
-	if ( 1 & status )
-		{
-		/* Expect HLS request	*/
-		if ( !(1 & (status = read_request(clnt_sd, buf, sizeof(buf), &status))) )
-			return	status;
-
-		if ( !(1 & (status = send_playlist(clnt_sd))) )
-			return	status;
-		}
-
 	return status;
 }
 
@@ -664,15 +736,13 @@ int	xmit_stream(void *arg)
 {
 DIR     *dir;
 struct  dirent *dent;
-char    fname[NAME_MAX], fname2[NAME_MAX] = {0}, FileMask[NAME_MAX];
+char    fname[NAME_MAX], fname_old[NAME_MAX] = {0}, FileMask[NAME_MAX];
 FILE    *inpf;
-struct stat	sb, __sb2 = {0};
+struct stat	sb, sb_old = {0};
 int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event), fseq = 0;
 char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
-
-	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&vcache));
 
 	/*
 	 * Init inotify and add watching
@@ -680,10 +750,11 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	if ( (fd = inotify_init()) == -1 )
 		return	$LOG(exit_flag = STS$K_FATAL, "[#%d] CID=%d : inotify_init(), errno = %d", clnt_sd, cid, errno);
 
-	if ( (wd = inotify_add_watch(fd, $ASCPTR(&vcache), /*IN_CREATE | IN_MOVED_TO |*/ IN_MODIFY)) == -1 )
+	if ( (wd = inotify_add_watch(fd, $ASCPTR(&vcache), IN_CLOSE_WRITE)) == -1 )
 		return	$LOG(exit_flag = STS$K_FATAL, "[#%d] CID=%d : inotify_add_watch() failure -> %d", clnt_sd, cid, errno);
 
 	pfd.fd = fd;
+
 
 	/* Save path to the directory with torrent files with specified CID and open it */
 	if ( !(dir = opendir($ASCPTR(&vcache))) )
@@ -709,14 +780,14 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			}
 
 		/* * Is the current file oldest then previous ? */
-		if ( sb.st_mtime < __sb2.st_mtime )
+		if ( sb.st_mtime < sb_old.st_mtime )
 			continue;
 
 		/*
 		 * Store status block of the current file
 		 */
-		__sb2 = sb;
-		strcpy(fname2, fname);
+		sb_old = sb;
+		strcpy(fname_old, fname);
 		}
 
 	closedir(dir);
@@ -724,18 +795,26 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	/*
 	 * Open next file in directory
 	 */
-	if ( fname2[0] && (inpf = fopen(fname2, "rb")) )
+	if ( fname_old[0] && (inpf = fopen(fname_old, "rb")) )
 		{
-		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
-			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
+		char *cp;
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
+		if ( !(cp = strrchr (fname_old, __PATH_SEPARATOR)) )
+			cp = fname_old;
+		else	cp++;
+
+		if ( 2 == sscanf(cp, "%d---%d", &fseq, &fseq) )
+			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname_old, fseq);
+
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname_old, idle_flag);
 		idle_flag = 0;
 
-		if ( !(1 & xmit_stream_file(inpf, fname)) )
-			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
+		if ( !(1 & xmit_stream_file(inpf, fname_old)) )
+			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname_old, errno);
 
 		fclose(inpf);
+
+		return	SS$_NORMAL;
 		}
 	else	{
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Delay %d sec ... ", clnt_sd, cid, delay);
@@ -744,16 +823,17 @@ struct	pollfd pfd = {0, POLLIN, 0};
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Start waiting new files ...", clnt_sd, cid);
 
+
 	/*
 	 * Now we start reading files by using inotify
 	 */
 	while ( !exit_flag )
 		{
 		/* Wait for file event ... */
-		if( (status = poll(&pfd, 1, 1000)) <= 0 )
+		if( (status = poll(&pfd, 1,  1000)) <= 0 )
 			{
 			if ( status < 0 )
-				$LOG(STS$K_ERROR, "CID=%d : poll() error -> %d", cid, errno);
+				$LOG(STS$K_ERROR, "[#%d] CID=%d : poll() error -> %d", clnt_sd, cid, errno);
 			continue;
 			}
 
@@ -784,7 +864,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 					* A sequence of the new file is out of range - we need to resynchronizing
 					*/
 					$LOG(STS$K_WARN, "[#%d] CID=%d : %d out of range [%d ; %d], reset sequence %d to = %d",
-							cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
+							clnt_sd, cid, status, fseq - MAXDEVIATION, fseq + MAXDEVIATION, fseq, status);
 
 					fseq = status;
 					}
@@ -857,7 +937,7 @@ DIR     *dir;
 struct  dirent *dent;
 char    fname[NAME_MAX], fname_old[NAME_MAX] = {0}, FileMask[NAME_MAX];
 FILE    *inpf;
-struct stat	sb, sb_old = {0};
+struct stat	sb = {0}, sb_old = {0};
 int	length, fd, wd, status, i, n_sz = sizeof(struct inotify_event), fseq = 0;
 char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
@@ -918,13 +998,19 @@ struct	pollfd pfd = {0, POLLIN, 0};
 	 */
 	if ( fname_old[0] && (inpf = fopen(fname_old, "rb")) )
 		{
-		if ( 2 == sscanf(fname_old, "%d---%d", &fseq, &fseq) )
+		char *cp;
+
+		if ( !(cp = strrchr (fname_old, __PATH_SEPARATOR)) )
+			cp = fname_old;
+		else	cp++;
+
+		if ( 2 == sscanf(cp, "%d---%d", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname_old, fseq);
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname_old, idle_flag);
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading existen '%s' ..., idle_flag = %d", clnt_sd, cid, fname_old, idle_flag);
 		idle_flag = 0;
 
-		if ( !(1 & read_stream_file(inpf, fname_old)) )
+		if ( !(1 & read_stream_file(inpf, fname_old, sb_old.st_size)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname_old, errno);
 
 		fclose(inpf);
@@ -1004,13 +1090,19 @@ struct	pollfd pfd = {0, POLLIN, 0};
 				continue;
 				}
 
+			if ( stat(fname, &sb) )
+				{
+				$LOG(STS$K_ERROR, "[#%d] CID=%d : stat('%s') -> %d", clnt_sd, cid, fname, errno);
+				continue;
+				}
+
 			/*
 			 *  Reading file to stream buffer
 			 */
 			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_flag = %d", clnt_sd, cid,  fname, idle_flag);
 			idle_flag = 0;
 
-			if ( !(1 & read_stream_file(inpf, fname)) )
+			if ( !(1 & read_stream_file(inpf, fname, sb.st_size)) )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
 
 			fclose(inpf);
@@ -1055,11 +1147,14 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start sending video data on net ...", clnt_sd, cid);
 
-	/* Send HTTP's header of answer to client	*/
-	i = sizeof(ans)-1;
-	if ( !(1 & __sendw(clnt_sd, ans, i)) )
-		return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets), errno = %d",
-			clnt_sd, cid, i, errno);
+	if ( !$ASCLEN(&req_mcast) )
+		{
+		/* Send HTTP's header of answer to client	*/
+		i = sizeof(ans)-1;
+		if ( !(1 & __sendw(clnt_sd, ans, i)) )
+			return	exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets), errno = %d",
+				clnt_sd, cid, i, errno);
+		}
 
 	/*
 	 * Start sending video stream
@@ -1094,7 +1189,11 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 			break;
 
 		/* Send portion to Video-Terminal	*/
-		if ( !(1 & __sendw(clnt_sd, sbuf->buf, sbuf->len)) )
+		if ( $ASCLEN(&req_mcast) )
+			status = __sendw_mcast (clnt_sd, sbuf->buf, sbuf->len, &sbuf->titnvl);
+		else status = __sendw(clnt_sd, sbuf->buf, sbuf->len);
+
+		if ( !(1 & status) )
 			{
 			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets), errno = %d", clnt_sd, cid, sbuf->len, errno);
 			break;
@@ -1145,6 +1244,27 @@ void	sig_handler (int signo)
 	exit(signo);
 }
 
+int	mcast_file	(char *srcfile)
+{
+int	status, len;
+FILE	*finp;
+char	buf[MCAST_SENDSZ];
+
+	status = __init_mcast(&clnt_sd);
+
+	finp = fopen(srcfile, "rb");
+	while ( !feof(finp))
+		{
+		struct timespec delta = {0, 200*1000000000L};
+
+
+		len = fread(buf, 1, sizeof(buf), finp);
+		status = __sendw_mcast (clnt_sd, buf, len, &delta);
+		}
+
+	fclose(finp);
+
+}
 
 /*
  * Main function: start scanning and streaming threads
@@ -1155,7 +1275,12 @@ int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
 
-	$LOG(STS$K_INFO, "Rev: " __REVISION__ ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+/*
+	return	mcast_file("/media/sf_Works/Demos/Streaming-System/STM-Receiver-FFMPEG-bin/23---1493287690.dat");
+*/
+
+
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process command line arguments
@@ -1231,20 +1356,32 @@ pthread_condattr_t condattr;
 	/* ... */
 	if ( hls )
 		{
-		status = send_playlist(clnt_sd);
-
-		if ( status = pthread_create(&strm_tid, NULL, xmit_stream, NULL) )
-			{
-			close(clnt_sd);
-			return $LOG(STS$K_FATAL, "[#%d] CID=%d : Creation streaming thread, errno = %d", clnt_sd, cid, errno);
-			}
+		if ( !chunk )
+			/* Send M3U8	*/
+			status = send_playlist(clnt_sd);
+			/* Send chunk	*/
+		else	status = xmit_stream($ASCPTR(&vcache));
 		}
 	else	{
+		if ( $ASCLEN(&req_mcast) )
+			{
+			//close(clnt_sd);
+			status = __init_mcast(&clnt_sd);
+			}
+
 		/*
 		 * Free buffers pool pre initialization
 		 */
-		for (i = 0; i < IOBUFCNT; i++)
+		bufcnt = $MAX(bufcnt, 2);
+		if ( !( _stm_buf_area = calloc(sizeof(struct _stm_buf), bufcnt)) )
+			return	$LOG(STS$K_FATAL, "Allocating I/O buffer area (%d octets), %d buffers (%d octets)",
+				sizeof(struct _stm_buf) * bufcnt, bufcnt, IOBUFSZ);
+
+		for (i = 0; i < bufcnt; i++)
 			$INSQTAIL(&free_bufs, &_stm_buf_area[i], &status);
+
+		$LOG(STS$K_SUCCESS, "Initialized I/O buffer area (%d octets), %d buffers (%d octets)",
+			sizeof(struct _stm_buf) * bufcnt, bufcnt, IOBUFSZ);
 
 		/*
 		 * Set condition attributes
@@ -1281,27 +1418,27 @@ pthread_condattr_t condattr;
 		}
 
 
-	/* Looping ... waiting for something ... */
-	while ( !exit_flag && ((idle_flag++)  < 60) )
-		{
-		for (i = 3; i = sleep(i); );
-
-		/* Rewind logfile ... */
-		__starlet$rewindlogfile(logsize);
-		}
-
-
-	exit_flag = exit_flag ? exit_flag : SS$_NORMAL;
-
-	pthread_join(strm_tid, NULL);
-
+	/* non-HLS mode: looping ... waiting for something ... */
 	if ( !hls )
+		{
+		while ( !exit_flag && ((idle_flag++)  < 60) )
+			{
+			for (i = 3; i = sleep(i); );
+
+			/* Rewind logfile ... */
+			__starlet$rewindlogfile(logsize);
+			}
+
+		$LOG(STS$K_WARN, "[#%d] CID=%d : Unexpected break of main loop, idle_flag = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
+
+		pthread_join(strm_tid, NULL);
 		pthread_join(scan_tid, NULL);
+		}
 
 	close(clnt_sd);
 
 	if ( status = sem_close(sema_hnd) )
-		$LOG(STS$K_ERROR, "Close %s -> %d, errno = %d", sema_name, status, errno);
+		$LOG(STS$K_ERROR, "[#%d] CID=%d : Close %s -> %d, errno = %d", clnt_sd, cid, sema_name, status, errno);
 
-	return	$LOG(exit_flag, "[#%d] CID=%d : Stopped, idle_flag = %d", clnt_sd, cid, idle_flag);
+	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
 }

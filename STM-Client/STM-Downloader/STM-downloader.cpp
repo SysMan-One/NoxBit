@@ -69,6 +69,8 @@
  *				added functionality to support options: /LOGFILE, /LOGSIZE, /UPRATE, /DOWNRATE,
  *				/MAXPEERS;
  *				added peerid code to designate MIPS32 platform;
+ *
+ *	12-APR-2017	RRL	Added special error handling in the _stmqr$connect ().
  *--
  */
 
@@ -111,26 +113,27 @@
 /*
  * Declarations for use command line arguments
  */
-ASC	host = {$ASCINI("50.7.141.10,185.74.220.78")},	/* A host address for RPC communication		*/
+ASC	qiaddrs = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},	/* A host address for RPC communication		*/
 	vcache = {$ASCINI("/tmp/vcache")},		/* A directory root to keep accumulated files	*/
-					/* Name of Named Pipe				*/
 	pass = {$ASCINI("KuC1w0n")},
 	speer_id = {0},		/* Bit Torrent's Peer Id				*/
 	logfile = {0};		/* Log file name					*/
 
 int	stm_dldr_ctl,
-	keep = 120,		/* A time to keep torrent and *.dat files in seconds	*/
+	keep = 67,		/* A time to keep torrent and *.dat files in seconds	*/
 	trace = 0,		/* Produce extensible diagnostic output			*/
 	port_min = 6881,	/* Bottom border of rang listen ports for libTorrent	*/
 	port_max = 6889,	/* Top border of rang listen ports for libTorrent	*/
 	time_update = 5,	/* An interval of request for TI on QI			*/
 	uid = 999,
 	logsize = 0,
+	preset = 0,
 	uprate = 0, downrate = 0, maxpeers = 0;
 
 
 OPTS optstbl [] =
 {
+	{$ASCINI("host"),	&qiaddrs,	sizeof(qiaddrs.sts),	OPTS$K_STR},
 	{$ASCINI("config"),	NULL,	0,				OPTS$K_CONF},
 	{$ASCINI("uid"),	&uid, 0,				OPTS$K_INT},
 	{$ASCINI("pass"),	&pass, sizeof(pass.sts),		OPTS$K_PWD},
@@ -150,6 +153,8 @@ OPTS optstbl [] =
 	{$ASCINI("uprate"),	&uprate,	0,			OPTS$K_INT},
 	{$ASCINI("downrate"),	&downrate,	0,			OPTS$K_INT},
 	{$ASCINI("maxpeers"),	&maxpeers,	0,			OPTS$K_INT},
+
+	{$ASCINI("presets"),	&preset, 0,				OPTS$K_INT},
 
 	OPTS_NULL
 };
@@ -350,6 +355,7 @@ CID cid_info;
 					** Save a state of the CID and fix a time when this CID is switched off
 					*/
 					pcid->tswoff = (pcid->state = cid_info.state) ? 0  : time(&pcid->tswoff);
+					pcid->tstamp = (cid_info.state) ? time(&cid_info.tstamp) : pcid->tstamp;
 
 					/*
 					 * _stmqr$shut(cid_info.qi_sd);
@@ -492,9 +498,8 @@ sem_t	*sema_hnd;
 		*/
 		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] Remove CID=%d has not been updated for the past %d seconds, state = %d",
+			$LOG(STS$K_WARN, "[#%d]  CID=%d : Removed has not been updated for the past %d seconds, state = %d",
 				pcid->qi_sd, pcid->cid, keep, pcid->state);
-
 
 			sprintf(sema_name, "/StarLet-TV-CID=%d", pcid->cid);
 			if ( status = sem_unlink(sema_name) )
@@ -556,12 +561,7 @@ sem_t	*sema_hnd;
 		 * Remove old torrent
 		 */
 		if ( (now - keep) > st.added_time ) // && st.is_finished && torrent does_not_seeding
-			{
-			$IFTRACE(trace, __TFAC__ "Remove expired '%s': added_time = %d - now = %d (%d secs) > keep = %d",
-				st.name.c_str (), st.added_time, now, now - st.added_time, keep);
-
 			s.remove_torrent(*th);
-			}
 		}
 
 	return	STS$K_SUCCESS;
@@ -629,6 +629,10 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 		 * in other case get a next IP from list and try ...
 		 */
 		if ( 1 & (status = _stmqr$connect(&chan, addr, port, port)) )
+			break;
+
+		/* Special checking for C RTL on Android */
+		if ( !ctx )
 			break;
 		}
 
@@ -897,7 +901,7 @@ pthread_mutex_t	__mtx = PTHREAD_MUTEX_INITIALIZER;
 /*
  * Main function - parse command line arguments and start STM-Downloader
  */
-int main(int argc, char* argv[])
+int main	(int argc, char* argv[])
 {
 int	status;
 struct sigaction act;		/* Struct for redefine signal handler   */
@@ -906,7 +910,7 @@ pthread_t	dwnldr_tid,	/* Downloader thread			*/
 std::deque<alert*> alerts;
 time_t	lasttime = 0, nowtime = 0;
 
-	$LOG(STS$K_INFO, "Starting ... (built  at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process command line arguments
@@ -972,9 +976,21 @@ time_t	lasttime = 0, nowtime = 0;
 	s.listen_on(std::make_pair(port_min, port_max), ec);
 	if ( ec.value() != 0 )
 		return $LOG(STS$K_FATAL, "Error while create P2P session : %s", ec.message().c_str());
+
 	$LOG( STS$K_SUCCESS, "P2P session start listening on port: %d", s.listen_port ());
 
-	session_settings settings = s.settings();
+	//session_settings settings = s.settings();
+	session_settings settings ;
+
+	switch (preset)
+		{
+		case 1:
+			settings = min_memory_usage();
+			break;
+		case 2:
+			settings = high_performance_seed();
+			break;
+		}
 
 	/* Configurable limits ...	*/
 	settings.upload_rate_limit = uprate;
@@ -987,6 +1003,9 @@ time_t	lasttime = 0, nowtime = 0;
 		s.set_max_half_open_connections (maxpeers);
 		}
 
+	settings.peer_timeout = 13;
+	settings.peer_connect_timeout = 7;
+
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
 	settings.announce_to_all_trackers = true;
@@ -996,7 +1015,7 @@ time_t	lasttime = 0, nowtime = 0;
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet-TV PA/Snake Oil/" __REVISION__ "/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
@@ -1027,11 +1046,7 @@ time_t	lasttime = 0, nowtime = 0;
 		unsigned	r[2], i;
 		for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
 
-#ifdef	_MIPS_ARCH
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMM", r[0], r[1]);
-#else
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTMU", r[0], r[1]);
-#endif
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%X" __AGENT_CODE__ , r[0], r[1]);
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));
@@ -1065,7 +1080,7 @@ time_t	lasttime = 0, nowtime = 0;
 		/*
 		** We don't want to calling follows routines too frequently ...
 		*/
-		if ( (time(&nowtime) - 7) > lasttime )
+		if ( (time(&nowtime) - 5) > lasttime )
 			{
 			lasttime = nowtime;
 			purge_torrents();
@@ -1083,6 +1098,10 @@ time_t	lasttime = 0, nowtime = 0;
 			{
 			switch( (*a)->type() )
 				{
+				case	1037:	/* 1037: udp_error_alert 'UDP error: Сделана попытка выполнить операцию на объекте, не являющемся сокетом from: 0.0.0.0' */
+					exit_flag = $LOG(STS$K_FATAL, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
+					break;
+
 				//case	651:	//torrent_finished
 				case	717:
 				case	733:	// block_downloading_alert
