@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
-#define	__REVISION__	"X.54-01"
+#define	__REVISION__	"X.54-02"
 
 /*
  *++
@@ -66,6 +66,12 @@
  *				redesiging a main loop;
  *				improved diagnostic mesages.
  *
+ *	15-MAY-2017	RRL	X.54-02: Redesign __sendw_mcast () to use clock_nanosleep() with deadline time;
+ *				stole clock resolution correction from VLC's.
+ *
+ *	16-MAY-2017	RRL	Added some more diagnostics, align I/O buffer to 7 * 188 = 1316 octets.
+ *
+ *	17-MAY-2017	ARL/RRL	Fixed an incorrect EOF handling in the read_stream_file().
  *--
  */
 
@@ -112,7 +118,7 @@
 
 #define	IOBUFSZ		0xFFFF		/* An I/O buffers size				*/
 					/* An I/O size aligned to MPEG TS packet size	*/
-#define	IOREADSZ	((IOBUFSZ/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ)
+#define	IOREADSZ	((IOBUFSZ/MCAST_SENDSZ) * MCAST_SENDSZ)
 #define	IOBUFCNT	64		/* A total number of buffers			*/
 
 
@@ -222,7 +228,8 @@ int	exit_flag, 			/* Global 'stop working' flag			*/
 
 const mode_t semprot = S_IRWXU | S_IRWXG ;
 
-struct timeval	interframe_sleep = {0, 2000000};
+
+struct timespec	__clock_resolution;
 
 struct _stm_buf				/* One item of Stream buffer			*/
 {
@@ -270,6 +277,11 @@ int	status = 0, len = 0, tmo = 27;
 char	*cp;
 struct pollfd pfd = {sd, POLLOUT, 0};
 time_t	now, etime;
+
+	/* Sanity check	*/
+	if ( !buf || !bufsz )
+		return	SS$_NORMAL;
+
 
 	/* Compute an end of I/O operation time	*/
 	etime = tmo + time(&now);
@@ -343,10 +355,18 @@ static inline int __sendw_mcast
 			)
 
 {
-int	status = 0, len = 0;
+int	status = 0, len = 0, sts2;
 char	*cp;
 static const socklen_t	alen = sizeof(struct sockaddr);
 struct	timespec tstart = {0, 0}, tend = {0, 0}, tdelta = {0, 0};
+static   struct timespec __ts;
+
+	if ( memcmp(&__ts, tintvl, sizeof(__ts)) )
+		{
+		$IFTRACE(trace, "------------------------------------------------------------");
+		__ts = *tintvl;
+		}
+
 
 	/* Main loop ... */
 	for ( len = bufsz, cp = buf; !exit_flag && len; )
@@ -355,18 +375,19 @@ struct	timespec tstart = {0, 0}, tend = {0, 0}, tdelta = {0, 0};
 
 		status = sendto(sd, cp,  $MIN(len,  MCAST_SENDSZ), 0, &maddr, alen);
 
-		clock_gettime(CLOCK_MONOTONIC, &tend);
+		__starlet$add_time(&tstart, tintvl, &tend);
 
-		__starlet$sub_time(&tend, &tstart, &tdelta);
-		__starlet$sub_time(tintvl, &tdelta, &tdelta);
+		tend.tv_nsec -= __clock_resolution.tv_nsec;
 
-		tdelta.tv_nsec /= (MCAST_SENDSZ)/MPEG2TS$K_PKTSZ;
+		while ((sts2 = clock_nanosleep (CLOCK_MONOTONIC, TIMER_ABSTIME, &tend, NULL)) == EINTR);
 
+		if ( sts2 )
+			$LOG(STS$K_ERROR, "[#%d] CID=%d : errno = %d",sd, cid, errno);
 
-		while ( nanosleep(&tdelta, &tdelta) < 0 && (errno == EINTR) );
 
 		if ( len == status )
 			return	STS$K_SUCCESS;
+
 		else if ( !status )
 			continue;
 
@@ -506,9 +527,9 @@ struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0}, tintvl = {0,
 struct _stm_buf	*sbuf = NULL;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
-	tintvl.tv_nsec = (duration * 1000000000L)/(fsize/MPEG2TS$K_PKTSZ);
+	tintvl.tv_nsec = (duration * 1000000000L)/(fsize/MCAST_SENDSZ);
 
-	$IFTRACE(trace, "'%s', %d octets, %d nanosecs interval", fname, fsize, tintvl.tv_nsec);
+	$IFTRACE(trace, "'%s', %d octets, %d nanosecs interval, %d octets", fname, fsize, tintvl.tv_nsec, MCAST_SENDSZ);
 
 	/* Main reading loop ...	*/
 	for ( bcnt = 0, sbuf = NULL; !exit_flag; )
@@ -544,6 +565,10 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 			return $LOG(STS$K_ERROR, "[#%d] CID=%d : fread() error -> %d", clnt_sd, cid, errno);
 		else if ( !sbuf->len )	/* End-Of-File detected	*/
 			{
+			/* Return buffer to free pool	*/
+			if ( !(1 & (status = $INSQTAIL(&free_bufs, sbuf, &i))) )
+				exit_flag = $LOG(STS$K_FATAL, "[#%d] CID=%d : Insert to free buffers pool error -> %d", clnt_sd, cid, status);
+
 			status = SS$_NORMAL;
 			break;
 			}
@@ -651,6 +676,8 @@ struct stat	sb;
 		{
 		if ( (len = fread(buf, 1, IOREADSZ, inpf)) < 0 )
 			return $LOG(STS$K_ERROR, "[#%d] CID=%d : fread() error -> %d", clnt_sd, cid, errno);
+		else if ( !len )	/* EOF */
+			break;
 
 		bcnt += len;
 
@@ -1106,7 +1133,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
 
 			fclose(inpf);
-			$LOG(STS$K_INFO, "[#%d] CID=%d : Transferring '%s' finished.", clnt_sd, cid, fname);
+			$LOG(STS$K_INFO, "[#%d] CID=%d : Loaded '%s' %d octets.", clnt_sd, cid, fname, sb.st_size);
 			}
 		}
 
@@ -1166,6 +1193,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		 */
 		while ( !exit_flag && !(1 & ($REMQHEAD(&busy_bufs, &sbuf, &i))) )
 			{
+			$IFTRACE(trace, "[#%d] CID=%d : Out pool is empty, hibernating ...", clnt_sd, cid);
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
@@ -1183,6 +1211,8 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 				exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : pthread_cond_timedwait() -> %d, errno = %d", clnt_sd, cid, status, errno);
 				break;
 				}
+
+			$IFTRACE(trace, "[#%d] CID=%d : Woke-uped ...", clnt_sd, cid);
 			}
 
 		if ( exit_flag )
@@ -1363,6 +1393,16 @@ pthread_condattr_t condattr;
 		else	status = xmit_stream($ASCPTR(&vcache));
 		}
 	else	{
+		if ( clock_getres (CLOCK_MONOTONIC, &__clock_resolution) || (__clock_resolution.tv_sec != 0) )
+			{
+			__clock_resolution.tv_sec = 0;
+			__clock_resolution.tv_nsec = 30 * 1000;
+			}
+		else	__clock_resolution.tv_nsec = (__clock_resolution.tv_nsec + 500) / 1000;
+
+		$IFTRACE( trace, "[#%d] CID=%d : clock resolution = {%d, %d}", clnt_sd, cid, __clock_resolution.tv_sec, __clock_resolution.tv_nsec);
+
+
 		if ( $ASCLEN(&req_mcast) )
 			{
 			//close(clnt_sd);
