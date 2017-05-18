@@ -71,7 +71,9 @@
  *
  *	16-MAY-2017	RRL	Added some more diagnostics, align I/O buffer to 7 * 188 = 1316 octets.
  *
- *	17-MAY-2017	ARL/RRL	Fixed an incorrect EOF handling in the read_stream_file().
+ *	17-MAY-2017	ARL/RRL	Fixed an incorrect EOF handling in the read_stream_file();
+ *				reduced send buffer size for UDP/Multicast mode to MCAST_SENDSZ;
+ *				added handling of the EAGAIN in the __sendw_mcast ();
  *--
  */
 
@@ -391,7 +393,7 @@ static   struct timespec __ts;
 		else if ( !status )
 			continue;
 
-		if ( status < 0 )
+		if ( (status < 0) && (errno != EAGAIN) )
 			break;
 
 		cp	+= status;
@@ -458,6 +460,10 @@ char	host[256] = {NAME_MAX}, buf[NAME_MAX] = {0}, intf [NAME_MAX] = {0} ;
 
 	if ( trace && (status = setsockopt(*sd, IPPROTO_IP, IP_MULTICAST_LOOP, &on, sizeof(on))) )
 		$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_BINDTODEVICE) -> %d, errno = %d", *sd, cid, status, errno);
+
+	status = MCAST_SENDSZ;
+	if ( 0 > setsockopt(*sd, SOL_SOCKET, SO_SNDBUF, &status, sizeof(status)) )
+		$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_SNDBUF, %d octets), errno = %d", *sd, cid, status, errno);
 
 	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Initialized multicast to %s:%d", *sd, cid, inet_ntoa(maddr.sin_addr), ntohs(maddr.sin_port));
 }
@@ -1356,31 +1362,33 @@ pthread_condattr_t condattr;
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Started, sema = %s/%08x", clnt_sd, cid, sema_name, sema_hnd);
 
-	/*
-	 * Allocate a big buffer for sendind data and small buffer for received
-	 */
-	{
-	int	val;
-	socklen_t len = sizeof (val);
 
-	status = 8192;
-	if ( 0 > setsockopt(clnt_sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) )
-		$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_RCVBUF, %d octets), errno = %d", clnt_sd, cid, status, errno);
-	else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : RCVBUF %d octets", clnt_sd, cid, status);
-
-	if ( 0 > getsockopt (clnt_sd, SOL_SOCKET, SO_SNDBUF, &val, &len) )
-		$LOG(STS$K_ERROR, "[#%d] CID=%d : getsockopt (SO_SNDBUF), errno = %d", clnt_sd, cid, errno);
-
-	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d octets",  clnt_sd, cid, val);
-
-	status = 32 * IOREADSZ;
-	if ( val < status )
+	if ( $ASCLEN(&req_mcast) )
 		{
+		/*
+		 * Allocate a big buffer for sendind data and small buffer for received
+		 */
+		int	val;
+		socklen_t len = sizeof (val);
+
+		status = 8192;
 		if ( 0 > setsockopt(clnt_sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_RCVBUF, %d octets), errno = %d", clnt_sd, cid, status, errno);
-		else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d -> %d octets", clnt_sd, cid, val, status);
+		else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : RCVBUF %d octets", clnt_sd, cid, status);
+
+		if ( 0 > getsockopt (clnt_sd, SOL_SOCKET, SO_SNDBUF, &val, &len) )
+			$LOG(STS$K_ERROR, "[#%d] CID=%d : getsockopt (SO_SNDBUF), errno = %d", clnt_sd, cid, errno);
+
+		$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d octets",  clnt_sd, cid, val);
+
+		status = 32 * IOREADSZ;
+		if ( val < status )
+			{
+			if ( 0 > setsockopt(clnt_sd, SOL_SOCKET, SO_SNDBUF, &status, sizeof(status)) )
+				$LOG(STS$K_ERROR, "[#%d] CID=%d : setsockopt(SO_SNDBUF, %d octets), errno = %d", clnt_sd, cid, status, errno);
+			else	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : SNDBUF %d -> %d octets", clnt_sd, cid, val, status);
+			}
 		}
-	}
 
 
 	/* ... */
