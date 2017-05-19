@@ -41,6 +41,7 @@ BEGIN
     POPUP "STMTRAYMenu"
     BEGIN
         MENUITEM "&About ...",                  IDM_ABOUT
+        MENUITEM SEPARATOR
         MENUITEM "Start NoxBit Service",        IDM_START
         MENUITEM "Stop NoxBit Service",         IDM_STOP
         MENUITEM "Set UID, Password",           IDM_MODLOGIN
@@ -50,8 +51,10 @@ BEGIN
         MENUITEM "Trace On",                    IDM_ENABLE
         MENUITEM "Trace Off",                   IDM_DISABLE
         MENUITEM SEPARATOR
+        MENUITEM "Set Limits",                  IDM_LIMITS
+        MENUITEM SEPARATOR
         MENUITEM "E&xit",                       IDM_EXIT
-        MENUITEM "SEP",                         IDM_SEP
+        MENUITEM SEPARATOR
     END
 END
 
@@ -96,6 +99,21 @@ BEGIN
     EDITTEXT        IDC_UID,90,24,150,12
     LTEXT           "Password:",IDC_STATIC,36,42,34,8
     EDITTEXT        IDC_PASSWORD,90,42,149,12,ES_PASSWORD
+END
+
+IDD_LIMITS DIALOGEX 0, 0, 280, 135
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Set Limits"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    DEFPUSHBUTTON   "OK",IDOK,143,95,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,203,95,50,14
+    LTEXT           "Upload rate (byte per second) :",IDC_STATIC,15,16,112,8,0,WS_EX_RIGHT
+    LTEXT           "Download rate (byte per second) :",IDC_STATIC,14,33,112,8,0,WS_EX_RIGHT
+    LTEXT           "Maximum served peers :",IDC_STATIC,46,58,79,8,0,WS_EX_RIGHT
+    EDITTEXT        IDC_UPRATE,139,16,91,13,ES_AUTOHSCROLL
+    EDITTEXT        IDC_DOWNRATE,140,33,91,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_MAXPEERS,141,55,40,14,ES_AUTOHSCROLL
 END
 
 
@@ -145,6 +163,13 @@ BEGIN
         RIGHTMARGIN, 288
         TOPMARGIN, 7
         BOTTOMMARGIN, 101
+    END
+
+    IDD_LIMITS, DIALOG
+    BEGIN
+        LEFTMARGIN, 7
+        TOPMARGIN, 7
+        BOTTOMMARGIN, 128
     END
 END
 #endif    // APSTUDIO_INVOKED

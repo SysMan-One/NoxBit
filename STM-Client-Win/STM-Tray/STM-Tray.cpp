@@ -30,6 +30,8 @@
 **
 **	10-APR-2017	RRL	Replaced display messages MessageBox() with show_ballon();
 **				changed show_balloon() to use existen nidApp.
+**
+**	19-MAY-2017	RRL	Added dialog for setting limits.
 **--
 */
 
@@ -94,6 +96,7 @@ HANDLE	log_handle = NULL,
 int	getreg_string (HKEY  key, LPCSTR name, LPBYTE out, LPDWORD outlen)
 {
 DWORD	type = 0,
+
 	status = RegQueryValueEx(key, name, NULL, &type, out, outlen);
 
 	if ( status != ERROR_SUCCESS || (type != REG_SZ) )
@@ -562,7 +565,7 @@ HKEY	stms_key;
 	switch (message)
 		{
 		case WM_INITDIALOG:
-			/* Retreive a current UID from registry		*/
+			/* Retrieve a current UID from registry		*/
 			if ( RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
 				{
 				$LOG(STS$K_ERROR, "RegOpenKeyEx() -> %d", status = GetLastError() );
@@ -630,6 +633,102 @@ HKEY	stms_key;
 	return (INT_PTR)FALSE;
 }
 
+/*
+** Description: Message handler for Set UID, Password
+*/
+INT_PTR CALLBACK SetLimits(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+UNREFERENCED_PARAMETER(lParam);
+int	status, uprate = 0, downrate = 0, maxpeers = 0;
+static	int olduprate = 0, olddownrate = 0, oldmaxpeers = 0;
+char	buf[128], tuprate[32] = {0}, tdownrate[32] = {0}, tmaxpeers[32] = {0};
+HKEY	stms_key;
+
+	switch (message)
+	{
+	case WM_INITDIALOG:
+		/* Retrieve a current Up/Down Rates from registry		*/
+		if ( RegOpenKeyEx( HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key) )
+			{
+			$LOG(STS$K_ERROR, "RegOpenKeyEx() -> %d", status = GetLastError() );
+			return	(INT_PTR)FALSE;
+			}
+
+		status = sizeof(uprate);
+		getreg_string(stms_key, "uprate", (LPBYTE) &olduprate, (LPDWORD) &status);
+		if ( status && olduprate )
+			sprintf(tuprate, "%d", olduprate);
+
+		status = sizeof(downrate);
+		getreg_string(stms_key, "downrate", (LPBYTE) &olddownrate, (LPDWORD) &status);
+		if ( status && olddownrate)
+			sprintf(tdownrate, "%d", olddownrate);
+
+		status = sizeof(oldmaxpeers);
+		getreg_string(stms_key, "maxpeers", (LPBYTE) &oldmaxpeers, (LPDWORD) &status);
+		if ( status && oldmaxpeers)
+			sprintf(tmaxpeers, "%d", oldmaxpeers);
+
+		RegCloseKey (stms_key);
+
+		if ( !SetDlgItemText(hDlg, IDC_UPRATE, tuprate) || !SetDlgItemText(hDlg, IDC_DOWNRATE, tdownrate)
+				|| !SetDlgItemText(hDlg, IDC_MAXPEERS, tmaxpeers) )
+			$LOG(STS$K_ERROR, "SetDlgItemText() -> %d", status = GetLastError() );
+
+		return (INT_PTR)TRUE;
+
+	case WM_COMMAND:
+		status = restart = 0;
+
+		if (LOWORD(wParam) == IDCANCEL)
+			{
+			EndDialog(hDlg, LOWORD(wParam));
+			return (INT_PTR)TRUE;
+			}
+
+		if ( LOWORD(wParam) == IDOK )
+			{
+			if ( (status = GetDlgItemText(hDlg, IDC_UPRATE, buf, sizeof(buf))) )
+				{
+				buf[status] = '\0';
+				uprate = atoi(buf);
+				}
+
+			if ( (status = GetDlgItemText(hDlg, IDC_DOWNRATE, buf, sizeof(buf))) )
+				{
+				buf[status] = '\0';
+				downrate = atoi(buf);
+				}
+
+			if ( !(status = GetDlgItemText(hDlg, IDC_MAXPEERS, buf, sizeof(buf))) )
+				{
+				buf[status] = '\0';
+				maxpeers = atoi(buf);
+				}
+
+			if ( (olduprate != uprate) || (olddownrate != downrate) || (oldmaxpeers != maxpeers) )
+				{
+				if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_SET_VALUE, &stms_key)) )
+					$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' -> %d", GetLastError());
+
+				RegSetValueEx(stms_key, "uprate", 0, REG_DWORD, (LPBYTE) &uprate, sizeof(uprate));
+				RegSetValueEx(stms_key, "downrate", 0, REG_DWORD, (LPBYTE) &downrate, sizeof(downrate));
+				RegSetValueEx(stms_key, "maxpeers", 0, REG_DWORD, (LPBYTE) &maxpeers, sizeof(maxpeers));
+
+				RegCloseKey(stms_key);
+
+				restart = 1;
+				}
+
+			EndDialog(hDlg, LOWORD(wParam));
+			return (INT_PTR) TRUE;
+		}
+		break;
+	}
+
+	return (INT_PTR)FALSE;
+}
+
 
 
 //
@@ -676,12 +775,12 @@ HANDLE	hMutex = NULL;
 					GetCursorPos(&lpClickPoint);
 					hPopMenu = CreatePopupMenu();
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_ABOUT, _T("About"));
+					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));				
 
 					/*
 					if ( bDisable == TRUE )
 						uFlag |= MF_GRAYED;
 					*/
-
 					if ( !running )	/* Don't display "Start" option in case of STM-Service.exe running */
 						InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_START, _T("Start"));
 					else	InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_STOP,  _T("Stop"));
@@ -689,6 +788,8 @@ HANDLE	hMutex = NULL;
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_UPDATE, _T("Check for Updates"));
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_MODLOGIN, _T("Set UID, Password"));
 
+					/*
+					*/
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));				
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, uFlag, IDM_CLEARCACHE, _T("Clear Cache"));
@@ -698,7 +799,11 @@ HANDLE	hMutex = NULL;
 					else	InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_DISABLE, _T("Trace Off"));				
 
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));	
+					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_LIMITS, _T("Set Limits"));									
 
+					/*
+					*/
+					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_SEPARATOR, IDM_SEP, _T("SEP"));	
 					InsertMenu(hPopMenu, 0xFFFFFFFF, MF_BYPOSITION|MF_STRING, IDM_EXIT, _T("Exit"));
 									
 					SetForegroundWindow(hWnd);
@@ -719,14 +824,24 @@ HANDLE	hMutex = NULL;
 					//DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
 					break;
 
+				case IDM_LIMITS:
+					restart = 0;
+					if ( IDOK == (status = DialogBox(hInst, MAKEINTRESOURCE(IDD_LIMITS), hWnd, SetLimits))  )
+						{
+						if ( restart )
+							_do_restart();
+
+						restart	= 0;
+						}
+					else	status = GetLastError();
+					break;
+
 				case IDM_MODLOGIN:
 					restart = 0;
-					if ( IDOK == DialogBox(hInst, MAKEINTRESOURCE(IDD_MODLOGIN), hWnd, ModLogin) 
-						&& restart )
+					if ( IDOK == DialogBox(hInst, MAKEINTRESOURCE(IDD_MODLOGIN), hWnd, ModLogin) )
 						{
-						_do_restart();
-
-						//MessageBox(NULL, _T("UID, Password has been updated."), _T("Set UID, Password"), MB_OK);
+						if ( restart )
+							_do_restart();
 
 						restart	= 0;
 						}
