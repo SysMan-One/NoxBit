@@ -88,6 +88,8 @@
  *				fixed popuping balon every request (every 50+ seconds) in the HLS mode;
  *
  *	20-APR-2017	RRL	Reset qi_sd to initial state (INVALID_SOCKET)  in the main processing loop.
+ *
+ *	26-MAY-2017	RRL	Some code cleanuping.
  * --
  */
 
@@ -132,18 +134,15 @@
 
 struct __req__
 {
-	int	req_type,
-		cid,
-		start_pos,
-		chunk;
+	int	req_type,		/* REQ$K_* constants				*/
+		cid,			/* CID - Content Id				*/
+		start_pos,		/* A stream start position			*/
+		chunk;			/* A chunk number in HLS mode			*/
 
-	ASC	qi_ip, 
-		udata,
-		vtid,
-		sid;
-
-	// Add here future params;
-
+	ASC	qi_ip,			/* QI-servers IPs list				*/
+		udata,			/* User data					*/
+		vtid,			/* VideoTerminal Id string: UA and so on ...	*/
+		sid;			/* A sequence id in HLS mode			*/
 } req;
 
 /*
@@ -173,9 +172,7 @@ const ASC reqs[REQ$K_MAX] =
 /*
  * Names of URL params
  */
-
-#define PARAMS_COUNT	5
-OPTS params[PARAMS_COUNT] = 
+OPTS params[] = 
 {
 	{$ASCINI("cid"),	&req.cid,	0,			OPTS$K_INT},
 	{$ASCINI("qi"),		&req.qi_ip,	sizeof(req.qi_ip.sts),	OPTS$K_STR},	
@@ -184,12 +181,13 @@ OPTS params[PARAMS_COUNT] =
 	{$ASCINI("chunk"),	&req.chunk,	0,			OPTS$K_INT}
 
 };
+#define PARAMS_COUNT	$ARRSZ(params)
 
 /*
  * HTTP responses 
  */
 enum	{
-	HTTP_200,
+	HTTP_200 = 0,
 	HTTP_400,
 	HTTP_401,
 	HTTP_403,
@@ -244,7 +242,7 @@ ASC		host = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},
 int		port = 6689,			/* Port for accept local connections			*/
 		keep = 67,			/* A time to keep torrent/*.dat files in seconds	*/
 		trace = 0,			/* Produce extensible diagnostic output			*/
-		port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
+		port_min = 6881,		/* Bottom border of range listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
 		delay = 5;			/* Delay in seconds before start streaming		*/
 
@@ -295,15 +293,6 @@ typedef struct __cid__
 	ASC	qi_ip;				/* List of QI ip addresses				*/	
 	WSAPROTOCOL_INFO wsa_proto_info;	/* Protocol info structure for create shared socket	*/
 } CID;
-
-typedef	struct __sid__
-{
-	char	sid[255];
-	time_t	lastaccess;
-} __SID;
-
-__SID	sids[MAXCIDS];
-DWORD	sids_cnt = 0;
 
 #pragma	pack(pop)
 
@@ -462,7 +451,7 @@ WSADATA WsaData;
  *++
  *
  *  DESCRIPTION:
- *	Send one of http statuses 
+ *	Send one of HTTP statuses 
  *
  *  INPUT:
  *      clnt_sd[in]	-	socket descriptor of connected client
@@ -968,7 +957,6 @@ char tmp[255], *ptr, param[255];
 			if ( !$ASCLEN(&req.qi_ip) )
 				$ASCLEN(&req.qi_ip) = sprintf(&$ASCPTR(&req.qi_ip)[$ASCLEN(&req.qi_ip)], "%.*s", $ASC(&host));			
 
-			$IFTRACE(trace, "[#%d] Requested CID = %d",clnt_sd, req.cid);
 			return STS$K_SUCCESS;
 
 		default:
@@ -1482,7 +1470,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 			continue;
 			}
 
-		/* Parse URL-encoded request, some request will be processed internaly in the parse_request */
+		/* Parse URL-encoded request, some request will be processed internally in the parse_request */
 		if ( !(1 & (status = parse_request(clnt_sd, buf, i, &remote)))  || (status == SS$_SKIP_CHECKS) )
 			continue;
 

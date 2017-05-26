@@ -19,12 +19,11 @@
 #define IDC_PASSWORD                    1001
 #define IDC_MFCCOLORBUTTON1             1002
 #define IDM_LIMITS                      1003
-#define IDC_BUTTON1                     1003
-#define IDC_EDIT1                       1004
+
 #define IDC_UPRATE                      1004
-#define IDC_EDIT2                       1005
+
 #define IDC_DOWNRATE                    1005
-#define IDC_EDIT3                       1006
+
 #define IDC_MAXPEERS                    1006
 #define ID_S_                           32771
 #define ID_S_EXIT                       32772

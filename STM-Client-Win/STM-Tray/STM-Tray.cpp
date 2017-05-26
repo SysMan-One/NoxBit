@@ -16,7 +16,7 @@
 **	 2-NOV-2016	RRL	Added a check to prevent muptiple instances of the processes;
 **				added 'Clear Cache' functionality to remove chunck's files.
 **	 8-NOV-2016	RRL	Added checking for running STM-Service.exe and disallow "Start" option in this case;
-**				retreive a version information from registry.
+**				retrieve a version information from registry.
 **	17-NOV-2016	RRL	Added a dialog box to change UID and Password;
 **				added Restart as Stop/Start actine there is need;
 **	18-NOV-2016	RRL	Fixed a problem during Stop/Sart (1056 and 1062) by adding delay between start and stop.
@@ -32,6 +32,8 @@
 **				changed show_balloon() to use existen nidApp.
 **
 **	19-MAY-2017	RRL	Added dialog for setting limits.
+**	
+**	26-MAY-2017	RRL	Some code cleanuping.
 **--
 */
 
@@ -688,19 +690,19 @@ HKEY	stms_key;
 
 		if ( LOWORD(wParam) == IDOK )
 			{
-			if ( (status = GetDlgItemText(hDlg, IDC_UPRATE, buf, sizeof(buf))) )
+			if ( status = GetDlgItemText(hDlg, IDC_UPRATE, buf, sizeof(buf)) )
 				{
 				buf[status] = '\0';
 				uprate = atoi(buf);
 				}
 
-			if ( (status = GetDlgItemText(hDlg, IDC_DOWNRATE, buf, sizeof(buf))) )
+			if ( status = GetDlgItemText(hDlg, IDC_DOWNRATE, buf, sizeof(buf)) )
 				{
 				buf[status] = '\0';
 				downrate = atoi(buf);
 				}
 
-			if ( !(status = GetDlgItemText(hDlg, IDC_MAXPEERS, buf, sizeof(buf))) )
+			if ( status = GetDlgItemText(hDlg, IDC_MAXPEERS, buf, sizeof(buf)) )
 				{
 				buf[status] = '\0';
 				maxpeers = atoi(buf);
@@ -826,14 +828,13 @@ HANDLE	hMutex = NULL;
 
 				case IDM_LIMITS:
 					restart = 0;
-					if ( IDOK == (status = DialogBox(hInst, MAKEINTRESOURCE(IDD_LIMITS), hWnd, SetLimits))  )
+					if ( IDOK == DialogBox(hInst, MAKEINTRESOURCE(IDD_LIMITS), hWnd, SetLimits)  )
 						{
 						if ( restart )
 							_do_restart();
 
 						restart	= 0;
 						}
-					else	status = GetLastError();
 					break;
 
 				case IDM_MODLOGIN:

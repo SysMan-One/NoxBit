@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-DWNLD"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-01"
 
 /*
  *++
@@ -36,7 +36,7 @@
  *	24-SEP-2015	ARL	Added run params and its parsing
  *	27-OCT-2015	RRL	Moved RPC Initialization from main() to downloader ();
  *				some other cosmetic changes.
- *	19-NOV-2015	ARL	Added DENUG functions show_peers, save_torrent and show_alerts
+ *	19-NOV-2015	ARL	Added DEBUG functions show_peers, save_torrent and show_alerts
  *				Fully adopted for WIN32 platform
  *				Added conversion of time_t to FileTime for compare current time with LastWriteFileTime in purge_files thread
  *	25-NOV-2015	ARL	Changed displaying statistic of downloading torrents.
@@ -91,8 +91,12 @@
  *				added routine getparams() to retrieve options from registry:
  *				set exit_flag on alert = 1037;
  *
- *	20-APR-2017	RRL	Correct handling of non-active translaiton;
- *					added some more logging.
+ *	20-APR-2017	RRL	Correct handling of non-active translation;
+ *				added some more logging.
+ *
+ *	26-MAY-2017	RRL	Revision X.54-01:
+ *				Added piece of code magicaly has been losen from qi_auth() to restore UID/Password from the registry;
+ *				correct error handling in the downloader();
  *--
  */
 #include	<stdio.h>
@@ -143,7 +147,7 @@
 const char dldr_pipe_name []  = {"\\\\.\\pipe\\dwnldr-pipe"};
 
 					/* A host address for RPC communication			*/
-ASC	host = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},	
+ASC	qiaddrs = {$ASCINI("50.7.141.10,185.74.223.182,185.74.223.183")},	
 	vcache = {$ASCINI(".\\vcache")},/* A directory root to keep accumulated files		*/
 	speer_id = {0},			/* Bit Torrent's Peer Id				*/
 	pass = {$ASCINI("KuC1w0n")};
@@ -153,14 +157,13 @@ int	keep = 67,			/* A time to keep torrent and *.dat files in seconds	*/
 	port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 	port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
 	time_update = 5,		/* Interval for update torrent files on QI-Server	*/
-	cidseeder = 0,
 	uid = 999,
 	preset = 0,			/* 0 - default, 1 - min memory usage, 2 - high performance*/
 	uprate = 0, downrate = 0, maxpeers = 0;
 
 OPTS optstbl [] =
 {
-		{$ASCINI("host"),	&host,		sizeof(host.sts),	OPTS$K_STR},
+		{$ASCINI("host"),	&qiaddrs,	sizeof(qiaddrs.sts),	OPTS$K_STR},
 		{$ASCINI("keep"),	&keep, 0,				OPTS$K_INT},
 		{$ASCINI("trace"),	&trace,	0,				OPTS$K_OPT},
 		{$ASCINI("port_min"),	&port_min, 0,				OPTS$K_INT},
@@ -624,12 +627,102 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	cid_info->qi_sd = chan;
 
-	$IFTRACE(trace, __TFAC__ "[#%d] Connected to '%s:%d'", chan, addr, port);
+	$LOG(STS$K_SUCCESS, "[#%d] ReConnected to '%s:%d'", chan, addr, port);
 
 	/* Retrieve and save remote socket for logging and debugging purpose */
 	status = sizeof(struct sockaddr);
 	getpeername(cid_info->qi_sd, (struct sockaddr *) &cid_info->rsock, (int *) &status);
 
+
+	/*
+	* I. Authentication phase
+	*
+	* After of connection we expect a set of attributes from server as an initiation of the authentication phase
+	* We expect:
+	*  Welcome message - its a just welcome message , no more
+	*  NoNonce - it's has been randomly generated sequence of octets
+	*/
+	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
+		return $LOG(STS$K_FATAL, "[#%d] Error reading 'welcome', status = %d, errno = %d",chan,  status, errno);
+
+	status = _stmqr$pdu2ile(&pdu, in_items);
+
+	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
+	HKEY stms_key;
+	DWORD type, len;
+	int uid;	
+	char  buf[128],
+	digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
+	
+	/*
+	 * Open Registry key for getting UID and password 
+	 */
+	if ( ERROR_SUCCESS != (status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &stms_key)) )
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "' not found, status = %d", status);
+
+	/*
+	 * Get UID
+	 */
+	len = sizeof(uid); 
+	if ( (status = RegQueryValueEx(stms_key, REG_UID, NULL, &type, (LPBYTE)&uid, &len)) != ERROR_SUCCESS || type != REG_DWORD ) 
+		{ 	
+		RegCloseKey(stms_key);	
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_UID "' not found, status = %d", status);
+		} 
+
+
+	$IFTRACE(trace, "UID = %d", uid);
+
+
+	/*
+	 * Get password SHA1 digest
+	 */	
+	len = sizeof(buf);
+	if ( (status = RegQueryValueEx(stms_key, REG_PWD, NULL, &type, (LPBYTE)buf, &len)) != ERROR_SUCCESS || type != REG_SZ ) 
+		{ 		
+		RegCloseKey(stms_key);	
+		return	$LOG(STS$K_ERROR, "Registry key 'HKLM\\" REG_KEY "\\" REG_PWD "' not found, status = %d", status);
+		}
+
+	RegCloseKey(stms_key);	
+
+	{
+	unsigned  _uid = htonl(uid);
+	SHA_CTX  sha;
+	ILE2  out [] = {
+		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
+		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, 
+		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
+		$ILENULL };
+
+	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
+	SHA1_Init(&sha);
+	SHA1_Update(&sha, buf, SHA_DIGEST_LENGTH * 2);
+
+	__starlet$bin2hex(nonce, snonce, nonlen);
+
+	SHA1_Update(&sha, snonce, nonlen * 2);
+	SHA1_Final((unsigned char*)digest, &sha);
+
+	/*
+	 * From PDU and send to network ...
+	 */
+	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
+	pdu.code = STMQR$REQ_AUTH;
+	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
+		return	$LOG(status, "[#%d] Sending authentication request is failed", chan);
+
+	/*
+	 * Wait and read an answer, check Authentication condition status
+	 */
+	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
+		return	$LOG(status, "[#%d] Reading an answer to authentication request is failed", chan);
+
+	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
+	}
+	}
+
+#if	0
 	/*
 	*
 	* After of connection we expect a set of attributes from server as an initiation of the authentication phase
@@ -679,6 +772,8 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Auth: code = %08x", chan, pdu.code);
 	}
+#endif
+
 
 	return pdu.code;
 }
@@ -783,19 +878,23 @@ HANDLE	sema_hnd;
 				{
 				if ( !(1 & (qi_auth(&(*pcid)))) )
 					{
-					$LOG(STS$K_ERROR, "Authentication to QI failed");				
+					$LOG(STS$K_FATAL, "[#%d Authentication to QI failed, removed CID=%d", pcid->qi_sd, pcid->cid);				
 
 					_stmqr$shut(pcid->qi_sd);
 					pcid->qi_sd = 0;
+
+					pcid = cids.erase(pcid);
 
 					continue;
 					}
 				else if ( !(1 & start_cid(pcid->qi_sd, pcid->cid)) )
 					{
-					$LOG(STS$K_INFO, "[#%d] Error Start CID=%d", pcid->qi_sd, pcid->cid);
+					$LOG(STS$K_INFO, "[#%d] Error Start CID=%d, removed.", pcid->qi_sd, pcid->cid);
 
 					_stmqr$shut(pcid->qi_sd);
 					pcid->qi_sd = 0;
+
+					pcid = cids.erase(pcid);
 
 					continue;
 					}
@@ -1015,7 +1114,9 @@ CID	cid = {0};
 
 	s.listen_on(std::make_pair(port_min, port_max), ec);
 	if ( ec.value() != 0 )
-		return $LOG(STS$K_FATAL, "Error while starting session : %s", ec.message().c_str());
+		return $LOG(STS$K_FATAL, "Error while create P2P session : %s", ec.message().c_str());
+
+	$LOG( STS$K_SUCCESS, "P2P session start listening on port: %d", s.listen_port ());
 
 	//session_settings settings = s.settings();
 	session_settings settings ;
