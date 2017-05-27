@@ -71,6 +71,8 @@
  *				added peerid code to designate MIPS32 platform;
  *
  *	12-APR-2017	RRL	Added special error handling in the _stmqr$connect ().
+ *
+ *	27-MAY-2017	RRL	Disabled of abort process due 1037 alert.
  *--
  */
 
@@ -1098,9 +1100,9 @@ time_t	lasttime = 0, nowtime = 0;
 			{
 			switch( (*a)->type() )
 				{
-				case	1037:	/* 1037: udp_error_alert 'UDP error: Сделана попытка выполнить операцию на объекте, не являющемся сокетом from: 0.0.0.0' */
-					exit_flag = $LOG(STS$K_FATAL, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
-					break;
+				//case	1037:	/* 1037: udp_error_alert 'UDP error: Сделана попытка выполнить операцию на объекте, не являющемся сокетом from: 0.0.0.0' */
+				//	exit_flag = $LOG(STS$K_FATAL, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
+				//	break;
 
 				//case	651:	//torrent_finished
 				case	717:

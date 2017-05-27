@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-01"
 
 
 /*
@@ -53,6 +53,11 @@
  *
  *	25-APR-2017	RRL	Replaced exel() with execv();
  *				added experimental feature : multicast retranslation;
+ *
+ *	23-MAY-2017	RRL	X.54-01 : Added support of STMQR$ATTR_DURATION.
+ *
+ *	25-MAY-2017	RRL	Resolved incorrect binding.
+ *
  * --
  */
 
@@ -202,7 +207,8 @@ int		keep = 67,		/* A time to keep torrent / *.dat files in seconds	*/
 		time_update = 7,	/* Interval for update torrent files on RPC		*/
 		delay = 5,		/* Delay in seconds before start streaming		*/
 		uid = 999,
-		logsize = 0;
+		logsize = 0,
+		duration = 55;
 
 OPTS optstbl [] =
 {
@@ -441,8 +447,8 @@ char	lia[512] = {0}, lpn[32] = {0};
 
 	if ( sscanf($ASCPTR(&bindto), "%256[^:\n]:%8[0-9]", lia, lpn) )
 		{
-		if ( ! (port = atoi(lpn)) )
-			port = 6689;
+		if (  (port = atoi(lpn)) )
+			local.sin_port = htons(port);
 
 		inet_aton(lia, &local.sin_addr.s_addr);
 		}
@@ -817,6 +823,7 @@ int	status, i, argc;
 			sprintf(args[argc++], "%s" __PATH_SEPARATOR_S "%s", exe_path, stm_agnt);
 			sprintf(args[argc++], "-chan=%d", client_sock);
 			sprintf(args[argc++], "-cid=%d", cid);
+			sprintf(args[argc++], "-duration=%d", duration);
 
 			$ASCLEN(&cfgfile) ? sprintf(args[argc++], "-config=%.*s", $ASC(&cfgfile)) : 1;
 			$ASCLEN(&vcache) ? sprintf(args[argc++], "-dir=%.*s", $ASC(&vcache)) : 1;
@@ -1159,12 +1166,15 @@ int	qi_req	(
 	ASC *	udata
 		)
 {
-int status = 0;
+int status = 0, _duration = 0;
 STMQR_PDU pdu;
 unsigned _cid = htonl(cid);
+unsigned short	retlen = 0;
 ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 		{STMQR$ATTR_VTID, $ASCLEN(vtid), $ASCPTR(vtid)},
 		{STMQR$ATTR_UDATA, $ASCLEN(udata), $ASCPTR(udata)},
+		$ILENULL};
+ILE3  in [] ={ {STMQR$ATTR_DURATION, sizeof(_duration), (char*)&_duration,  &retlen},
 		$ILENULL};
 
 	/*
@@ -1180,7 +1190,10 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return $LOG(STS$K_FATAL,"[#%d] Reading answer, status = %d, errno = %d", chan, status, errno);
 
-	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
+	status = _stmqr$pdu2ile(&pdu, in);
+	duration = ntohl(_duration);
+
+	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x, duration = %d", chan, pdu.code, duration);
 
 	return pdu.code;
 }

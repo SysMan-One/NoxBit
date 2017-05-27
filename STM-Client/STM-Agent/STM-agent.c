@@ -74,6 +74,8 @@
  *	17-MAY-2017	ARL/RRL	Fixed an incorrect EOF handling in the read_stream_file();
  *				reduced send buffer size for UDP/Multicast mode to MCAST_SENDSZ;
  *				added handling of the EAGAIN in the __sendw_mcast ();
+ *
+ *	27-MAY-2017	RRL	Some cleauping.
  *--
  */
 
@@ -177,44 +179,44 @@ struct sockaddr_in maddr;
 **
 */
 const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
-	"Content-Type: application/vnd.apple.mpegurl" CRLF
-	"Access-Control-Allow-Origin: *" CRLF
-	"Connection: close" CRLF
-	"Content-Length: %d" CRLF
-	"Cache-Control: no-cache, max-age=0" CRLF
-	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-	"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
-	CRLF},
+		"Content-Type: application/vnd.apple.mpegurl" CRLF
+		"Access-Control-Allow-Origin: *" CRLF
+		"Connection: close" CRLF
+		"Content-Length: %d" CRLF
+		"Cache-Control: no-cache, max-age=0" CRLF
+		"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
+		"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
+		CRLF},
 
 	plist_fmt [] = {
-	"#EXTM3U" CRLF
-	"#EXT-X-VERSION:3" CRLF
-	"#EXT-X-MEDIA-SEQUENCE:%d" CRLF	/*	"#EXT-X-DISCONTINUITY-SEQUENCE" CRLF	*/
-	"#EXT-X-TARGETDURATION:%d" CRLF
-	"#EXTINF:%d.0," CRLF
-	"hls.chunk?cid=%d&sid=%d&chunk=%d" CRLF},	/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
+		"#EXTM3U" CRLF
+		"#EXT-X-VERSION:3" CRLF
+		"#EXT-X-MEDIA-SEQUENCE:%d" CRLF	/*	"#EXT-X-DISCONTINUITY-SEQUENCE" CRLF	*/
+		"#EXT-X-TARGETDURATION:%d" CRLF
+		"#EXTINF:%d.0," CRLF
+		"hls.chunk?cid=%d&sid=%d&chunk=%d" CRLF},	/* "http://127.0.0.1:6689/stream?cid=%d" CRLF	*/
 
 	ans[] = {	"HTTP/1.1 200 OK" CRLF
-				"Version: HTTP/1.1" CRLF
-				"Content-Type: video/mp2t" CRLF
-				"Connection: close" CRLF
-				"Accept-Ranges: bytes" CRLF
-				"Cache-Control: no-cache, max-age=0" CRLF
-				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-				"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
-				CRLF },
+		"Version: HTTP/1.1" CRLF
+		"Content-Type: video/mp2t" CRLF
+		"Connection: close" CRLF
+		"Accept-Ranges: bytes" CRLF
+		"Cache-Control: no-cache, max-age=0" CRLF
+		"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
+		"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
+		CRLF },
 
 	ans_hls[] = {	"HTTP/1.1 200 OK" CRLF
-				"Version: HTTP/1.1" CRLF
-				"Access-Control-Allow-Origin: *" CRLF
-				"Content-Type: video/mp2t" CRLF
-				"Connection: close" CRLF
-				"Content-Length: %d" CRLF
-				"Accept-Ranges: bytes" CRLF
-				"Cache-Control: no-cache, max-age=0" CRLF
-				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
-				"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
-				CRLF };
+		"Version: HTTP/1.1" CRLF
+		"Access-Control-Allow-Origin: *" CRLF
+		"Content-Type: video/mp2t" CRLF
+		"Connection: close" CRLF
+		"Content-Length: %d" CRLF
+		"Accept-Ranges: bytes" CRLF
+		"Cache-Control: no-cache, max-age=0" CRLF
+		"Expires: Mon, 17 Nov 1958 00:00:01" CRLF
+		"Server: StarLet-TV PA/" __REVISION__ "/" __ARCH__NAME__ "/Build at " __DATE__ " " __TIME__ CRLF
+		CRLF };
 
 
 
@@ -251,7 +253,7 @@ pthread_cond_t	start_reading_sign,
 
 
 char	sema_name [NAME_MAX];
-sem_t	*sema_hnd;
+sem_t	*sema_hnd = NULL;
 
 
 /*
@@ -647,7 +649,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 /*
  *++
  *
- * DESCRIPTION: Tranmsit a file to remonet client over TCP-connection. Thsi routine is supposed to be
+ * DESCRIPTION: Tranmsit a file to remote client over TCP-connection. Thsi routine is supposed to be
  *	used in the HLS mode to performs sync I/O.
  *
  *  INPUT:
@@ -976,7 +978,6 @@ char	n_buf[n_sz + NAME_MAX + 1];
 struct	inotify_event *event;
 struct	pollfd pfd = {0, POLLIN, 0};
 
-
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start scanning thread for '%s' ...", clnt_sd, cid, $ASCPTR(&vcache));
 
 	/*
@@ -1263,7 +1264,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
 void	sig_handler (int signo)
 {
-	int	status;
+int	status;
 
 	if ( signo == SIGUSR1 )
 		{
@@ -1272,12 +1273,14 @@ void	sig_handler (int signo)
 		}
 	else if ( (signo == SIGTERM) || (signo == SIGINT) || (signo == SIGSEGV) )
 		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
-	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", signo, signo, strsignal(signo));
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal", signo, signo, strsignal(signo));
 
-	if ( status = sem_close(sema_hnd) )
+	if ( sema_hnd && (status = sem_close(sema_hnd)) )
 		$LOG(STS$K_ERROR, "Close %s -> %d, errno = %d", sema_name, status, errno);
 
-	exit(signo);
+	//__starlet$traceback();
+
+	_exit(signo);
 }
 
 int	mcast_file	(char *srcfile)
@@ -1310,11 +1313,6 @@ int main (int argc, char *argv[])
 int status, i;
 pthread_t scan_tid, strm_tid;
 pthread_condattr_t condattr;
-
-/*
-	return	mcast_file("/media/sf_Works/Demos/Streaming-System/STM-Receiver-FFMPEG-bin/23---1493287690.dat");
-*/
-
 
 	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
@@ -1357,13 +1355,14 @@ pthread_condattr_t condattr;
 	*/
 	sprintf(sema_name, "/StarLet-TV-CID=%d", cid);
 
+	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Create sema = '%s'",  clnt_sd, cid, sema_name);
+
 	if ( !(sema_hnd = sem_open(sema_name, O_CREAT, semprot, cid)) )
 		return	$LOG(STS$K_ERROR, "Create %s, errno = %d", sema_name, errno);
 
 	$LOG(STS$K_INFO, "[#%d] CID=%d : Started, sema = %s/%08x", clnt_sd, cid, sema_name, sema_hnd);
 
-
-	if ( $ASCLEN(&req_mcast) )
+	if ( !$ASCLEN(&req_mcast) )
 		{
 		/*
 		 * Allocate a big buffer for sendind data and small buffer for received
