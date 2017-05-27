@@ -97,6 +97,7 @@
  *	26-MAY-2017	RRL	Revision X.54-01:
  *				Added piece of code magicaly has been losen from qi_auth() to restore UID/Password from the registry;
  *				correct error handling in the downloader();
+ *				disabled aborting process by "set exit_flag on alert = 1037;"
  *--
  */
 #include	<stdio.h>
@@ -1233,9 +1234,9 @@ CID	cid = {0};
 			{
 			switch( (*a)->type() )
 				{
-				case	1037:	/* 1037: udp_error_alert 'UDP error: —делана попытка выполнить операцию на объекте, не €вл€ющемс€ сокетом from: 0.0.0.0' */
-					exit_flag = $LOG(STS$K_FATAL, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());														
-					break;
+				//case	1037:	/* 1037: udp_error_alert 'UDP error: —делана попытка выполнить операцию на объекте, не €вл€ющемс€ сокетом from: 0.0.0.0' */
+					//exit_flag = $LOG(STS$K_FATAL, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());														
+					//break;
 
 				//case	651:	//torrent_finished					
 				case	717:

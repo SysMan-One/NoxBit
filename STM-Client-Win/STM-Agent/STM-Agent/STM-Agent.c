@@ -1199,13 +1199,6 @@ time_t	stime, etime;
 			status = send_playlist(clnt_sd);
 			/* Send chunk	*/
 		else	status = xmit_stream($ASCPTR(&vcache));
-/*
-		if ( (scan_tid = CreateThread(NULL, 0, xmit_stream, (void*)$ASCPTR(&vcache), 0, NULL)) == NULL )
-			{
-			closesocket(clnt_sd);
-			return $LOG(STS$K_FATAL, "[#%d] CID=%d : Creation scanning thread, errno = %d", clnt_sd, cid, GetLastError());
-			}
-*/
 		}
 	else	{
 		/*
@@ -1236,7 +1229,8 @@ time_t	stime, etime;
 		}
 
 	/* Looping ... waiting for something ... */
-	while (!hls &&  !exit_flag && ((idle_flag++)  < (2 * duration)) )
+//	while (!hls &&  !exit_flag && ((idle_flag++)  < (2 * duration)) )
+	while (!hls && !exit_flag )
 		{
 		Sleep(2 * 1000);
 		}
@@ -1244,13 +1238,11 @@ time_t	stime, etime;
 	if ( !hls )
 		{
 		WaitForSingleObject(scan_tid, 5 * 1000);
-
 		WaitForSingleObject(strm_tid, 5 * 1000);	
 	
 		DeleteCriticalSection(&read_crsec);
 		DeleteCriticalSection(&send_crsec);
 		}
-
 
 	closesocket(clnt_sd);
 
