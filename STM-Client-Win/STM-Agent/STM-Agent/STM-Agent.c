@@ -78,6 +78,9 @@
  *				fixed an incorrect idle count computing;
  *
  *	20-APR-2017	RRL	Correct processing of the HLS requests.
+ *
+ *	29-MAY-2017	RRL	Added validation of the /DUARATION option value;
+ *				some other cosmetic changes.
  * --
  */
 
@@ -1155,24 +1158,27 @@ char	sema_name [MAX_PATH], buf[1024];
 HANDLE	sema_hnd;
 time_t	stime, etime;
 
-
-	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ ")");
 
 	/*
 	 * Establishing signal handler
 	 */
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 
 	/*
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
 	__starlet$showparams(optstbl);
+
+
+	delay	= $RANGE(delay, 2, 17);
+	duration= $RANGE(duration, 7, 67);
 
 	/**
 	*/
@@ -1202,13 +1208,13 @@ time_t	stime, etime;
 		}
 	else	{
 		/*
-		 * Free buffer pool pre initialization
+		 * Free buffer pool initialization
 		 */
 		for (i = 0; i < IOBUFCNT; i++)
 			$INSQTAIL(&free_bufs, &_stm_buf_area[i], &status);
 
 		/*
-		 * Start dir scanning thread
+		 * Start directory changes scanning thread
 		 */
 		InitializeCriticalSection(&read_crsec);
 		if ( (scan_tid = CreateThread(NULL, 0, read_stream, (void*)$ASCPTR(&vcache), 0, NULL)) == NULL )
@@ -1228,15 +1234,14 @@ time_t	stime, etime;
 			}
 		}
 
-	/* Looping ... waiting for something ... */
-//	while (!hls &&  !exit_flag && ((idle_flag++)  < (2 * duration)) )
-	while (!hls && !exit_flag )
-		{
-		Sleep(2 * 1000);
-		}
-
 	if ( !hls )
 		{
+		/* Looping ... waiting for something ... */
+		while ( !exit_flag && ((idle_flag++)  < (2 * duration)) )
+			{
+			Sleep(2 * 1000);
+			}
+
 		WaitForSingleObject(scan_tid, 5 * 1000);
 		WaitForSingleObject(strm_tid, 5 * 1000);	
 	
@@ -1246,5 +1251,5 @@ time_t	stime, etime;
 
 	closesocket(clnt_sd);
 
-	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
+	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag (2 * duration) = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
 }

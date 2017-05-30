@@ -76,6 +76,9 @@
  *				added handling of the EAGAIN in the __sendw_mcast ();
  *
  *	27-MAY-2017	RRL	Some cleauping.
+ *
+ *	29-MAY-2017	RRL	Added validation of the 'duration';
+ *				restore idle checking based on the 2*duration seconds interval;
  *--
  */
 
@@ -1336,6 +1339,7 @@ pthread_condattr_t condattr;
 	__starlet$showparams(optstbl);
 
 	delay	= $RANGE(delay, 2, 17);
+	duration= $RANGE(duration, 7, 67);
 
 	/*
 	 * Establishning a signals handler
@@ -1343,13 +1347,13 @@ pthread_condattr_t condattr;
 	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
 
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 
 	/**
 	*/
@@ -1468,15 +1472,13 @@ pthread_condattr_t condattr;
 	/* non-HLS mode: looping ... waiting for something ... */
 	if ( !hls )
 		{
-		while ( !exit_flag && ((idle_flag++)  < 60) )
+		while (!exit_flag && ((idle_flag++)  < (2 * duration)) )
 			{
 			for (i = 3; i = sleep(i); );
 
 			/* Rewind logfile ... */
 			__starlet$rewindlogfile(logsize);
 			}
-
-		$LOG(STS$K_WARN, "[#%d] CID=%d : Unexpected break of main loop, idle_flag = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
 
 		pthread_join(strm_tid, NULL);
 		pthread_join(scan_tid, NULL);
@@ -1487,5 +1489,5 @@ pthread_condattr_t condattr;
 	if ( status = sem_close(sema_hnd) )
 		$LOG(STS$K_ERROR, "[#%d] CID=%d : Close %s -> %d, errno = %d", clnt_sd, cid, sema_name, status, errno);
 
-	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
+	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag (2*duration) = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
 }

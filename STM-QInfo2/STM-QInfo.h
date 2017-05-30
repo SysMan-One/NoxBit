@@ -27,6 +27,8 @@
 *	25-NOV-2016	RRL	Added STMQR_STM.refcnt to maintains a number of consumers.
 *	30-NOV-2016	RRL	Added STMQR$ATTR_PID - Bit Torrent's peer id.
 *	30-MAR-2017	RRL	Added STMQR$ATTR_GOURL - An URL to be show to end-user
+*	17-MAY-2017	RRL	Added STMQR$ATTR_BITRATE - a stream bitrate,  bits/second;
+*				STMQR$ATTR_DURATION - a duration of the videofragment/chunk, seconds;
 *
 *--
 */
@@ -65,6 +67,9 @@ extern "C" {
 #define	STMQR$ATTR_UDATA	10
 #define	STMQR$ATTR_PID		11
 #define	STMQR$ATTR_GOURL	12
+#define	STMQR$ATTR_BITRATE	13
+#define	STMQR$ATTR_DURATION	14
+
 
 
 #define	STMQR$ACCT_START	1

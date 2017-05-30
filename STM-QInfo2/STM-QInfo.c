@@ -52,6 +52,12 @@
 *
 *	11-APR-2017	RRL	Improved socket/select error handling to fixing a consuming CPU after droping of
 *				TCP-connection with the QI server.
+*
+*	17-MAY-2017	RRL	Cosmetic changes to allow compiling under C++.
+*
+*	25-MAY-2017	RRL	Fixed error handling in ___read_n_bytes ();
+*
+*	30-MAY-2017	RRL	Fixed ___read_n_bytes () : treate status == 0 is returned by recv() as "remote peer shutdown connection".
 *--
 */
 
@@ -250,7 +256,7 @@ struct	sockaddr_in	lsock;
 		}
 
 	i = sizeof(struct sockaddr);
-	getsockname (pfd.fd, (struct sockaddr *) &lsock, &i);
+	getsockname (pfd.fd, (struct sockaddr *) &lsock,  (socklen_t *) &i);
 	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%d -> %s:%u)", pfd.fd, host,
 		inet_ntoa(lsock.sin_addr), ntohs(lsock.sin_port), buf, port);
 
@@ -619,10 +625,18 @@ struct timeval	tmos = {0, 0};
 			buf	+= status;
 			}
 #ifndef	WIN32
-		else	$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, .revents = %08x(%08x), errno = %d",
+		else	{ /* status == 0 */
+			$LOG(STS$K_ERROR, "[#%d] recv(%d octets) -> %d, .revents = %08x(%08x), errno = %d",
 				sd, restbytes, status, pfd.revents, pfd.events, errno);
+
+			break;
+			}
 #else
-		else	$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, errno = %d", sd, restbytes, status, errno);
+		else	{
+			$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, errno = %d", sd, restbytes, status, errno);
+
+			break;
+			}
 #endif
 
 		}

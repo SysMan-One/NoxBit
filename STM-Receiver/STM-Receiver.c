@@ -98,6 +98,8 @@
 *				improved error handling in the regcomm()
 *	26-DEC-2016	RRL	!!! Disabled again switching by I-Frame logic - need to be deeply investigated in a future !!!
 *
+*	23-MAY-2017	RRL	Removed using Non-Blocking I/O on sockets;
+*				added sending STMQR$ATTR_DURATION, STMQR$ATTR_BITRATE into qi_tiput ();
 *
 *	-trace  -config=Receiver.cfg  -cid=23 -spool=./ -source=http://185.74.221.230:10000/udp/235.9.2.2:1234
 *--
@@ -167,7 +169,7 @@
  */
 int	exit_flag = 0;		/* Global flag supposed to set when need to stop process correctly*/
 
-#define	STMS$K_MINDELTA		7	/* Minimum time interval/duration	*/
+#define	STMS$K_MINDELTA		3	/* Minimum time interval/duration	*/
 #define	STMS$K_MAXCHUNKS	64
 #define	STMS$K_MAXTILEN		8192*2	/* Maximum .torrent file length		*/
 #define	STMS$K_MINCHUNKSZ	(512*1024)/* Minimum chunk size = 1 MB		*/
@@ -348,7 +350,7 @@ static	short tiprolen = 0;
 		/*
 		 * Hmm ... place for us ...
 		 */
-		retlen += sprintf(tibuf + retlen, "10:created by%u:%s", $ASCINI("NoxBit P2P Streaming System") );
+		retlen += sprintf(tibuf + retlen, "10:created by%u:%s", $ASCINI("Natural born system/network cheaters STARLET$TEAM") );
 
 
 		/*
@@ -360,13 +362,14 @@ static	short tiprolen = 0;
 		}
 	else	memcpy(tibuf, tiprolog, retlen = tiprolen);
 
+#if	0
 	/*
 	 * bitrate, chunkdt, filedt ...
 	 */
 	retlen += sprintf(tibuf + retlen, "7:bitratei%ue", bitrate);
 	retlen += sprintf(tibuf + retlen, "7:chunkdti%ue", chunkdt);
 	retlen += sprintf(tibuf + retlen, "6:filedti%ue", filedt);
-
+#endif
 	/*
 	 *
 	 */
@@ -623,7 +626,7 @@ static	int	__connect	(
 			)
 {
 int	status, i;
-struct pollfd pfd = {0, POLLIN | POLLOUT | POLLPRI, 0};
+struct pollfd pfd = {0, POLLOUT, 0};
 struct addrinfo hints, *adilist, *adip;
 char	buf[512], service[32];
 
@@ -642,12 +645,12 @@ char	buf[512], service[32];
 	 * Initialize socket structure
 	 */
 	memset(&hints, 0, sizeof hints);
-	hints.ai_family = AF_UNSPEC;
+	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
 	sprintf(service, "%d", port);
 
 	if ( status = getaddrinfo(host, service, &hints, &adilist) )
-		return	$LOG(STS$K_ERROR, "Cannot resolve %s:%u, %s", host, port, gai_strerror(status));
+		return	$LOG(STS$K_ERROR, "getaddrinfo(%s,%u) -> %d (%s)", host, port, status, gai_strerror(status));
 
 	/*
 	 * Create handle of socket
@@ -660,7 +663,6 @@ char	buf[512], service[32];
 		close (pfd.fd);
 		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
 		}
-
 
 	/*
 	 * Try to connect a remote host
@@ -705,6 +707,13 @@ char	buf[512], service[32];
 		}
 
 
+	if ( !( 1 & __clrsockflag (pfd.fd, O_NONBLOCK)) )
+		{
+		close (pfd.fd);
+		return	$LOG(STS$K_FATAL, "fcntl(%u) -> %d", pfd.fd, errno);
+		}
+
+
 	*chan = pfd.fd;
 
 	return	STS$K_SUCCESS;
@@ -731,14 +740,15 @@ int	open_http_stream(
 		char *	src
 			)
 {
-int	status, i, port = 0;
+int	status, len, port = 0;
 struct sockaddr_in rsock;
-char	buf[1024] = {0, 0, 0, 0} , *cp = buf, host[256], path[256] = "/";
-const char getfmt [] = {"GET /%s HTTP/1.1\r\n"\
-			"Host: %s:%u\r\n"\
-			"Range: bytes=0-\r\n"\
-			"Connection: close\r\n"\
-			"User-Agent: STM-Receiver X-01\r\n\r\n"};
+char	buf[8192] = {0} , *cp = buf, host[256], path[256] = "/";
+const char getfmt [] = {"GET /%s HTTP/1.1" CRLF \
+			"Host: %s:%u" CRLF \
+			"Range: bytes=0-" CRLF \
+			"Connection: close" CRLF \
+			"User-Agent: VLC/2.2.4 LibVLC/2.2.4" CRLF \
+			CRLF };
 struct pollfd pfd = {0, POLLIN, 0};
 
 	/* Sanity check ...	*/
@@ -786,25 +796,21 @@ struct pollfd pfd = {0, POLLIN, 0};
 		Server: udpxy 1.0-23.9 (prod) standard [Linux 3.13.11-ckt13-ses x86_64]
 		Content-Type:application/octet-stream
 	*/
-	i = snprintf(buf, sizeof(buf), getfmt, path, host, port);
+	len = snprintf(buf, sizeof(buf), getfmt, path, host, port);
 
-	__clrsockflag(pfd.fd, O_NONBLOCK);
-
-	if ( i != (status = send(pfd.fd, buf, i, 0)) )
+	if ( len != (status = send(pfd.fd, buf, len, 0)) )
 		{
 		close(*iosd);
 		return	$LOG(STS$K_ERROR, "send(%d) -> %d", *iosd, errno);
 		}
 
 
-	$LOG(STS$K_SUCCESS, "Sent HTTP request (%d octets): '%.*s'", i, i, buf);
+	$LOG(STS$K_SUCCESS, "Sent HTTP request (%d octets): '%.*s'", len, len, buf);
 
 	/*
 	 * Reading byte-by-byte HTTP's header up to termination sequence: <CR><LF><CR><LF>
 	 */
-	__setsockflag(pfd.fd, O_NONBLOCK);
-
-	for (i = sizeof(buf), cp = buf; (!exit_flag) && i; i-- )
+	for (len = sizeof(buf), cp = buf; (!exit_flag) && len;)
 		{
 		/*
 		 * Wait for incoming data ...
@@ -816,7 +822,14 @@ struct pollfd pfd = {0, POLLIN, 0};
 			}
 		else if ( !pfd.revents )
 			continue;
-		else if( !(pfd.revents & POLLIN) )
+
+
+		/* Unexpected events ?!			*/
+		if ( pfd.revents & (~POLLIN) )
+			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
+					pfd.fd, status, pfd.revents, pfd.events, errno);
+
+		if( !(pfd.revents & POLLIN) )
 			{
 			$LOG(STS$K_ERROR, "pool(%d) -> .revents = %08x, errno = %d", pfd.fd, pfd.revents, errno);
 			continue;
@@ -833,24 +846,29 @@ struct pollfd pfd = {0, POLLIN, 0};
 		else if ( !status )
 			continue;
 
+		cp++;
+		len--;
+
 		/*
 		 * <CR><LF><CR><LF> ?
 		 */
-		if ( (i >= sizeof(CRLFCRLF))
+		if ( ((cp - buf) >= sizeof(CRLFCRLF))
 			&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+			{
+			len = cp - buf;
 			break;
-		else	status = STS$K_FATAL;
+			}
 
-		cp++;
+		status = STS$K_FATAL;
 		}
+
+	$IFTRACE(trace, "buf[0:%d] = '%.*s'", cp - buf, cp - buf, buf);
 
 	if ( !(status & 1) )
 		{
 		close(pfd.fd);
 		return	status;
 		}
-
-	*cp = '\0';
 
 	$LOG(STS$K_SUCCESS, "Received HTTP answer (%d octets): '%.*s'", cp - buf, cp - buf, buf);
 
@@ -927,7 +945,7 @@ char	host[256] = {0}, buf[256] = {0};
 	/*
 	 * Create handle of socket
 	 */
-	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0)) )
+	if ( 0 > (*sock = socket(AF_INET, SOCK_DGRAM, 0)) )
 		return	$LOG(STS$K_ERROR, "socket(AF_INET, SOCK_DGRAM) -> %d", errno);
 
 	if ( setsockopt(*sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) )
@@ -1226,7 +1244,10 @@ static	SHA_CTX sha1;
 	if ( close(fout) )
 		return	$LOG(STS$K_ERROR, "close('%s'/%d) -> %d", sfname, fout, errno);
 
-	$IFTRACE(trace, "'%s' (fd = %d, %u octets, pieces = %u) has been created", sfspec, fout, filelen, hashidx);
+	bitrate	= 8 * (filelen/filedt);
+
+	$IFTRACE(trace, "'%s' (fd = %d, %u octets, pieces = %u, bitrate = %d, duration = %d) has been created",
+		sfspec, fout, filelen, hashidx, bitrate, filedt);
 
 	fout = -1;
 
@@ -1236,6 +1257,8 @@ static	SHA_CTX sha1;
 	chunksz = $RANGE(STMS$K_MINCHUNKSZ, STMS$K_MAXCHUNKSZ, (filelen / chunkdt));
 	chunksz = (chunksz/MPEG2TS$K_PKTSZ) * MPEG2TS$K_PKTSZ;
 	$IFTRACE(trace, __TFAC__ "New chunksz = %u", chunksz);
+
+
 
 	return	status;
 }
@@ -1369,11 +1392,14 @@ struct pollfd pfd = {0, POLLIN, 0};
  */
 int	qi_tiput		(int chan)
 {
-int	status;
+int	status, __filedt = htonl(filedt), __bitrate = htonl(bitrate);
 STMQR_PDU pdu;
-ILE2	out [] = { {STMQR$ATTR_TINFO, tilen, ti}, $ILENULL};
+ILE2	out [] = { {STMQR$ATTR_TINFO, tilen, ti},
+		{STMQR$ATTR_DURATION, sizeof(__filedt), &__filedt},
+		{STMQR$ATTR_BITRATE, sizeof(__bitrate), &__bitrate},
+		$ILENULL};
 
-	$IFTRACE(trace, __TFAC__ "[#%d]  ->PutTI, CID=%d, tiseq = %u",chan,  cid, tiseq);
+	$IFTRACE(trace, __TFAC__ "[#%d]  ->PutTI, CID=%d, tiseq = %u, duration = %d, bitrate = %d", chan,  cid, tiseq, filedt, bitrate);
 
 	status = _stmqr$ile2pdu (&pdu, out, sizeof(pdu));
 	pdu.code = STMQR$REQ_PUTI;
@@ -1643,7 +1669,7 @@ static	unsigned signalcounts = 0;
 	if ( ++signalcounts > 13 )
 		{
 		$LOG(STS$K_FATAL | STS$K_SYSLOG, "Abnormal programm termination");
-		exit(0);
+		_exit(0);
 		}
 }
 
@@ -1672,7 +1698,6 @@ pid_t pid = 0, sid = 0;
 	if ( ! (1 & (status = chkparams())) )
 		return	status;
 	else	outparams ();
-
 
 	if ( detach )
 		{
@@ -1703,13 +1728,13 @@ pid_t pid = 0, sid = 0;
 	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
 
 	if ( (signal(SIGTERM, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGINT, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGSEGV, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( (signal(SIGUSR1, sig_handler)) == SIG_ERR )
-		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 
 	/*
 	 * Start HTTP/TCP stream receiver receiver thread
