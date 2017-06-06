@@ -58,6 +58,10 @@
 *	25-MAY-2017	RRL	Fixed error handling in ___read_n_bytes ();
 *
 *	30-MAY-2017	RRL	Fixed ___read_n_bytes () : treate status == 0 is returned by recv() as "remote peer shutdown connection".
+*
+*	 5-JUN-2017	RRL	Added handling of break poll() by  EINTR in the ___read_n_bytes ();
+*
+*	 6-JUN-2017	RRL	Refactoring error handling of the recv() in the ___read_n_bytes ();
 *--
 */
 
@@ -108,7 +112,7 @@
 
 
 static const int on	= 1, off = 0,
-		iotmo	= 13;		/* network I/O timeout		*/
+		iotmo	= 23;		/* network I/O timeout		*/
 
 #ifndef		WIN32
 
@@ -574,7 +578,7 @@ struct timeval	tmos = {0, 0};
 		 * from socket's buffer.
 		*/
 #ifndef	WIN32
-		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) && (errno != EINTR) )
 #else
 		/* Prepare FD sets to checked for I/O readability and errors	*/
 		FD_ZERO(&fds);
@@ -587,7 +591,13 @@ struct timeval	tmos = {0, 0};
 
 		if ( 0 > (status = select(sd + 1, &fds, NULL, &fde, &tmos)) )
 #endif
-			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno = %d, requested %d octets, rest %d octets", sd, errno, status, bufsz, restbytes);
+			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno = %d, requested %d octets, rest %d octets", sd, status, errno, bufsz, restbytes);
+		else if ( (status < 0) && (errno == EINTR) )
+			{
+			$LOG(STS$K_WARN, "[#%d] poll/select() -> %d, errno = %d, requested %d octets, rest %d octets", sd, status, errno, bufsz, restbytes);
+			continue;
+			}
+
 
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
@@ -619,26 +629,23 @@ struct timeval	tmos = {0, 0};
 		 */
 		if ( (status = recv(sd, buf, restbytes, 0)) == restbytes )
 			return	STS$K_SUCCESS;	/* We has been received a requested amount of data */
-		else if ( status > 0 )
-			{	/* Advance buffer pointer and decrease expected byte counter */
-			restbytes -= status;
-			buf	+= status;
-			}
+
+
+		if ( 0 >= status )
+			{
 #ifndef	WIN32
-		else	{ /* status == 0 */
 			$LOG(STS$K_ERROR, "[#%d] recv(%d octets) -> %d, .revents = %08x(%08x), errno = %d",
-				sd, restbytes, status, pfd.revents, pfd.events, errno);
-
-			break;
-			}
+					sd, restbytes, status, pfd.revents, pfd.events, errno);
 #else
-		else	{
-			$LOG(STS$K_WARN, "[#%d] recv(%d octets) -> %d, errno = %d", sd, restbytes, status, errno);
+			$LOG(STS$K_ERROR, "[#%d] recv(%d octets) -> %d, errno = %d", sd, restbytes, status, errno);
 
+#endif
 			break;
 			}
-#endif
 
+		/* Advance buffer pointer and decrease expected byte counter */
+		restbytes -= status;
+		buf	+= status;
 		}
 
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d octets in %d seconds, rest %d octets", sd, bufsz, tmo, restbytes);
