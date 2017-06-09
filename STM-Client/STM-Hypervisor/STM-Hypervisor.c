@@ -1322,7 +1322,7 @@ CID	cid_info;
 	unsigned	r[2];
 	for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
 
-	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%X" __AGENT_CODE__ , r[0], r[1]);
+	$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%X" __AGENT__CODE__ , r[0], r[1]);
 	}
 
 	/*

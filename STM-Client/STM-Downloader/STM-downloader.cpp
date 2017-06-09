@@ -73,6 +73,8 @@
  *	12-APR-2017	RRL	Added special error handling in the _stmqr$connect ().
  *
  *	27-MAY-2017	RRL	Disabled of abort process due 1037 alert.
+ *
+ *	 1-JUN-2017	RRL	Memory leaking problem fight : s.set_alert_mask (0) ;
  *--
  */
 
@@ -966,7 +968,7 @@ time_t	lasttime = 0, nowtime = 0;
 			//| alert::stats_notification
 			);
 		}
-	else	s.set_alert_mask (alert::error_notification);
+	else	s.set_alert_mask (0);
 
 	/* We don't need consume resources by high latency facilities	*/
 	s.stop_dht();
@@ -1048,7 +1050,7 @@ time_t	lasttime = 0, nowtime = 0;
 		unsigned	r[2], i;
 		for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
 
-		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%X" __AGENT_CODE__ , r[0], r[1]);
+		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%X" __AGENT__CODE__ , r[0], r[1]);
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));

@@ -79,6 +79,8 @@
  *
  *	29-MAY-2017	RRL	Added validation of the 'duration';
  *				restore idle checking based on the 2*duration seconds interval;
+ *
+ *	 1-JUN-2017	RRL	Restored an incorrectly removed setting of the exit_flag on reaching of idle loops.
  *--
  */
 
@@ -102,6 +104,9 @@
 #include	<netinet/in.h>
 #include	<sys/socket.h>
 #include	<netdb.h>
+#include	<sys/stat.h>
+
+
 
 /*
  * Defines and includes for enable extend trace and logging
@@ -178,7 +183,7 @@ const int optslen = $ARRSZ(optstbl);
 struct sockaddr_in maddr;
 
 /*
-**	From and send an answer with a plyalist in the .M3U8 format
+**	From and send an answer with a playlist in the .M3U8 format
 **
 */
 const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
@@ -225,7 +230,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 
 pid_t	pid;				/* pid of process				*/
 int	exit_flag, 			/* Global 'stop working' flag			*/
-	idle_flag;			/* A global idle flag				*/
+	idle_loops;			/* A global idle flag				*/
 
 
 #define	RETRYCOUNT	13		/* Initial retry count				*/
@@ -324,10 +329,8 @@ time_t	now, etime;
 
 		if ( len == (status = send(sd, cp, len, 0)) )
 			return	STS$K_SUCCESS;
-		else if ( !status )
-			continue;
 
-		if ( status < 0 )
+		if ( 0 >= status )
 			break;
 
 		cp	+= status;
@@ -844,8 +847,8 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		if ( 2 == sscanf(cp, "%d---%d", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname_old, fseq);
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname_old, idle_flag);
-		idle_flag = 0;
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_loops = %d", clnt_sd, cid, fname_old, idle_loops);
+		idle_loops = 0;
 
 		if ( !(1 & xmit_stream_file(inpf, fname_old)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname_old, errno);
@@ -872,6 +875,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			{
 			if ( status < 0 )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : poll() error -> %d", clnt_sd, cid, errno);
+
 			continue;
 			}
 
@@ -932,8 +936,8 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			/*
 			 *  Reading file to stream buffer
 			 */
-			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_flag = %d", clnt_sd, cid,  fname, idle_flag);
-			idle_flag = 0;
+			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_loops = %d", clnt_sd, cid,  fname, idle_loops);
+			idle_loops = 0;
 
 			if ( !(1 & xmit_stream_file(inpf, fname)) )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
@@ -1044,8 +1048,8 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		if ( 2 == sscanf(cp, "%d---%d", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname_old, fseq);
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading existen '%s' ..., idle_flag = %d", clnt_sd, cid, fname_old, idle_flag);
-		idle_flag = 0;
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading existen '%s' ..., idle_loops = %d", clnt_sd, cid, fname_old, idle_loops);
+		idle_loops = 0;
 
 		if ( !(1 & read_stream_file(inpf, fname_old, sb_old.st_size)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname_old, errno);
@@ -1136,8 +1140,8 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			/*
 			 *  Reading file to stream buffer
 			 */
-			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_flag = %d", clnt_sd, cid,  fname, idle_flag);
-			idle_flag = 0;
+			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_loops = %d", clnt_sd, cid,  fname, idle_loops);
+			idle_loops = 0;
 
 			if ( !(1 & read_stream_file(inpf, fname, sb.st_size)) )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
@@ -1311,7 +1315,7 @@ char	buf[MCAST_SENDSZ];
 /*
  * Main function: start scanning and streaming threads
  */
-int main (int argc, char *argv[])
+int	main (int argc, char *argv[])
 {
 int status, i;
 pthread_t scan_tid, strm_tid;
@@ -1334,12 +1338,19 @@ pthread_condattr_t condattr;
 		sprintf(buf, $ASCPTR(&logfile), __MODULE__, getpid ());
 
 		__starlet$setlogfile(buf);
-		}
 
-	__starlet$showparams(optstbl);
+		$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+		}
+	else	{
+		setbuf(stdout, NULL);
+		setbuf(stderr, NULL);
+		}
 
 	delay	= $RANGE(delay, 2, 17);
 	duration= $RANGE(duration, 7, 67);
+
+	__starlet$showparams(optstbl);
+
 
 	/*
 	 * Establishning a signals handler
@@ -1359,7 +1370,7 @@ pthread_condattr_t condattr;
 	*/
 	sprintf(sema_name, "/StarLet-TV-CID=%d", cid);
 
-	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Create sema = '%s'",  clnt_sd, cid, sema_name);
+	$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Create sema = '%s', mode = %x/%o",  clnt_sd, cid, sema_name, semprot, semprot);
 
 	if ( !(sema_hnd = sem_open(sema_name, O_CREAT, semprot, cid)) )
 		return	$LOG(STS$K_ERROR, "Create %s, errno = %d", sema_name, errno);
@@ -1472,13 +1483,18 @@ pthread_condattr_t condattr;
 	/* non-HLS mode: looping ... waiting for something ... */
 	if ( !hls )
 		{
-		while (!exit_flag && ((idle_flag++)  < (2 * duration)) )
+		while (!exit_flag && ((idle_loops++)  < (2 * duration)) )
 			{
 			for (i = 3; i = sleep(i); );
 
 			/* Rewind logfile ... */
 			__starlet$rewindlogfile(logsize);
 			}
+
+		/* We must set exit_flag to stop threads by normal procedure */
+		if ( !exit_flag )
+			exit_flag = $LOG(STS$K_WARN, "[#%d] CID=%d : Stop main loop at %d idle loop.", clnt_sd, cid, idle_loops);
+
 
 		pthread_join(strm_tid, NULL);
 		pthread_join(scan_tid, NULL);
@@ -1489,5 +1505,5 @@ pthread_condattr_t condattr;
 	if ( status = sem_close(sema_hnd) )
 		$LOG(STS$K_ERROR, "[#%d] CID=%d : Close %s -> %d, errno = %d", clnt_sd, cid, sema_name, status, errno);
 
-	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag (2*duration) = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
+	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_loops (2*duration) = %d, exit_flag = %d", clnt_sd, cid, idle_loops, exit_flag);
 }

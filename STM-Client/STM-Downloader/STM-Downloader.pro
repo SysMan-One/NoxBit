@@ -39,7 +39,7 @@ if (linux-aarch64-g++):{
 	LIBS		+= -L/noxbit/aarch64/lib/
 	INCLUDEPATH	+= /noxbit/aarch64/include/
 	DEFINES		+= __ARCH__NAME__=\\\"ARM64\\\"
-	DEFINES		+= __AGENT_CODE__=\\\"STMR\\\"
+	DEFINES		+= __AGENT__CODE__=\\\"STMR\\\"
 }
 if (linux-arm-gnueabihf-g++):{
 	message(Building ARM(hf) )
@@ -48,7 +48,7 @@ if (linux-arm-gnueabihf-g++):{
 	LIBS		+= -L/noxbit/armhf/lib/
 	INCLUDEPATH	+= /noxbit/armhf/include/
 	DEFINES		+= __ARCH__NAME__=\\\"ARMhf\\\"
-	DEFINES		+= __AGENT_CODE__=\\\"STMH\\\"
+	DEFINES		+= __AGENT__CODE__=\\\"STMH\\\"
 }
 if (linux-arm-gnueabi-g++):{
 	message(Building ARM(el) )
@@ -57,7 +57,7 @@ if (linux-arm-gnueabi-g++):{
 	LIBS		+= -L/noxbit/armel/lib/
 	INCLUDEPATH	+= /noxbit/armel/include
 	DEFINES		+= __ARCH__NAME__=\\\"ARMel\\\"
-	DEFINES		+= __AGENT_CODE__=\\\"STML\\\"
+	DEFINES		+= __AGENT__CODE__=\\\"STML\\\"
 }
 if (linux-mipsel-g++):{
 	message(Building MIPS(el)/32 )
@@ -66,7 +66,7 @@ if (linux-mipsel-g++):{
 	LIBS		+= -L/noxbit/mipsel/lib/
 	INCLUDEPATH	+= /noxbit/mipsel/include/
 	DEFINES		+= __ARCH__NAME__=\\\"MIPSel\\\"
-	DEFINES		+= __AGENT_CODE__=\\\"STMM\\\"
+	DEFINES		+= __AGENT__CODE__=\\\"STMM\\\"
 }
 if (linux-g++-32):{
 	message(Building x86/32 bit )
@@ -78,7 +78,7 @@ if (linux-g++-32):{
 	LIBS		+= -L/noxbit/i386/lib/
 	INCLUDEPATH	+= /noxbit/i386/include/
 	DEFINES		+= __ARCH__NAME__=\\\"i386\\\"
-	DEFINES		+= __AGENT_CODE__=\\\"STM3\\\"
+	DEFINES		+= __AGENT__CODE__=\\\"STM3\\\"
 }
 if (linux-g++-64):{
 	message(Building x86/64 bit )
@@ -86,7 +86,7 @@ if (linux-g++-64):{
 	QMAKE_CXXFLAGS	= -m64
 	QMAKE_LFLAGS	= -m64
 	DEFINES		+= __ARCH__NAME__=\\\"x86_64\\\"
-	DEFINES		+= __AGENT_CODE__=\\\"STMU\\\"
+	DEFINES		+= __AGENT__CODE__=\\\"STMU\\\"
 }
 
 LIBS		+= -static -static-libgcc -ltorrent-rasterbar -lboost_system -lssl -lcrypto -ldl
