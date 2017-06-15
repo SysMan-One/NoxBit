@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
-#define	__REVISION__	"X.54-02"
+#define	__REVISION__	"X.54-03"
 
 /*
  *++
@@ -81,6 +81,9 @@
  *				restore idle checking based on the 2*duration seconds interval;
  *
  *	 1-JUN-2017	RRL	Restored an incorrectly removed setting of the exit_flag on reaching of idle loops.
+ *
+ *	14-JUN-2017	RRL	X.54-03: Fighting with the premature droping of connection by the players like SS-IPTV;
+ *				Added sending of the MPEG2TS Null frame in case of no-video data ready to send;
  *--
  */
 
@@ -127,7 +130,6 @@
 #define MPEG2TS$K_PKTSZ		188
 #define	MCAST_SENDSZ	((1500/MPEG2TS$K_PKTSZ)*MPEG2TS$K_PKTSZ)
 
-
 #define	IOBUFSZ		0xFFFF		/* An I/O buffers size				*/
 					/* An I/O size aligned to MPEG TS packet size	*/
 #define	IOREADSZ	((IOBUFSZ/MCAST_SENDSZ) * MCAST_SENDSZ)
@@ -154,7 +156,6 @@ int		trace = 0,			/* Produce extensible diagnostic output		*/
 
 int		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 						/* keep a file size to be sent to VT		*/
-
 OPTS optstbl [] =
 {
 	{$ASCINI("config"),	&cfgfile,sizeof(cfgfile.sts),	OPTS$K_CONF},
@@ -534,7 +535,7 @@ static time_t	seq = 0;
  *
  *--
  */
-int read_stream_file(FILE *inpf, char *fname, int fsize)
+int	read_stream_file(FILE *inpf, char *fname, int fsize)
 {
 int status = STS$K_SUCCESS, i, *iptr, misscnt = 0, bcnt;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0}, tintvl = {0, 0};
@@ -647,7 +648,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		for ( i = IOTMO; i = sleep(i);  ); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 		}
 
-	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Loaded from '%s' %d octets, exit_flag = %d", clnt_sd, cid, fname, bcnt, exit_flag);
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : End loading from '%s' %d octets, exit_flag = %d, errno = %d", clnt_sd, cid, fname, bcnt, exit_flag, errno);
 }
 
 
@@ -747,7 +748,7 @@ struct stat	sb;
 		for ( i = IOTMO; i = sleep(i);  ); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 		}
 
-	$LOG(status , "[#%d] CID=%d : Loaded from '%s' %d from %d octets", clnt_sd, cid, fname, bcnt, chunklen);
+	$LOG(status , "[#%d] CID=%d : End loading from '%s' %d from %d octets, errno = %d", clnt_sd, cid, fname, bcnt, chunklen, errno);
 
 	return status;
 }
@@ -1181,10 +1182,11 @@ struct	pollfd pfd = {0, POLLIN, 0};
  */
 void	*send_stream	(void *arg)
 {
-int status = 0, i, bcnt = 0;
+int status = 0, i, bcnt = 0, continuity_counter = 0;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0};
 struct _stm_buf	*sbuf = NULL;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
+char	null_mpeg2ts[MPEG2TS$K_PKTSZ];
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start sending video data on net ...", clnt_sd, cid);
 
@@ -1200,6 +1202,8 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 	/*
 	 * Start sending video stream
 	 */
+	memset (null_mpeg2ts, 0xff, MPEG2TS$K_PKTSZ);
+
 	while ( !exit_flag )
 		{
 		/*
@@ -1207,10 +1211,22 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		 */
 		while ( !exit_flag && !(1 & ($REMQHEAD(&busy_bufs, &sbuf, &i))) )
 			{
-			$IFTRACE(trace, "[#%d] CID=%d : Out pool is empty, hibernating ...", clnt_sd, cid);
+			/* Construct header of the MPEG2TS Null frame		*/
+			null_mpeg2ts[0]	= MPEG2TS$K_SYNCBYTE;
+			null_mpeg2ts[1]	= 0x1F;
+			null_mpeg2ts[2]	= 0xFF;
+			null_mpeg2ts[3]	= continuity_counter = (0x0F & (continuity_counter++));
+
+			if ( !$ASCLEN(&req_mcast) )
+				__sendw(clnt_sd, null_mpeg2ts, MPEG2TS$K_PKTSZ);
+
+			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent MPEG2TS Null frame, count #%d", clnt_sd, cid, continuity_counter);
+
 			/*
 			 * Start waiting for <buf_delay> time interval.
 			 */
+			$IFTRACE(trace, "[#%d] CID=%d : Out pool is empty, hibernating ...", clnt_sd, cid);
+
 			if ( status = clock_gettime(CLOCK_MONOTONIC, &stime) )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : clock_gettime() -> %d, errno = %d", clnt_sd, cid, status, errno);
 
@@ -1233,6 +1249,9 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 			break;
 
 		/* Send portion to Video-Terminal	*/
+
+		continuity_counter	= 0;
+
 		if ( $ASCLEN(&req_mcast) )
 			status = __sendw_mcast (clnt_sd, sbuf->buf, sbuf->len, &sbuf->titnvl);
 		else status = __sendw(clnt_sd, sbuf->buf, sbuf->len);
@@ -1265,7 +1284,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 	if ( (status = pthread_cond_signal(&start_reading_sign)) )
 		$LOG(STS$K_FATAL, "[#%d] CID=%d : pthread_cond_signal() -> %d", clnt_sd, cid, status);
 
-	return exit_flag = $LOG(STS$K_INFO, "[#%d] CID=%d : Streaming thread has been stopped, %d octets sent", clnt_sd, cid, bcnt);
+	return exit_flag = $LOG(STS$K_INFO, "[#%d] CID=%d : Streaming thread has been stopped, %d octets sent, exit_flag = %d", clnt_sd, cid, bcnt, exit_flag);
 }
 
 
@@ -1347,10 +1366,9 @@ pthread_condattr_t condattr;
 		}
 
 	delay	= $RANGE(delay, 2, 17);
-	duration= $RANGE(duration, 7, 67);
+	duration= duration ? $RANGE(duration, 7, 67) : 55;
 
 	__starlet$showparams(optstbl);
-
 
 	/*
 	 * Establishning a signals handler
@@ -1493,7 +1511,7 @@ pthread_condattr_t condattr;
 
 		/* We must set exit_flag to stop threads by normal procedure */
 		if ( !exit_flag )
-			exit_flag = $LOG(STS$K_WARN, "[#%d] CID=%d : Stop main loop at %d idle loop.", clnt_sd, cid, idle_loops);
+			exit_flag = $LOG(STS$K_WARN, "[#%d] CID=%d : Stop main loop at %d idle loop, fire up exit_flag.", clnt_sd, cid, idle_loops);
 
 
 		pthread_join(strm_tid, NULL);
