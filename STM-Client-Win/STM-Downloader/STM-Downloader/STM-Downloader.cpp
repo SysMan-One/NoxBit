@@ -126,9 +126,9 @@
 
 #if	WIN32
 	#if	(_WIN64)
-		#define	__ARCH__	"Win64"
+		#define	__ARCH__NAME__	"Win64"
 	#else
-		#define	__ARCH__	"Win32"
+		#define	__ARCH__NAME__	"Win32"
 	#endif
 #endif
 
@@ -1056,7 +1056,7 @@ time_t	lasttime = 0, nowtime = 0;
 char	buf[256];
 CID	cid = {0};
 
-	$LOG(STS$K_INFO, "Rev: " __ARCH__ "/" __REVISION__ ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC %u)", _MSC_FULL_VER);
+	$LOG(STS$K_INFO, "Rev: " __ARCH__NAME__ "/" __REVISION__ ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC %u)", _MSC_FULL_VER);
 
 	/* Retrieve has been saved options from registry ...	*/
 	getparams(optstbl);
@@ -1155,7 +1155,7 @@ CID	cid = {0};
 	settings.local_upload_rate_limit = settings.local_download_rate_limit = 0;
 	settings.rate_limit_utp = false;
 
-	settings.user_agent = "StarLet-TV PA/" __ARCH__ "/" __REVISION__ "/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV PA/" __ARCH__NAME__ "/" __REVISION__ "/built at " __DATE__ " " __TIME__ ;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;

@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-03"
 
 
 /*
@@ -81,6 +81,12 @@
  *
  *	29-MAY-2017	RRL	Added validation of the /DUARATION option value;
  *				some other cosmetic changes.
+ *
+ *	 1-JUN-2017	RRL	Restored an incorrectly removed setting of the exit_flag on reaching of idle loops.
+ *
+ *	14-JUN-2017	RRL	X.54-03: Fighting with the premature dropping of connection by the players like SS-IPTV;
+ *				Added sending of the MPEG2TS Null frame in case of no-video data ready to send;
+ *				some non-principal refactoring;
  * --
  */
 
@@ -92,9 +98,9 @@
 
 #if	WIN32
 	#if	(_WIN64)
-		#define	__ARCH_NAME__	"Win64"
+		#define	__ARCH__NAME__	"Win64"
 	#else
-		#define	__ARCH_NAME__	"Win32"
+		#define	__ARCH__NAME__	"Win32"
 	#endif
 #endif
 
@@ -105,8 +111,8 @@
 #define		_DEBUG
 
 #define		__FAC__	"AGENT"			/* Enable empty FAC prefix			*/
-#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE		*/
-#include	"StarLet.h"			/* Trace and logging utils			*/
+#define		__TFAC__ __FAC__ ": "		/* Special prefix for $TRACE			*/
+#include	"StarLet.h"			/* Utility routines				*/
 
 /* MPEGDEFS.H	*/
 #define MPEG2TS$K_SYNCBYTE	0x47
@@ -128,7 +134,7 @@ int		trace = 0,			/* Produce extensible diagnostic output		*/
 		duration = 55,			/* A duration of the videofragment (chunk)	*/
 		chunk = 0;
 
-DWORD		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
+DWORD		chunklen = 0;			/* In case of HTML5 flag is set 'chunklen' will	*/
 						/* keep a file size to be sent to VT		*/
 
 OPTS optstbl [] =
@@ -169,7 +175,7 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 	"Connection: close" CRLF
 	"Cache-Control: no-cache, max-age=0" CRLF 				
 	"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-	"Server: StarLet-TV PA/" __ARCH_NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
+	"Server: StarLet-TV PA/" __ARCH__NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ CRLF
 	"Content-Length: %d" CRLF
 
 	CRLF},
@@ -190,10 +196,10 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV PA/" __ARCH_NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH__NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF },
 
-	ans_hls[] = {"HTTP/1.1 200 OK" CRLF 
+	ans_hls[] = {	"HTTP/1.1 200 OK" CRLF 
 				"Version: HTTP/1.1" CRLF
 				"Access-Control-Allow-Origin: *" CRLF
 				"Content-Type: video/mp2t" CRLF 
@@ -202,14 +208,13 @@ const char	hdr_fmt  [] = {"HTTP/1.1 200 OK" CRLF "Version: HTTP/1.1" CRLF
 				"Accept-Ranges: bytes" CRLF 
 				"Cache-Control: no-cache, max-age=0" CRLF 				
 				"Expires: Mon, 17 Nov 1958 00:00:01" CRLF 
-				"Server: StarLet-TV PA/" __ARCH_NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
+				"Server: StarLet-TV PA/" __ARCH__NAME__ "/" __REVISION__ "/Build at " __DATE__ " " __TIME__ 
 				CRLF CRLF};
 
 
-DWORD	pid;					/* pid of process				*/
+DWORD	pid;					/* PID of process				*/
 int	exit_flag, 				/* Global 'stop working' flag			*/
-	idle_flag;				/* A global idle flag				*/
-						/* A size of single buffer			*/
+	idle_loops;				/* A global idle flag				*/
 
 
 #define	IOBUFSZ		0xFFFF			/* An I/O buffers size				*/
@@ -263,7 +268,6 @@ int usage (void)
  *
  *--
  */
-
 int	log2tray	(
 	const char *	fmt,
 			...
@@ -452,7 +456,7 @@ struct _stm_buf	*sbuf = NULL;
  *
  *--
  */
-int	xmit_stream_file	(HANDLE hFile, char* fname)
+int	send_hls_chunk	(HANDLE hFile, char* fname)
 {
 int status = STS$K_SUCCESS, len, *iptr, i;
 DWORD	misscnt = 0, bcnt = 0;
@@ -548,8 +552,7 @@ char	buf[IOREADSZ];
  *++
  *
  * DESCRIPTION:
- *      Read files in specified directory and sent in to stream buffer
- *          (Processed in separate thread)
+ *      Read file of videofragment (HLS's chunk)  in specified directory and send it to client directly over TCP.
  *
  *  INPUT:
  *      arg[in] - pointer to the name of the directory, contains files, corresponding content_id
@@ -562,7 +565,7 @@ char	buf[IOREADSZ];
  *
  *--
  */
-DWORD WINAPI xmit_stream	(void *arg)
+DWORD WINAPI send_hls	(void *arg)
 {	
 char    *dirname = (char*)arg, fname[MAX_PATH] = {0}, PathMask[MAX_PATH], FileMask[MAX_PATH], Buffer[1024 * 128], 
 	FileName[MAX_PATH] = {0};
@@ -608,10 +611,10 @@ OVERLAPPED RDCOverlapped;
 		if ( 2 == sscanf(fname, "%d---%d.dat", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
 	
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
-		idle_flag = 0;
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_loops = %d", clnt_sd, cid, fname, idle_loops);
+		idle_loops = 0;
 
-		if ( !(1 & xmit_stream_file(hFile, fname)) )
+		if ( !(1 & send_hls_chunk(hFile, fname)) )
 			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
 
 		CloseHandle(hFile);
@@ -719,10 +722,10 @@ OVERLAPPED RDCOverlapped;
 			/*
 			 *  Reading file to stream buffer
 			 */
-			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_flag = %d", clnt_sd, cid,  fname, idle_flag);
-			idle_flag = 0;
+			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_loops = %d", clnt_sd, cid,  fname, idle_loops);
+			idle_loops = 0;
 
-			if ( !(1 & xmit_stream_file(hFile, fname)) )
+			if ( !(1 & send_hls_chunk(hFile, fname)) )
 				exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
 
 			CloseHandle(hFile);
@@ -818,8 +821,8 @@ DWORD	bcnt, boff = 0;
 		if ( 2 == sscanf(fname, "%d---%d", &fseq, &fseq) )
 			$LOG(STS$K_INFO, "[#%d] CID=%d : '%s', Seq. No = %d", clnt_sd, cid, fname, fseq);
 
-		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_flag = %d", clnt_sd, cid, fname, idle_flag);
-		idle_flag = 0;
+		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_loops = %d", clnt_sd, cid, fname, idle_loops);
+		idle_loops = 0;
 
 		if ( !(1 & read_stream_file(hFile, fname)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
@@ -912,8 +915,8 @@ DWORD	bcnt, boff = 0;
 			/*
 			 *  Reading file to stream buffer
 			 */
-			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_flag = %d", clnt_sd, cid,  fname, idle_flag);
-			idle_flag = 0;
+			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_loops = %d", clnt_sd, cid,  fname, idle_loops);
+			idle_loops = 0;
 
 			if ( !(1 & read_stream_file(hFile, fname)) )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, GetLastError());
@@ -951,9 +954,10 @@ DWORD	bcnt, boff = 0;
  */
 DWORD WINAPI send_stream(void *arg)
 {
-int status = 0, i, clnt_sd = *(int*) arg, bcnt = 0;
+int status = 0, i, clnt_sd = *(int*) arg, bcnt = 0, continuity_counter = 0;
 DWORD dTimeout = IOTMO;
 struct _stm_buf	*sbuf = NULL;
+char	null_mpeg2ts[MPEG2TS$K_PKTSZ];
 
 	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Start sending video data on net I/O chan = %d ...", clnt_sd, cid, clnt_sd);
 
@@ -966,13 +970,26 @@ struct _stm_buf	*sbuf = NULL;
 	/*
 	 * 
 	 */
+	memset (null_mpeg2ts, 0xff, MPEG2TS$K_PKTSZ);
+
 	while ( !exit_flag )
 		{
 		/*
 		 * Get a buffer with data, waiting if need ...
 		 */
-		while ( !(1 & $REMQHEAD(&busy_bufs, &sbuf, &i)) )
+		while ( !exit_flag &&  !(1 & $REMQHEAD(&busy_bufs, &sbuf, &i)) )
 			{
+			/* Construct header of the MPEG2TS Null frame		*/
+			null_mpeg2ts[0]	= MPEG2TS$K_SYNCBYTE;
+			null_mpeg2ts[1]	= 0x1F;
+			null_mpeg2ts[2]	= 0xFF;
+			null_mpeg2ts[3]	= continuity_counter = (0x0F & (continuity_counter++));
+
+			send(clnt_sd, null_mpeg2ts, MPEG2TS$K_PKTSZ, 0);
+
+			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent MPEG2TS Null frame, count #%d", clnt_sd, cid, continuity_counter);
+			$LOG(STS$K_WARN, "[#%d] CID=%d : Sent MPEG2TS Null frame, count #%d", clnt_sd, cid, continuity_counter);
+
 			/*
 			 * Start waiting for any busy buffer
 			 */
@@ -988,6 +1005,8 @@ struct _stm_buf	*sbuf = NULL;
 			}
 
 		/* Send portion to Video-Terminal	*/
+		continuity_counter	= 0;
+
 		if ( sbuf->len != (status = send(clnt_sd, sbuf->buf, sbuf->len, 0)) )
 			{
 			exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : send(%d octets) -> %d, errno = %d", clnt_sd, cid, sbuf->len, status, GetLastError());
@@ -1174,11 +1193,11 @@ time_t	stime, etime;
 	 * Process command line arguments
 	 */
 	__starlet$getparams(argc, argv, optstbl);
-	__starlet$showparams(optstbl);
-
 
 	delay	= $RANGE(delay, 2, 17);
-	duration= $RANGE(duration, 7, 67);
+	duration= duration ? $RANGE(duration, 7, 67) : 55;
+
+	__starlet$showparams(optstbl);
 
 	/**
 	*/
@@ -1204,7 +1223,7 @@ time_t	stime, etime;
 			/* Send M3U8	*/
 			status = send_playlist(clnt_sd);
 			/* Send chunk	*/
-		else	status = xmit_stream($ASCPTR(&vcache));
+		else	status = send_hls($ASCPTR(&vcache));
 		}
 	else	{
 		/*
@@ -1237,10 +1256,14 @@ time_t	stime, etime;
 	if ( !hls )
 		{
 		/* Looping ... waiting for something ... */
-		while ( !exit_flag && ((idle_flag++)  < (2 * duration)) )
+		while ( !exit_flag && ((idle_loops++)  < (2 * duration)) )
 			{
 			Sleep(2 * 1000);
 			}
+
+		/* We must set exit_flag to stop threads by normal procedure */
+		if ( !exit_flag )
+			exit_flag = $LOG(STS$K_WARN, "[#%d] CID=%d : Stop main loop at %d idle loop.", clnt_sd, cid, idle_loops);
 
 		WaitForSingleObject(scan_tid, 5 * 1000);
 		WaitForSingleObject(strm_tid, 5 * 1000);	
@@ -1251,5 +1274,5 @@ time_t	stime, etime;
 
 	closesocket(clnt_sd);
 
-	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_flag (2 * duration) = %d, exit_flag = %d", clnt_sd, cid, idle_flag, exit_flag);
+	return	$LOG(STS$K_INFO, "[#%d] CID=%d : Stopped, idle_loops (2 * duration) = %d, exit_flag = %d", clnt_sd, cid, idle_loops, exit_flag);
 }

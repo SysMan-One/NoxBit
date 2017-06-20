@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-03"
 
 
 /*
@@ -90,6 +90,8 @@
  *	20-APR-2017	RRL	Reset qi_sd to initial state (INVALID_SOCKET)  in the main processing loop.
  *
  *	26-MAY-2017	RRL	Some code cleanuping.
+ *
+ *	19-JUN-2017	RRL	X.54-03 : Added a logic from POSIX version to prevent bumping QI by requests.
  * --
  */
 
@@ -102,9 +104,9 @@
 
 #if	WIN32
 	#if	(_WIN64)
-		#define	__ARCH__	"Win64"
+		#define	__ARCH__NAME__	"Win64"
 	#else
-		#define	__ARCH__	"Win32"
+		#define	__ARCH__NAME__	"Win32"
 	#endif
 #endif
 
@@ -206,7 +208,7 @@ const char http_ans [][512] = {
 	"Cache-Control: max-age=1209600" CRLF 
 	"Connection: keep-alive" CRLF
 	"Content-Type: text/xml"  CRLF
-	"Server: StarLet-TV PA/" __ARCH__ "/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
+	"Server: StarLet-TV PA/" __ARCH__NAME__ "/X.53/Build at " __DATE__ " " __TIME__ CRLF CRLF
 
 	"<?xml version=\"1.0\"?>" CRLF
 	"<!DOCTYPE cross-domain-policy SYSTEM \"http://www.adobe.com/xml/dtds/cross-domain-policy.dtd\">" CRLF
@@ -316,7 +318,7 @@ DWORD			cids_cnt = 1;		/* Zero element is supposed to be used to keep		*/
 						/* STM-Downloader information				*/
 HANDLE			hJob;
 
-int exit_flag = 0;				/* Global working flag					*/
+int	exit_flag = 0;				/* Global working flag					*/
 
 /*
  * Output usage syntactics
@@ -364,7 +366,8 @@ HANDLE	stm_tray_hnd = INVALID_HANDLE_VALUE;
 
 	/* Open pipe, write message to pipe, close pipe	*/
 	if ( (stm_tray_hnd = CreateFile(tray_pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE )          
-			return $LOG(STS$K_FATAL, "Open  '%s' : %d", tray_pipe_name, status = GetLastError());
+		return $LOG(STS$K_FATAL, "Open  '%s' : %d", tray_pipe_name, status = GetLastError());
+
 
 	if ( !WriteFile(stm_tray_hnd, out, olen, &status, NULL) )
 		status = $LOG(STS$K_FATAL, "Write to  #%d/'%.*s' : %d", tray_pipe_name, stm_tray_hnd, status = GetLastError());
@@ -1317,7 +1320,7 @@ struct timeval	tmos = {tmo, 0};
 int main (int argc, char* argv[])
 {
 struct sockaddr_in remote;					
-int	len, sock, clnt_sd = 0, i, status = 0, qi_sd, uid = 0, activecid = 0;
+int	len, sock, clnt_sd = 0, i, status = 0, qi_sd, uid = 0, activecid = 0, ___delay = 0;
 char	buf[1024], *tmp, type[24], user_agent[255];
 HANDLE	monitor_tid, hProc, hMutex;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
@@ -1449,6 +1452,15 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		memset(&req, 0, sizeof(req));
 		qi_sd = INVALID_SOCKET;
 
+		/*
+		 * If last request was not processed successfully - delay for some time
+		 * to prevent bumping the QI with requests
+		 */
+		if ( ___delay )
+			Sleep(1000 * ___delay);
+
+		___delay = 3;
+
 		
 		/* Wait and accept incoming connection request	*/
 		len = sizeof(remote);
@@ -1560,6 +1572,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		* Start STM-Agent process
 		*/
 		EnterCriticalSection(&proc_hnd_lock);
+
 		if ( !(1 & (status = start_agent(&hProc, clnt_sd, req.cid, remote, req.req_type, req.start_pos))) )
 			{
 			LeaveCriticalSection(&proc_hnd_lock);
@@ -1605,11 +1618,14 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 			else	log2tray("Start streaming CID=%d", req.cid);
 			}
 
+
 		/*
-		** Prevent bumping the Hypervisor by requests ...
+		** We reach this point in successfull processed request,
+		** prevent bumping the Hypervisor by requests ...
 		*/
 		Sleep(1* 1000);
 		closesocket(clnt_sd);
+		___delay = 0;
 		}
 
 	log2tray("NoxBit PeerAgent stopped");
