@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
-#define	__REVISION__	"X.54-03"
+#define	__REVISION__	"X.54-04"
 
 /*
  *++
@@ -82,8 +82,12 @@
  *
  *	 1-JUN-2017	RRL	Restored an incorrectly removed setting of the exit_flag on reaching of idle loops.
  *
- *	14-JUN-2017	RRL	X.54-03: Fighting with the premature droping of connection by the players like SS-IPTV;
- *				Added sending of the MPEG2TS Null frame in case of no-video data ready to send;
+ *	14-JUN-2017	RRL	X.54-03: Fighting with the premature dropping of connection by the players like SS-IPTV;
+ *				Added sending of the MPEG2TS Null frame in case of no-video data ready to send.
+ *
+ *	15-JUN-2017	RRL	Added validation of the /DURATION argument.
+ *
+ *	 3-JUL-2017	RRL	X.54-04: Improved error handling of __send(Null MPEG2TS) in the send_stream().
  *--
  */
 
@@ -130,11 +134,9 @@
 #define MPEG2TS$K_PKTSZ		188
 #define	MCAST_SENDSZ	((1500/MPEG2TS$K_PKTSZ)*MPEG2TS$K_PKTSZ)
 
-#define	IOBUFSZ		0xFFFF		/* An I/O buffers size				*/
-					/* An I/O size aligned to MPEG TS packet size	*/
-#define	IOREADSZ	((IOBUFSZ/MCAST_SENDSZ) * MCAST_SENDSZ)
-#define	IOBUFCNT	64		/* A total number of buffers			*/
-
+						/* An I/O size aligned to MPEG TS packet size	*/
+#define	IOREADSZ	((0xFFFFU/MCAST_SENDSZ) * MCAST_SENDSZ)
+#define	IOBUFCNT	64			/* A total number of buffers			*/
 
 
 /* Global configuration parameters  */
@@ -159,6 +161,7 @@ int		chunklen = 0;			/* In case of HTML5 flas is set 'chunklen' will	*/
 OPTS optstbl [] =
 {
 	{$ASCINI("config"),	&cfgfile,sizeof(cfgfile.sts),	OPTS$K_CONF},
+
 	{$ASCINI("sid"),	&req_sid, sizeof(req_sid.sts),	OPTS$K_STR},
 	{$ASCINI("chunk"),	&chunk, 0,			OPTS$K_INT},
 	{$ASCINI("cid"),	&cid,	0,			OPTS$K_INT},
@@ -249,7 +252,7 @@ struct _stm_buf				/* One item of Stream buffer			*/
 	ENTRY	links;			/* Left, right links, used by queue macros	*/
 	struct timespec titnvl;		/* An interval of MPEG-TS frames		*/
 	int	len;			/* Actual length of data in the buffer		*/
-	char buf[IOBUFSZ];		/* Buffer itself				*/
+	char buf[IOREADSZ];		/* Buffer itself				*/
 } * _stm_buf_area;			/* We declare a static buffers area		*/
 
 
@@ -279,7 +282,7 @@ sem_t	*sema_hnd = NULL;
 **
 */
 static inline int __sendw
-		(
+			(
 		int	sd,
 		char	*buf,
 		int	 bufsz
@@ -374,7 +377,7 @@ static   struct timespec __ts;
 
 	if ( memcmp(&__ts, tintvl, sizeof(__ts)) )
 		{
-		$IFTRACE(trace, "------------------------------------------------------------");
+		$IFTRACE(trace, "============================================================");
 		__ts = *tintvl;
 		}
 
@@ -389,12 +392,12 @@ static   struct timespec __ts;
 		__starlet$add_time(&tstart, tintvl, &tend);
 
 		tend.tv_nsec -= __clock_resolution.tv_nsec;
+		tend.tv_nsec -= 1000;
 
 		while ((sts2 = clock_nanosleep (CLOCK_MONOTONIC, TIMER_ABSTIME, &tend, NULL)) == EINTR);
 
 		if ( sts2 )
-			$LOG(STS$K_ERROR, "[#%d] CID=%d : errno = %d",sd, cid, errno);
-
+			$LOG(STS$K_ERROR, "[#%d] CID=%d : clock_nanosleep() -> %d, errno = %d", sd, cid, sts2, errno);
 
 		if ( len == status )
 			return	STS$K_SUCCESS;
@@ -535,14 +538,16 @@ static time_t	seq = 0;
  *
  *--
  */
-int	read_stream_file(FILE *inpf, char *fname, int fsize)
+int	read_stream_file	(FILE *inpf, char *fname, int fsize)
 {
 int status = STS$K_SUCCESS, i, *iptr, misscnt = 0, bcnt;
 struct	timespec stime = {0, 0}, etime = {0, 0}, delta = {IOTMO, 0}, tintvl = {0, 0};
 struct _stm_buf	*sbuf = NULL;
 pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 
-	tintvl.tv_nsec = (duration * 1000000000L)/(fsize/MCAST_SENDSZ);
+	//tintvl.tv_nsec = (duration * 1000000000L)/(fsize/MCAST_SENDSZ);
+	tintvl.tv_nsec = 1000000000L/(fsize/MCAST_SENDSZ);
+	tintvl.tv_nsec *= duration;
 
 	$IFTRACE(trace, "'%s', %d octets, %d nanosecs interval, %d octets", fname, fsize, tintvl.tv_nsec, MCAST_SENDSZ);
 
@@ -669,7 +674,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
  *
  *--
  */
-int xmit_stream_file(FILE *inpf, char *fname)
+int send_hls_chunk	(FILE *inpf, char *fname)
 {
 int status = STS$K_SUCCESS, len, *iptr, i, misscnt = 0, bcnt = 0;
 char	buf[IOREADSZ];
@@ -774,7 +779,7 @@ struct stat	sb;
  *
  *--
  */
-int	xmit_stream(void *arg)
+int	send_hls	(void *arg)
 {
 DIR     *dir;
 struct  dirent *dent;
@@ -851,7 +856,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 		$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s' ..., idle_loops = %d", clnt_sd, cid, fname_old, idle_loops);
 		idle_loops = 0;
 
-		if ( !(1 & xmit_stream_file(inpf, fname_old)) )
+		if ( !(1 & send_hls_chunk(inpf, fname_old)) )
 			$LOG(STS$K_ERROR, "[#%d] CID=%d : Error while reading from file '%s', errno = %d", clnt_sd, cid, fname_old, errno);
 
 		fclose(inpf);
@@ -940,7 +945,7 @@ struct	pollfd pfd = {0, POLLIN, 0};
 			$LOG(STS$K_INFO, "[#%d] CID=%d : Loading '%s', idle_loops = %d", clnt_sd, cid,  fname, idle_loops);
 			idle_loops = 0;
 
-			if ( !(1 & xmit_stream_file(inpf, fname)) )
+			if ( !(1 & send_hls_chunk(inpf, fname)) )
 				$LOG(STS$K_ERROR, "[#%d] CID=%d : Reading from file '%s', errno = %d", clnt_sd, cid, fname, errno);
 
 			fclose(inpf);
@@ -1218,7 +1223,12 @@ char	null_mpeg2ts[MPEG2TS$K_PKTSZ];
 			null_mpeg2ts[3]	= continuity_counter = (0x0F & (continuity_counter++));
 
 			if ( !$ASCLEN(&req_mcast) )
-				__sendw(clnt_sd, null_mpeg2ts, MPEG2TS$K_PKTSZ);
+				if ( !(1 & (__sendw(clnt_sd, null_mpeg2ts, MPEG2TS$K_PKTSZ))) )
+					{
+					exit_flag = $LOG(STS$K_ERROR, "[#%d] CID=%d : Sending  MPEG2TS Null frame, count #%d", clnt_sd, cid, continuity_counter);
+					break;
+					}
+
 
 			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : Sent MPEG2TS Null frame, count #%d", clnt_sd, cid, continuity_counter);
 
@@ -1366,7 +1376,7 @@ pthread_condattr_t condattr;
 		}
 
 	delay	= $RANGE(delay, 2, 17);
-	duration= duration ? $RANGE(duration, 7, 67) : 55;
+	duration= duration ? $RANGE(duration, 7, 67) : 57;
 
 	__starlet$showparams(optstbl);
 
@@ -1430,10 +1440,10 @@ pthread_condattr_t condattr;
 			/* Send M3U8	*/
 			status = send_playlist(clnt_sd);
 			/* Send chunk	*/
-		else	status = xmit_stream($ASCPTR(&vcache));
+		else	status = send_hls($ASCPTR(&vcache));
 		}
 	else	{
-		if ( clock_getres (CLOCK_MONOTONIC, &__clock_resolution) || (__clock_resolution.tv_sec != 0) )
+		if ( clock_getres (CLOCK_REALTIME, &__clock_resolution) || (__clock_resolution.tv_sec != 0) )
 			{
 			__clock_resolution.tv_sec = 0;
 			__clock_resolution.tv_nsec = 30 * 1000;
@@ -1455,13 +1465,13 @@ pthread_condattr_t condattr;
 		bufcnt = $MAX(bufcnt, 2);
 		if ( !( _stm_buf_area = calloc(sizeof(struct _stm_buf), bufcnt)) )
 			return	$LOG(STS$K_FATAL, "Allocating I/O buffer area (%d octets), %d buffers (%d octets)",
-				sizeof(struct _stm_buf) * bufcnt, bufcnt, IOBUFSZ);
+				sizeof(struct _stm_buf) * bufcnt, bufcnt, IOREADSZ);
 
 		for (i = 0; i < bufcnt; i++)
 			$INSQTAIL(&free_bufs, &_stm_buf_area[i], &status);
 
 		$LOG(STS$K_SUCCESS, "Initialized I/O buffer area (%d octets), %d buffers (%d octets)",
-			sizeof(struct _stm_buf) * bufcnt, bufcnt, IOBUFSZ);
+			sizeof(struct _stm_buf) * bufcnt, bufcnt, IOREADSZ);
 
 		/*
 		 * Set condition attributes

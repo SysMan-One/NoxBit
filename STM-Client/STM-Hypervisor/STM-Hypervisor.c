@@ -58,6 +58,8 @@
  *
  *	25-MAY-2017	RRL	Resolved incorrect binding.
  *
+ *	 3-JUL-2017	RRL	Reorganazing a order of STM-Agent arguments.
+ *
  * --
  */
 
@@ -821,11 +823,12 @@ int	status, i, argc;
 			argc = 0;
 
 			sprintf(args[argc++], "%s" __PATH_SEPARATOR_S "%s", exe_path, stm_agnt);
+			$ASCLEN(&cfgfile) ? sprintf(args[argc++], "-config=%.*s", $ASC(&cfgfile)) : 1;
+
 			sprintf(args[argc++], "-chan=%d", client_sock);
 			sprintf(args[argc++], "-cid=%d", cid);
 			sprintf(args[argc++], "-duration=%d", duration);
 
-			$ASCLEN(&cfgfile) ? sprintf(args[argc++], "-config=%.*s", $ASC(&cfgfile)) : 1;
 			$ASCLEN(&vcache) ? sprintf(args[argc++], "-dir=%.*s", $ASC(&vcache)) : 1;
 			trace ? strcpy(args[argc++], "-trace") : 1;
 			delay ? sprintf(args[argc++], "-delay=%d", delay) : 1;
