@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
-#define	__REVISION__	"X.54-03"
+#define	__REVISION__	"X.54-04"
 
 
 /*
@@ -92,6 +92,8 @@
  *	26-MAY-2017	RRL	Some code cleanuping.
  *
  *	19-JUN-2017	RRL	X.54-03 : Added a logic from POSIX version to prevent bumping QI by requests.
+ *
+ *	 4-JUL-2017	RRL	X.54-04 : Added start STM-Agent with 'duration'.
  * --
  */
 
@@ -246,7 +248,9 @@ int		port = 6689,			/* Port for accept local connections			*/
 		trace = 0,			/* Produce extensible diagnostic output			*/
 		port_min = 6881,		/* Bottom border of range listen ports for libTorrent	*/
 		port_max = 6889,		/* Top border of rang listen ports for libTorrent	*/
-		delay = 5;			/* Delay in seconds before start streaming		*/
+		delay = 5,			/* Delay in seconds before start streaming		*/
+
+		duration = 0;			/* A videofragment duration				*/
 
 OPTS optstbl [] =
 {
@@ -397,7 +401,7 @@ HANDLE	stm_tray_hnd = INVALID_HANDLE_VALUE;
  *
  *--
  */
-int create_and_listen (int *sock, unsigned int port)
+int	create_and_listen (int *sock, unsigned int port)
 {
 struct sockaddr_in local;       /* server socket address structure  */
 char on = 1;
@@ -467,7 +471,7 @@ WSADATA WsaData;
  *
  *--
  */
-int send_ans (int clnt_sd, int code)
+int	send_ans (int clnt_sd, int code)
 {
 int status = STS$K_SUCCESS, len;
 
@@ -505,7 +509,7 @@ int status = STS$K_SUCCESS, len;
  *
  *--
  */
-int start_downloader_process ()
+int	start_downloader_process (void)
 {
 int status, len;
 STARTUPINFO si;
@@ -765,12 +769,11 @@ CID	*cidp, oldcid;
  *
  *--
  */
-int start_agent (HANDLE *hProc, int clnt_sd, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
+int	start_agent (HANDLE *hProc, int clnt_sd, int cid, struct sockaddr_in remote, int agent_type, int start_pos)
 {
 STARTUPINFO si;
 PROCESS_INFORMATION pi;
 char agent_path[MAX_PATH];
-int len;
 
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
@@ -785,23 +788,32 @@ int len;
 		case	REQ$K_HLS:
 			//sprintf(agent_path, "%s\\STM-Agent.exe", "..\\..\\STM-Agent\\x64\\Debug");
 			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Agent.exe", exe_path);
-			len = sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d -sid=%.*s -chunk=%d %s %s", 
+
+			sprintf(args, "STM-Agent.exe -chan=%d -cid=%d -dir=%.*s -delay=%d -sid=%.*s -chunk=%d %s %s", 
 				clnt_sd, cid, $ASC(&vcache), delay, $ASC(&req.sid), req.chunk,
 				trace ? "-trace" : "",
 				agent_type == REQ$K_HLS ? "-hls" : "");
+
+			if ( duration )
+				{
+				char __buf__ [128];
+				sprintf(__buf__, " -duration=%d", duration);
+
+				strcat(args, __buf__);
+				}
 
 			break;
 
 		case	REQ$K_MOVIE:
 			//sprintf(agent_path, "%s\\STM-Movie.exe", "..\\..\\STM-Movie\\x64\\Debug");
 			sprintf(agent_path, "%s" __PATH_SEPARATOR_S "STM-Movie.exe", exe_path);
-			len = sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", clnt_sd, cid, start_pos, $ASC(&vcache));
+			sprintf(args, "STM-Movie.exe -chan=%d -cid=%d -pos=%d -dir=%.*s", clnt_sd, cid, start_pos, $ASC(&vcache));
 			break;
 		default:
 			return	$LOG(STS$K_FATAL, "Illegal/unhandled agent type code = %d", agent_type);
 		}
 	
-	$IFTRACE(trace, __TFAC__ "Command Line [0:%d]: %.*s", len, len, args);
+	$IFTRACE(trace, __TFAC__ "RUN /DETACH : '%s' ARGS: '%s'", agent_path, args);
 
 	/*
 	 * Start child process
@@ -1170,8 +1182,13 @@ unsigned _cid = htonl(cid);
 ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 		{STMQR$ATTR_VTID, $ASCLEN(vtid), $ASCPTR(vtid)},
 		{STMQR$ATTR_UDATA, $ASCLEN(udata), $ASCPTR(udata)},
+	$ILENULL};
 
-		$ILENULL};
+ILE3  in [] ={	{STMQR$ATTR_DURATION, sizeof(duration), (char*)&duration,  NULL},
+		{gourl ? STMQR$ATTR_GOURL : 0, ASC$K_SZ, $ASCPTR(gourl), &len},
+	$ILENULL};
+
+	duration = 0;
 
 	Sleep(1000);	/* Try to reduce a rate of requests	*/
 
@@ -1188,18 +1205,15 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
 		return $LOG(STS$K_FATAL,"[#%d] Error reading answer, status = %d, errno = %d",chan, status, errno);
 
-	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
-	
-	/*
-	** Is there Go-URL attribute ?
-	*/
-	if ( gourl )
-		{
-		ILE3  in [] = {	{STMQR$ATTR_GOURL, ASC$K_SZ, $ASCPTR(gourl), &len}, $ILENULL};
+	status = _stmqr$pdu2ile(&pdu, in);
+	duration = ntohl(duration);
 
-		if ( !(1 & (status = _stmqr$pdu2ile(&pdu, in))) )
-			$ASCLEN(gourl) = (unsigned char) len;
-		}
+	if ( gourl )
+		$ASCLEN(gourl) = (unsigned char) len;
+
+	/* Is there Go-URL attribute ? */
+
+	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x, duration = %d", chan, pdu.code, duration);
 
 	return pdu.code;
 }
