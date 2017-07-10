@@ -1,11 +1,16 @@
-#!/bin/bash 
-
-#
-#
+#!/bin/bash
 #
 
- 
-INCS="-I ./ -I /home/sysman/Downloads/boost_1_59_0 -I /home/sysman/Downloads/libtorrent-rasterbar-1.0.6/include"
+
+set	-v
+set	-x
+
+
+INCS="-I ./"
+INCS +="-I ./STM-QInfo2"
+
+INCS +="-I ./ -I /home/sysman/Downloads/boost_1_59_0 -I /home/sysman/Downloads/libtorrent-rasterbar-1.0.6/include"
+
 EXES="./MIPSel-bin"
 
 CC="/usr/toolchain-mipsel_gcc4.1.2/bin/mipsel-linux-gcc"

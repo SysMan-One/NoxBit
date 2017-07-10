@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE QtCreatorProject>
-<!-- Written by QtCreator 3.0.1, 2017-05-30T17:30:37. -->
+<!-- Written by QtCreator 3.0.1, 2017-06-27T14:44:56. -->
 <qtcreator>
  <data>
   <variable>ProjectExplorer.Project.ActiveTarget</variable>
@@ -230,7 +230,7 @@
     <value type="QString" key="ProjectExplorer.ProjectConfiguration.DefaultDisplayName">STM-Receiver</value>
     <value type="QString" key="ProjectExplorer.ProjectConfiguration.DisplayName"></value>
     <value type="QString" key="ProjectExplorer.ProjectConfiguration.Id">Qt4ProjectManager.Qt4RunConfiguration:/media/sf_Works/Demos/Streaming-System/STM-Receiver/STM-Receiver.pro</value>
-    <value type="QString" key="Qt4ProjectManager.Qt4RunConfiguration.CommandLineArguments">-trace  -config=Receiver.cfg  -cid=23 -spool=./ -source=http://iptvfree1.com:6969/live/zorrohd/XSyzPIf67P/5642.ts</value>
+    <value type="QString" key="Qt4ProjectManager.Qt4RunConfiguration.CommandLineArguments">-trace  -config=Receiver.cfg  -cid=23 -spool=./   -source=http://iptvfree1.com:6969/live/zorrohd/XSyzPIf67P/2.ts</value>
     <value type="QString" key="Qt4ProjectManager.Qt4RunConfiguration.ProFile">STM-Receiver.pro</value>
     <value type="bool" key="Qt4ProjectManager.Qt4RunConfiguration.UseDyldImageSuffix">false</value>
     <value type="bool" key="Qt4ProjectManager.Qt4RunConfiguration.UseTerminal">false</value>
