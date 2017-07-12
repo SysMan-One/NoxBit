@@ -78,6 +78,10 @@
 *	21-DEC-2016	RRL	Improved 'NoOnce' chalenge generation.
 *	12-JAN-2017	RRL	Recoded contexts creation and maintenance; recoded _t4_stat ();
 *
+*	25-MAY-2017	RRL	Introduced an interoperation with the NETFITER/IPTABLES facility, prerequisites:
+*				iptables -N NoxBit : create new chain is supposed to be used by QInfo
+*				iptables -A INPUT -p TCP --dport 3564 --jump NoxBit : create a rule
+*
 *
 *--
 */
@@ -107,6 +111,13 @@
 #include	<malloc.h>
 #include	<signal.h>
 #include	<sys/epoll.h>
+
+
+#ifdef	__IPTABLES$ENABLE
+#include	"libiptc/libiptc.h"
+#include	<iptables/iptables.h>
+#endif
+
 
 #endif
 
@@ -154,7 +165,9 @@ unsigned	trace = 0,		/* Produce extensible diagnostic output		*/
 	maxevents = 512,		/* A maximum I/O events to be returned by epoll_wait() */
 	dbport = 0,
 	dbthreads = 5,			/* A size of connections pool to DB Server	*/
-	idletmo = 3;			/* A max Idle loops for the client context	*/
+	idletmo = 3,			/* A max Idle loops for the client context	*/
+	blocked_delta = 67;		/* An interval of flushing block records from the
+					  NETFILTER/IPTABLE NoxBit chain		*/
 
 unsigned short	port = STMQR$K_PORT;	/* A TCP port number to listen on		*/
 
@@ -238,6 +251,98 @@ QUEUE	iolist = QUEUE_INITIALIZER,	/* A list of ready to I/O session contexts	*/
 
 pthread_mutexattr_t mattr;
 
+
+struct xtc_handle *xtch;
+const char xtc_tablename [] = "filter",	/* Default table name				*/
+		xtc_chain[32] = "NoxBit",/* Special chanin for the our needs		*/
+		xtc_target [32] = "DROP";/* We supposed to add only DROP rules		*/
+pthread_mutex_t	xtc_mtx;
+
+
+#ifdef	__IPTABLES$ENABLE
+/*
+ *  Description: add a new record into the NETFILETR to be blocked by source IP address.
+ *
+ *  Implicit input:
+ *	src:	a source IP address
+ *
+ *  Output:
+ *	NONE.
+ *
+ *  Return:
+ *	condition code
+ *
+ */
+
+static int __add_intruder (
+		struct sockaddr_in *	src
+			)
+{
+int	status;
+struct	{
+	struct ipt_entry fw;
+	struct xt_standard_target target;
+}	entry = {0};
+
+	if ( !xtch )
+		return	SS$_NORMAL;
+
+
+	entry.fw.ip.src.s_addr = src->sin_addr.s_addr;
+	entry.fw.ip.smsk.s_addr = inet_addr ("255.255.255.255");
+	entry.fw.ip.proto = IPPROTO_TCP;
+
+	/* target */
+	entry.target.target.u.user.target_size = XT_ALIGN (sizeof (struct xt_standard_target));
+	strncpy (entry.target.target.u.user.name, xtc_target, sizeof (entry.target.target.u.user.name));
+
+	/* entry */
+	entry.fw.target_offset = sizeof (struct ipt_entry);
+	entry.fw.next_offset = entry.fw.target_offset + entry.target.target.u.user.target_size;
+
+	pthread_mutex_lock (&xtc_mtx);
+
+	if ( !iptc_append_entry(xtc_chain, &entry.fw, xtch) )
+		status = $LOG(STS$K_ERROR, "iptc_append_entry(), errno = %d (%s)", errno, iptc_strerror (errno));
+
+	else if ( !iptc_commit(xtch) )
+		status = $LOG(STS$K_ERROR, "iptc_commit(), errno = %d (%s)", errno, iptc_strerror (errno));
+	else	status = SS$_NORMAL;
+
+	pthread_mutex_unlock (&xtc_mtx);
+
+	return	status;
+}
+
+static int __flush_intruders (void)
+{
+time_t	now;
+static time_t	lastflush = 0;
+
+	now = time(&now);
+
+	if ( !xtch || $ISINRANGE(now, lastflush, lastflush + blocked_delta) )
+		return;
+
+	lastflush = now;
+
+	pthread_mutex_lock (&xtc_mtx);
+
+	if ( xtch &&  !iptc_flush_entries (xtc_chain, xtch)  )
+		$LOG(STS$K_ERROR, "iptc_flush_entries(), errno = %d (%s)", errno, iptc_strerror (errno));
+
+	if ( !iptc_commit(xtch) )
+		$LOG(STS$K_ERROR, "iptc_commit(), errno = %d (%s)", errno, iptc_strerror (errno));
+
+
+	$IFTRACE(trace, __TFAC__ "Flushed locked IP list");
+
+	pthread_mutex_unlock (&xtc_mtx);
+
+}
+
+#endif
+
 /*
  * EPOLL stuff
  */
@@ -245,10 +350,20 @@ int	epollfd = 0, cntevents = 0;
 struct epoll_event *events;
 pthread_cond_t signevents = PTHREAD_COND_INITIALIZER;
 
-static	int	icmp	(
-		int	*a,
-		int	*b
-		)
+/**
+ * @brief __int_cmp	- compare two integer variable
+ *
+ * @param a	- a first one interger
+ * @param b	- a second one interger
+ *
+ * @return	- 0 == two integer equivalence
+ *		0 < - a < b
+ *		0 > - a > b
+ */
+static	int	__int_cmp(
+			int	*a,
+			int	*b
+			)
 {
 	return	*a - *b;
 }
@@ -392,7 +507,7 @@ ASC	emptyudata = {0};
 		status = $LOG(STS$K_ERROR, "Error send() to %s:%d, errno = %d", host, port, errno);
 	else	if ( 1 & (status = ___read_n_bytes (chan, 1533, tmp, 15)) )
 		{
-		//$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", 15, 15, tmp);
+		$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", 15, 15, tmp);
 
 		tmp[15] = '\0';
 
@@ -427,10 +542,14 @@ int	regcid	(
 	struct __sessctx *	sctx
 		)
 {
-unsigned	status, cid = 0;
+unsigned	status, cid = 0, bitrate = 0, duration = 0;
 ASC		auth = {0};
 short	cidlen = 0;
-ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen}, $ILENULL };
+ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
+			{STMQR$ATTR_BITRATE, sizeof(bitrate), &bitrate, NULL},
+			{STMQR$ATTR_DURATION, sizeof(duration), &duration, NULL},
+
+			$ILENULL };
 STMQR_STM *	_pstm = NULL;
 STMQR_CID *	pcid = NULL;
 
@@ -442,7 +561,9 @@ STMQR_CID *	pcid = NULL;
 	if ( !cidlen || !cid )
 		return	$LOG(STS$K_FATAL, "[#%d] No CID in request", sctx->sd);
 
-	cid = ntohl(cid);
+	cid	= ntohl(cid);
+	bitrate = ntohl(bitrate);
+	duration = ntohl(duration);
 
 	/*
 	 * Lock changes to the CID/Streams index area, lookup with CID in the index
@@ -450,7 +571,7 @@ STMQR_CID *	pcid = NULL;
 	if ( status = pthread_rwlock_rdlock (&cidsmtx) )
 		return	$LOG(STS$K_FATAL, "[#%d] pthread_rwlock_rdlock() -> %d, errno = %d", sctx->sd, status, errno);
 
-	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), icmp) )
+	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), __int_cmp) )
 		_pstm = pcid->stm;
 
 	if ( status = pthread_rwlock_unlock (&cidsmtx) )
@@ -463,8 +584,12 @@ STMQR_CID *	pcid = NULL;
 		 * session context to the stream context.
 		 */
 		sctx->pdu.len = 0;
-		sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] %08x CID=%d, ReConnect UID=%d", sctx->sd, _pstm, _pstm->cid, sctx->uid);
+		sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] %08x CID=%d, ReConnect UID=%d, bitrate = %d, duration = %d",
+			sctx->sd, _pstm, _pstm->cid, sctx->uid, bitrate, duration);
+
 		sctx->pstm = _pstm;
+		sctx->pstm->bitrate	= bitrate;
+		sctx->pstm->duration	= duration;
 
 		if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 			$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -498,6 +623,9 @@ STMQR_CID *	pcid = NULL;
 	_pstm->auth	= auth;
 	_pstm->owner	= sctx->uid;
 	_pstm->cid	= cid;
+	_pstm->bitrate	= bitrate;
+	_pstm->duration = duration;
+
 	_pstm->pubsess	= sctx;
 
 	/*
@@ -522,7 +650,7 @@ STMQR_CID *	pcid = NULL;
 
 		firstfreecid++;
 
-		qsort(cids, firstfreecid, sizeof(STMQR_CID), icmp);
+		qsort(cids, firstfreecid, sizeof(STMQR_CID), __int_cmp);
 
 		if ( status = pthread_rwlock_unlock (&cidsmtx) )
 			status = $LOG(STS$K_FATAL, "[#%d] pthread_rwlock_unlock(&cidsmtx) -> %d, errno = %d", sctx->sd, status, errno);
@@ -532,8 +660,8 @@ STMQR_CID *	pcid = NULL;
 	 * Send SUCCESS
 	 */
 	sctx->pdu.len = 0;
-	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] Registered publisher for CID=%d, UID=%d, auth='%.*s', sctx = %08x, .pstm = %08x",
-		sctx->sd, cid, sctx->uid, $ASC(&auth), sctx, sctx->pstm);
+	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] Registered publisher for CID=%d, UID=%d, auth='%.*s', bitrate = %d, duration = %d",
+		sctx->sd, cid, sctx->uid, $ASC(&auth), sctx->pstm->bitrate, sctx->pstm->duration);
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -551,10 +679,14 @@ int	tiput	(
 	struct __sessctx *	sctx
 		)
 {
-unsigned status;
+unsigned status, __bitrate = 0;
 char	ti[STMQR$ATTR_TILEN];
 short	tilen = 0;
-ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
+ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},
+			{STMQR$ATTR_BITRATE, sizeof(__bitrate), &__bitrate},
+
+			$ILENULL };
+
 
 	/*
 	 * Is current context own the CID/Stream context ?
@@ -595,6 +727,8 @@ ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},  $ILENULL };
 
 	memcpy(sctx->pstm->ti, ti, sctx->pstm->tilen = $MIN(tilen, STMQR$ATTR_TILEN) );
 	time(&sctx->pstm->since);
+	sctx->pstm->bitrate = ntohl(__bitrate);
+
 
 	if ( status = pthread_rwlock_unlock (&sctx->pstm->tilock) )
 		status = $LOG(STS$K_FATAL, "[#%d] pthread_rwlock_unlock(&pstm->tilock) -> %d, errno = %d", sctx->sd, status, errno);
@@ -681,22 +815,22 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 	status = _stmqr$pdu2ile(&sctx->pdu, in_items);
 
 	_uid = ntohl(_uid);
+	peer_id[pidlen] = '\0';
 
 	if ( sctx->uid == _uid )
 		return	$LOG(STS$K_SUCCESS, "[#%d] UID=%d already has been authenticated", sctx->sd, _uid);
 
 	if ( !_uid || !diglen || !ulen || (diglen != SHA_DIGEST_LENGTH) )
-		return	$LOG(STS$K_FATAL, "[#%d] Zero length-credentials is detected", sctx->sd);
+		return	$LOG(STS$K_FATAL, "[#%d] Zero length-credentials is detected (%s:%d)", sctx->sd,
+				inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
 
 	if ( !(1 & __db_chkauth2 (_uid, sctx->nonce, sizeof(sctx->nonce), digest, diglen, &sctx->flags)) )
-		return	$LOG(STS$K_FATAL, "[#%d] Invalid login information for UID=%d", sctx->sd, _uid);
+		return	$LOG(STS$K_FATAL, "[#%d] Invalid login information for UID=%d(%.20s@%s:%d)", sctx->sd, _uid,
+			peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
 
 	sctx->uid = _uid;
-
 	if ( pidlen )
-		memcpy(sctx->peer_id, peer_id, $MIN(sizeof(sctx->peer_id), pidlen));
-
-	peer_id[pidlen] = '\0';
+	memcpy(sctx->peer_id, peer_id, $MIN(sizeof(sctx->peer_id), pidlen));
 
 	sctx->pdu.len = 0;
 	sctx->pdu.code = STS$K_SUCCESS;
@@ -706,6 +840,8 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 
 	return	status;
 }
+
+
 
 int	tiget	(
 	struct __sessctx *	sctx
@@ -734,10 +870,13 @@ time_t	s = sctx->since;
 	if ( status = pthread_rwlock_tryrdlock (&sctx->pstm->tilock) )
 		sctx->pdu.code = $LOG(STS$K_WARN, "[#%d] pthread_rwlock_tryrdlock(&pstm->tilock) -> %d, errno = %d", sctx->sd, status, errno);
 	else	{
-		ILE2	out []={{STMQR$ATTR_TINFO, sctx->pstm->tilen, sctx->pstm->ti}, $ILENULL };
+		int	__bitrate = htonl(sctx->pstm->bitrate);
+		ILE2	out []={{STMQR$ATTR_TINFO, sctx->pstm->tilen, sctx->pstm->ti},
+				{STMQR$ATTR_BITRATE, sizeof(__bitrate), &__bitrate},
+				$ILENULL};
 
-		$IFTRACE(trace, __TFAC__ "[#%d] %08x UID=%d, CID=%d, since = %d, TI %d octets",
-			sctx->sd, sctx->pstm, sctx->uid, sctx->pstm->cid, sctx->pstm->since, sctx->pstm->tilen);
+		$IFTRACE(trace, __TFAC__ "[#%d] UID=%d, CID=%d, since = %d, TI %d octets, bitrate = %d",
+			sctx->sd, sctx->uid, sctx->pstm->cid, sctx->pstm->since, sctx->pstm->tilen, sctx->pstm->bitrate);
 
 		status = _stmqr$ile2pdu(&sctx->pdu, &out, sizeof(STMQR_PDU));
 
@@ -772,17 +911,20 @@ ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
 			{STMQR$ATTR_VTID, sizeof(vtid.sts), vtid.sts, &vtidlen},
 			{STMQR$ATTR_UDATA, sizeof(udata.sts), udata.sts, &udatalen},
 			$ILENULL };
+
 STMQR_CID * pcid = NULL;
 STMQR_STM * _pstm = sctx->pstm = NULL;
 
 	/* Extract attributes for processing request */
 	status = _stmqr$pdu2ile(&sctx->pdu, in_items);
-	cid = ntohl(cid);
-	$ASCLEN(&vtid) = (unsigned char) vtidlen;
-	$ASCLEN(&udata) = (unsigned char) udatalen;
 
 	if ( !cidlen || !cid )
 		return	$LOG(STS$K_FATAL, "[#%d] No CID in request", sctx->sd);
+
+	cid = ntohl(cid);
+
+	$ASCLEN(&vtid) = (unsigned char) vtidlen;
+	$ASCLEN(&udata) = (unsigned char) udatalen;
 
 	/*
 	 * Lock changes to the CID/Streams index area , lookup with CID in the index
@@ -790,7 +932,7 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 	if ( status = pthread_rwlock_rdlock (&cidsmtx) )
 		return	$LOG(STS$K_FATAL, "[#%d] pthread_rwlock_rdlock() -> %d, errno = %d", sctx->sd, status, errno);
 
-	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), icmp) )
+	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), __int_cmp) )
 		_pstm = pcid->stm;
 
 	if ( status = pthread_rwlock_unlock (&cidsmtx) )
@@ -830,13 +972,25 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 			}
 		}
 
-	sctx->pdu.len = 0;
+	{
+	int	bitrate = htonl(_pstm->bitrate), duration = htonl(_pstm->duration);
+	ILE2	out_items [] = { {STMQR$ATTR_BITRATE, sizeof(bitrate), &bitrate},
+				{STMQR$ATTR_DURATION, sizeof(duration), &duration},
+				$ILENULL };
+
+	/*
+	 * From PDU and send to network ...
+	 */
+	status = _stmqr$ile2pdu (&sctx->pdu, out_items, sizeof(sctx->pdu));
+
 	sctx->pdu.code = SS$_NORMAL;
 
-	$IFTRACE(trace, __TFAC__ "UID=%d, CID=%d, Auth='%.*s'", sctx->uid, cid, $ASC( &_pstm->auth) );
+	$IFTRACE(trace, __TFAC__ "[#%d] UID=%d, CID=%d, Auth='%.*s', bitrate = %d, duration = %d", sctx->sd, sctx->uid, cid, $ASC( &_pstm->auth),
+			_pstm->bitrate, _pstm->duration);
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
+	}
 
 	/*
 	 * Form record : Acccounting=startcid
@@ -893,7 +1047,7 @@ STMQR_STM * pstm = NULL;
 	if ( status = pthread_rwlock_rdlock (&cidsmtx) )
 		return	$LOG(STS$K_FATAL, "[#%d] pthread_rwlock_rdlock() -> %d, errno = %d", sctx->sd, status, errno);
 
-	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), icmp) )
+	if ( pcid = bsearch(&cid, cids, firstfreecid, sizeof(STMQR_CID), __int_cmp) )
 		pstm = pcid->stm;
 
 	if ( status = pthread_rwlock_unlock (&cidsmtx) )
@@ -1152,6 +1306,15 @@ int	status;
 					$LOG(STS$K_SUCCESS, "[#%d] Open session for UID=%d(%.20s@%s:%d)", sctx->sd,
 									sctx->uid, sctx->peer_id,
 									inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
+#if 0
+				else if ( xtch )
+					{
+					__add_intruder (&sctx->rsock);
+					$LOG(STS$K_WARN, "[#%d] Logins from %s:%d is locked for %d seconds",
+								sctx->sd,
+								inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port), blocked_delta);
+					}
+#endif
 				}
 			else	{
 				sctx->pdu.len = 0;
@@ -1421,10 +1584,10 @@ struct __sessctx *sctx;
 		status = 2 * STMQR$ATTR_TILEN;
 
 		if ( setsockopt(sd, SOL_SOCKET, SO_RCVBUF, &status, sizeof(status)) == -1 )
-			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_RCVBUF, %d) ->", sd, errno);
+			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_RCVBUF, %d), errno = %d", sd, errno);
 
 		if ( setsockopt(sd, SOL_SOCKET, SO_SNDBUF, &status, sizeof(status)) == -1 )
-			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_SNDBUF, %d) ->", sd, errno);
+			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_SNDBUF, %d), errno = %d", sd, errno);
 
 		$IFTRACE(trace, __TFAC__ "[#%d] Accept connection from %s:%d", sd, inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port));
 
@@ -1643,7 +1806,8 @@ ILE3	in_items [] = {
  */
 void	simpleclient		(void)
 {
-int	status, chan;
+int	status, chan, port;
+char	qilist [] = "192.168.2.36, 127.0.0.1:3564", *qi, *ctx, addr[256], sport[32];
 
 
 	sleep(1);
@@ -1654,7 +1818,49 @@ int	status, chan;
 		/*
 		 * Connect to remote server
 		 */
-		status = _stmqr$connect(&chan, "127.0.0.1", STMQR$K_PORT, STMQR$K_PORT + 13);
+		for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
+			{
+			if ( !( qi = strtok_r(ctx ? NULL : qilist, ", ", &ctx)) )
+				{
+				$LOG(STS$K_ERROR, ctx ? "No more QI" : "Illformed QI List");
+				break;
+				}
+
+			$IFTRACE(trace, __TFAC__ "qi:%s", qi);
+
+			addr [0] = sport[0] = '\0';
+
+			if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
+				continue;
+			if ( !addr[0] )
+				continue;
+
+			port = atoi(sport);
+			port = port ? port : STMQR$K_PORT;
+
+			$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
+
+			/*
+			 * If connection is established break loop,
+			 * in other case get a next IP from list and try ...
+			 */
+			if ( 1 & (status = _stmqr$connect(&chan, addr, port, 0)) )
+				break;
+
+			/* Special checking for C RTL on Android */
+			if ( !ctx )
+				break;
+			}
+
+		if ( !(1 & status) )
+			{
+			$LOG(status, "Cannot connect to '%s:%d', retry in %d seconds", addr, port, 7);
+			for (status = 7; status = sleep(status); );
+
+			continue;
+			}
+
+
 		_simpleclient(chan);
 		status = _stmqr$shut(chan);
 		}
@@ -1666,10 +1872,10 @@ int	status, chan;
  */
 int	_simplestreamer		(int chan)
 {
-int	status, i, cid = 716, uid = 316;
+int	status, i, cid = 4828, uid = 246011190;
 short	lenwel = 0, nonlen = 0;
 STMQR_PDU pdu;
-char	nonce [ 128 ], welcome [1024], 	ti[1024], pass [] ="kukkiwon";
+char	nonce [ 128 ], welcome [1024], 	ti[1024], pass [] ="Animales7";
 
 ILE3	in_items [] = {
 		{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
@@ -1821,7 +2027,7 @@ static	unsigned signalcounts = 0;
 	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal", signo, signo, strsignal(signo));
 
 	if ( ++signalcounts > 13 )
-		exit(0);
+		_exit(0);
 }
 
 
@@ -2076,6 +2282,18 @@ time_t	now = 0, last = 0;
 	if ( (status = signal(SIGUSR1, sig_handler)) == SIG_ERR )
 		$LOG(STS$K_ERROR, "Error establishing singal's handler, error = %d", errno);
 
+#if	0
+	/* Initalize NETFILETR/IPTABLES stuff ...	*/
+	if ( !(xtch = iptc_init(xtc_tablename)) )
+		$LOG(STS$K_ERROR, "iptc_init(), errno = %d (%s)", errno, iptc_strerror (errno));
+	else if ( !iptc_flush_entries (xtc_chain, xtch)  )
+		{
+		$LOG(STS$K_ERROR, "iptc_flush_entries(), errno = %d (%s)", errno, iptc_strerror (errno));
+		xtch = NULL;
+		}
+	else $LOG(STS$K_SUCCESS, "NETFILTER/IPTABLES stuff has been initialized.");
+#endif
+
 	/*
 	 *  Initialize DB-connections pool
 	 */
@@ -2158,7 +2376,7 @@ time_t	now = 0, last = 0;
 	  * Start 'simple client' thread for debuging purpose ...
 	  */
 
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 1 ; i++)
 		if ( status = pthread_create(&ctid, 0, simpleclient, 0))
 			return	$LOG(STS$K_FATAL, "pthread_create() -> %d", status);
 #endif
@@ -2225,6 +2443,9 @@ time_t	now = 0, last = 0;
 			time(&last);
 
 			_t4_stat ();
+#if	0
+			__flush_intruders ();
+#endif
 			}
 
 

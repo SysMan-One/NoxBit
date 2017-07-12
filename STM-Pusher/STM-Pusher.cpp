@@ -663,18 +663,18 @@ time_t	rtime, now;
 	*/
 	if ( trace )
 		{
-		s.set_alert_mask (alert::error_notification
+		s.set_alert_mask ( alert::error_notification
 			| alert::peer_notification
 			//| alert::port_mapping_notification
 			| alert::storage_notification
-			//| alert::tracker_notification
+			| alert::tracker_notification
 			| alert::debug_notification
 			| alert::status_notification
 			| alert::progress_notification
 			| alert::ip_block_notification
 			//| alert::performance_warning
 			//| alert::dht_notification
-			//| alert::stats_notification
+			| alert::stats_notification
 			);
 		}
 	else	s.set_alert_mask (alert::error_notification);
@@ -696,8 +696,8 @@ time_t	rtime, now;
 	s.set_max_uploads (8192);
 
 	/* Set session level parameters for optimal quality */
-	//session_settings settings (high_performance_seed());
-	session_settings settings (min_memory_usage());
+	session_settings settings (high_performance_seed());
+	//session_settings settings (min_memory_usage());
 
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
@@ -779,7 +779,7 @@ time_t	rtime, now;
 		/* Rewind logfile ... */
 		__starlet$rewindlogfile(logsize);
 
-		alerts.clear();
+		//alerts.clear();
 
 		/*
 		 * Display alerts ...
@@ -794,6 +794,7 @@ time_t	rtime, now;
 
 			switch( (*a)->type() )
 				{
+#if	0
 				case	153:	// torrent_removed_alert
 				case	1351:	// cache_flushed_alert
 				case	717:
@@ -802,7 +803,7 @@ time_t	rtime, now;
 				case	1200:	// portmap_log_alert
 				case	383:	// tracker_error_alert
 					break;
-
+#endif
 				case	1553:	// add_torrent_alert
 					$IFLOG(logging, STS$K_WARN, "-----------------------------------------------------");
 
@@ -813,10 +814,10 @@ time_t	rtime, now;
 			}
 
 		/* Purge/unload has been expiried torrents, dump some statistics */
-		if (keep)
-			purger ();
+//		if (keep)
+//			purger ();
 
-		unloader();
+		//unloader();
 
 		/*
 		 * Is the time to restart ?

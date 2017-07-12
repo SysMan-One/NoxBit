@@ -52,6 +52,10 @@
 **
 **	19-MAY-2017	RRL	Added truncation in the __starlet$rewindlogfile ();
 **
+**	 7-JUN-2017	RRL	Changed "w" mode to "a" in the __starlet$setlogfile ();
+**
+**	 6-JUL-2017	RRL	Added __starlet$strstr based on stolen strstr.c http://192.168.2.37/ovms82src/ACRTL/LIS/STRSTR.LIS
+**
 **
 */
 
@@ -778,8 +782,11 @@ int	__starlet$setlogfile	(
 	if ( !*logfile)
 		return	STS$K_SUCCESS;
 
-	if ( logoutput = fopen(logfile, "w+") )
+	if ( logoutput = fopen(logfile, "a") )
+		{
+		setbuf(logoutput, NULL);
 		return $LOG(STS$K_SUCCESS, "Log file '%s' has been opened.", logfile);
+		}
 
 #if	0
 	/*
@@ -1082,6 +1089,79 @@ const unsigned char  *p = (unsigned char *) buf;
 
 	return crc ^ ~0U;
 }
+
+
+
+
+
+
+/*
+**  STRSTR/_STRSTR64
+**
+**  The 'strstr' function locates the first occurrence in the string pointed
+**  to by 's1' of the sequence of characters in the string pointed to by 's2'.
+**
+**  Return values:
+**
+**	non-NULL    the address of the located string
+**	NULL	    indicates that the string was not found
+*/
+char *	__starlet$strstr
+			(
+		char	* s1,
+		size_t	s1len,
+		char	* s2,
+		size_t	s2len
+			)
+{
+char	*p1 = s1, *p2 = s2 + 1;
+size_t	p1len = s1len, cmplen = s2len - 1;
+
+	/*
+	 * Sanity check ...
+	 */
+	if ( !s1 || !s2 || !s1len || !s2len )
+		return	NULL;
+
+	if ( s1len < s2len )
+		return	NULL;
+
+	/*
+	 * Special check for single-byte substring
+	 */
+	if ( !cmplen )
+		return	memchr(s1, *s2, s1len);
+
+	/*
+	**  Find the first character of s2 in the remaining string.  If it is
+	**  found, compare the rest of s2.
+	*/
+	while ( p1len && (p1 = memchr(p1, *s2, p1len)) )
+		{
+		/*
+		 * Is the rest of the p1 is more then length of the s2 ?
+		 * No ?! Stop comparing ,  return the NULL pointer.
+		 */
+		if ( (s1len - (p1 - s1)) < cmplen )
+			return	(NULL);
+
+		if ( !memcmp(p1 + 1,  p2, cmplen) )
+			return	(p1);
+
+		p1++;
+		p1len = s1len - (p1 - s1);
+		};
+
+
+	/*
+	**  No match.  Return the NULL pointer.
+	*/
+	return((char *) NULL);
+}
+
+
+
+
 
 
 #if __STARLET_DEBUG__

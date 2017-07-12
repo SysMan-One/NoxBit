@@ -20,13 +20,11 @@ SYSLIB		= /usr/lib/x86_64-linux-gnu
 USERLIB		= /usr/local/lib
 
 CONFIG(debug, debug|release) {
-	LIBS		+= -lpthread -lboost_system -ltorrent-rasterbar
+	LIBS		+= -pthread -lboost_system -ltorrent-rasterbar
 	DEFINES	+= _DEBUG=1 __TRACE__=1
 } else {
 	CONFIG		+= -static
 	LIBS		+= -static -static-libgcc -pthread
-
-	LIBS		+= -pthread
 
 	INCLUDEPATH += $$SYSLIB
 	DEPENDPATH += $$SYSLIB
