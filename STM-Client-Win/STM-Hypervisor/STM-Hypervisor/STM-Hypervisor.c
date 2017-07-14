@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
-#define	__REVISION__	"X.54-04"
+#define	__REVISION__	"X.54-05"
 
 
 /*
@@ -94,6 +94,8 @@
  *	19-JUN-2017	RRL	X.54-03 : Added a logic from POSIX version to prevent bumping QI by requests.
  *
  *	 4-JUL-2017	RRL	X.54-04 : Added start STM-Agent with 'duration'.
+ *
+ *	14-JUL-2017	RRL	X.54-05 : Correct format of pop-up with the GoURL
  * --
  */
 
@@ -1340,7 +1342,7 @@ HANDLE	monitor_tid, hProc, hMutex;
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};		
 HKEY runp_key;
 CID	cid_info;
-ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
+ASC	gourl = {$ASCINI("www.NoxBit.com")};
 
 	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ ")");
 
@@ -1628,7 +1630,7 @@ ASC	gourl = {$ASCINI("www.Torrent-TV.ru")};
 		if ( !$ASCLEN(&req.sid) )
 			{
 			if ( $ASCLEN(&gourl) )
-				log2tray("Start streaming CID=%d (http://%.*s)", req.cid, $ASC(&gourl));
+				log2tray("Start streaming CID=%d (%.*s)", req.cid, $ASC(&gourl));
 			else	log2tray("Start streaming CID=%d", req.cid);
 			}
 

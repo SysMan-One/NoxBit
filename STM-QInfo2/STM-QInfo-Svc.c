@@ -1,4 +1,6 @@
 #define	__MODULE__	"STM-QINFO-SVC"
+#define	__REVISION__	"X.54"
+
 
 /*
 *++
@@ -81,6 +83,8 @@
 *	25-MAY-2017	RRL	Introduced an interoperation with the NETFITER/IPTABLES facility, prerequisites:
 *				iptables -N NoxBit : create new chain is supposed to be used by QInfo
 *				iptables -A INPUT -p TCP --dport 3564 --jump NoxBit : create a rule
+*	13-JUL-2017	RRL	Disable NETFITER/IPTABLES,
+*				X.54 : Added reading HTTP's formated answer from server to handling X-GoURL field.
 *
 *
 *--
@@ -252,6 +256,11 @@ QUEUE	iolist = QUEUE_INITIALIZER,	/* A list of ready to I/O session contexts	*/
 pthread_mutexattr_t mattr;
 
 
+$ASCDECL(xgourl_asc, "X-GoURL:");	/* {tbs} */
+
+
+
+#ifdef	__IPTABLES$ENABLE
 struct xtc_handle *xtch;
 const char xtc_tablename [] = "filter",	/* Default table name				*/
 		xtc_chain[32] = "NoxBit",/* Special chanin for the our needs		*/
@@ -259,7 +268,7 @@ const char xtc_tablename [] = "filter",	/* Default table name				*/
 pthread_mutex_t	xtc_mtx;
 
 
-#ifdef	__IPTABLES$ENABLE
+
 /*
  *  Description: add a new record into the NETFILETR to be blocked by source IP address.
  *
@@ -403,7 +412,106 @@ int	chkparams	(void)
 	return	STS$K_SUCCESS;
 }
 
-int	reqbyurl(
+
+
+/*
+**  Description: Performs reading of the HTTP-formated header, return a buffer
+**	with HTTP header w/o trailer CRLFCRLF terminator.
+**
+**  Input:
+**	sd	- socket descriptor
+**	buf	- a buffer to accept received request
+**	bufsz	- a size of the buffer
+**	retlen	- an actual length of the HTTP-heade
+
+**
+**  Output:
+**	retlen	- a length of the HTTP request w/o termination CRLFCRLF sequence
+**
+**  Returns:
+**	Condition code: SS$_NORMAL - on success
+**
+*/
+int	read_http_hdr	(
+			int	sd,
+			char *	buf,
+			int	bufsz,
+			int *	retlen
+			)
+{
+int	status, len, iotmo = 13;
+char	*cp;
+struct pollfd pfd = {sd, POLLIN, 0};
+time_t	now, etime;
+
+	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP' status message (timeout = %d seconds) ...", sd, iotmo);
+
+	/* Compute an end of I/O operation time	*/
+	etime = iotmo + time(&now);
+
+	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
+		{
+		/*
+		 * Wait for data or disconnection ...
+		*/
+		if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
+			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
+
+		/* Do we reach an end of I/O time ?	*/
+		if ( etime < time(&now) )
+			break;
+
+		if ( !(pfd.revents & POLLIN) )
+			continue;
+
+		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
+			{
+			cp	+= status;
+			len	+= status;
+
+			/* <CR><LF><CR><LF> ? */
+			if ( (len >= sizeof(CRLFCRLF))
+				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+				{
+				*retlen = (len - sizeof(CRLFCRLF));
+				buf[*retlen] = '\0';
+
+				//$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n'%.*s'", len, len, buf);
+
+				return	STS$K_SUCCESS;
+				}
+
+			continue;
+			}
+
+		$IFTRACE(trace, __TFAC__ "[#%d] recv() -> %d, errno = %d", sd, status, errno);
+
+		if ( status <= 0 )
+			break;
+		}
+
+	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP status  in %d seconds (got %d octets)", sd, iotmo, len);
+}
+
+
+
+/**
+ * @brief iseol - Is the given char is End-Of-Line (CR, LF, NIL) ?
+ *
+ * @param c	- A character to be evaluated
+ *
+ * @return	- 0 No Match
+ *		- 1 MATCH
+ */
+static inline int	iseol(int c)
+{
+	return	( (c == '\r') || (c == '\n') || (c == '\0') ) ? 1 : 0;
+}
+
+
+
+
+int	send_http_req(
 		ASC *	req,
 	unsigned	uid,
 	unsigned	owner,
@@ -411,13 +519,14 @@ int	reqbyurl(
 		ASC *	vtid,
 		ASC *	auth,
 		ASC *	udata,
-struct sockaddr_in *	rsock
+struct sockaddr_in *	rsock,
+		ASC *	gourl
 		)
 
 {
-int	status, port = 80, chan = 0, diglen = 0;
-char	proto[32] = {"http"}, host[255] = {0}, sport[32] ={0}, path[32] = "/", urlreq [ 1024 ], tmp[1024],
-	dig[128] = {0};
+int	status, port = 80, chan = 0, len = 0;
+char	proto[32] = {"http"}, host[255] = {0}, sport[32] ={0}, path[32] = "/", urlreq [ 1024 ], tmp[ 8192 ],
+	dig[128] = {0}, *cpsrc, *cpdst;
 ASC	emptyudata = {0};
 
 	if ( !udata )
@@ -479,8 +588,8 @@ ASC	emptyudata = {0};
 	status = sprintf(tmp, "%.*s%d%d%.*s%.*s%s:%u", $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
 		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
 	$IFTRACE(trace, __TFAC__ "p_data[0:%u] = '%.*s'", status, status, tmp);
-	diglen = sizeof(dig);
-	status = __db_signreq(owner, tmp, status, dig, &diglen);
+	len = sizeof(dig);
+	status = __db_signreq(owner, tmp, status, dig, &len);
 
 	//$IFTRACE(trace, __TFAC__ "digest [0:%u] = '%.*s'", diglen, diglen, dig);
 
@@ -494,7 +603,7 @@ ASC	emptyudata = {0};
 			"User-Agent: QInfo X-35\r\n\r\n";
 
 	status = sprintf(urlreq, urlfmt, path, $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
-		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), diglen, dig, host);
+		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), len, dig, host);
 
 	//$IFTRACE(trace, __TFAC__ "URL-encoded HTTP request[0:%u]='%*s'", status, status, urlreq);
 	}
@@ -505,11 +614,9 @@ ASC	emptyudata = {0};
 	 */
 	if ( status != send(chan, urlreq, status, 0) )
 		status = $LOG(STS$K_ERROR, "Error send() to %s:%d, errno = %d", host, port, errno);
-	else	if ( 1 & (status = ___read_n_bytes (chan, 1533, tmp, 15)) )
+	else	if ( 1 & (status = read_http_hdr (chan, tmp, sizeof(tmp), &len )) )
 		{
-		$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", 15, 15, tmp);
-
-		tmp[15] = '\0';
+		//$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", len, len, tmp);
 
 		if ( 2 != sscanf( tmp, "%s %d", proto,  &status) )
 			status = $LOG(STS$K_ERROR, "Error parsing string '%.*s'", 15, tmp);
@@ -520,6 +627,33 @@ ASC	emptyudata = {0};
 		}
 
 	_stmqr$shut (chan);
+
+	/*
+	 * We got 200 OK status, extract X-GoURL attribute
+	 */
+	if ( gourl && (cpsrc = __starlet$strstr(tmp, len, $ASCPTR(&xgourl_asc), $ASCLEN(&xgourl_asc))) )
+		{
+		cpsrc += $ASCLEN(&xgourl_asc);
+		cpsrc++;
+
+		len = len - (cpsrc - tmp);	/* A length of the rest of data in the buffer	*/
+
+		gourl->len = 0;		/* Initialize ... */
+		cpdst = gourl->sts;
+
+		//$IFTRACE(trace, __TFAC__ "GoURL [0:%d] = '%.*s'", len, len, cpsrc);
+
+		for (; len; len--, gourl->len++, cpsrc++, cpdst++)
+			if ( iseol(*cpdst = *cpsrc) )
+				break;
+
+		$IFTRACE(trace, __TFAC__ "GoURL [0:%d] = '%.*s'", $ASCLEN(gourl), $ASC(gourl));
+
+
+		*cpdst = '\0';
+		}
+
+
 
 	return	status;
 }
@@ -906,7 +1040,7 @@ int	startcid	(
 unsigned status, cid = 0;
 short	cidlen = 0, vtidlen = 0, sidlen = 0, udatalen = 0;
 char	sid [ 64 + 1];
-ASC	vtid = {0}, udata = {0};
+ASC	vtid = {0}, udata = {0}, gourl = {0};
 ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
 			{STMQR$ATTR_VTID, sizeof(vtid.sts), vtid.sts, &vtidlen},
 			{STMQR$ATTR_UDATA, sizeof(udata.sts), udata.sts, &udatalen},
@@ -959,7 +1093,7 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 		{
 		const ASC	r = {$ASCINI("StartCID")};
 
-		if ( !(1 & (status = reqbyurl (&r, sctx->uid, _pstm->owner, cid, &vtid, &_pstm->auth, &udata, &sctx->rsock))) )
+		if ( !(1 & (status = send_http_req (&r, sctx->uid, _pstm->owner, cid, &vtid, &_pstm->auth, &udata, &sctx->rsock, &gourl))) )
 			{
 			sctx->pdu.len = 0;
 			sctx->pdu.code = $LOG(STS$K_FATAL, "[#%d] CID=%d has not authorized for UID=%d", sctx->sd, cid, sctx->uid);
@@ -976,6 +1110,7 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 	int	bitrate = htonl(_pstm->bitrate), duration = htonl(_pstm->duration);
 	ILE2	out_items [] = { {STMQR$ATTR_BITRATE, sizeof(bitrate), &bitrate},
 				{STMQR$ATTR_DURATION, sizeof(duration), &duration},
+				{STMQR$ATTR_GOURL, $ASC(&gourl)},
 				$ILENULL };
 
 	/*
@@ -985,8 +1120,8 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 
 	sctx->pdu.code = SS$_NORMAL;
 
-	$IFTRACE(trace, __TFAC__ "[#%d] UID=%d, CID=%d, Auth='%.*s', bitrate = %d, duration = %d", sctx->sd, sctx->uid, cid, $ASC( &_pstm->auth),
-			_pstm->bitrate, _pstm->duration);
+	$IFTRACE(trace, __TFAC__ "[#%d] UID=%d, CID=%d, Auth='%.*s', bitrate = %d, duration = %d, GoURL = '%.*s'",
+			sctx->sd, sctx->uid, cid, $ASC( &_pstm->auth), _pstm->bitrate, _pstm->duration, $ASC(&gourl));
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -1071,7 +1206,7 @@ STMQR_STM * pstm = NULL;
 	if ( $ASCLEN(&pstm->auth) )
 		{
 		ASC	r = {$ASCINI("LinkUID")};
-		status = reqbyurl (&r, sctx->uid, pstm->owner, cid, &vtid, &pstm->auth, &udata, &sctx->rsock);
+		status = send_http_req (&r, sctx->uid, pstm->owner, cid, &vtid, &pstm->auth, &udata, &sctx->rsock, NULL);
 		}
 
 	sctx->pdu.len = 0;
@@ -1306,7 +1441,7 @@ int	status;
 					$LOG(STS$K_SUCCESS, "[#%d] Open session for UID=%d(%.20s@%s:%d)", sctx->sd,
 									sctx->uid, sctx->peer_id,
 									inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
-#if 0
+#if	__IPTABLES$ENABLE
 				else if ( xtch )
 					{
 					__add_intruder (&sctx->rsock);
@@ -2443,7 +2578,8 @@ time_t	now = 0, last = 0;
 			time(&last);
 
 			_t4_stat ();
-#if	0
+
+#if	__IPTABLES$ENABLE
 			__flush_intruders ();
 #endif
 			}

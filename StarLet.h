@@ -61,6 +61,7 @@
 **	27-DEC-2016	RRL	Added __starlet$clrqueue () routine.
 **	27-JAN-2017	RRL	Closed x and y to additional brakets in the $MIN/$MAX macros.
 **	28-APR-2017	RRL	Added __starlet$sub_time() routine.
+**	14-JUL-2017	RRL	Added __starlet$strstr () routine declaration.
 **
 */
 
@@ -1137,6 +1138,8 @@ int	__starlet$showparams	(OPTS *	opts);
 int	__starlet$setlogfile	(const char *);
 int	__starlet$rewindlogfile	(int);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
+
+char *	__starlet$strstr	(char *s1, size_t s1len, char *s2, size_t s2len);
 
 unsigned	__starlet$crc32c	(unsigned int crc, const void *buf, size_t buflen);
 
