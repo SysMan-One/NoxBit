@@ -98,6 +98,8 @@
  *				Added piece of code magicaly has been losen from qi_auth() to restore UID/Password from the registry;
  *				correct error handling in the downloader();
  *				disabled aborting process by "set exit_flag on alert = 1037;"
+ *
+ *	18-JUL-2017	RRL	Cleanup from unneeded or unused stuff.
  *--
  */
 #include	<stdio.h>
@@ -491,7 +493,7 @@ HANDLE	sema_hnd;
 	for (pcid = cids.begin(); (pcid != cids.cend()) && !exit_flag; ++pcid)
 		{
 		/*
-		* Staget I : check for inactive and too old torrents
+		* Stage I : check for inactive and too old torrents
 		*/
 		if ( !pcid->state && pcid->tswoff && (pcid->tswoff < (now - keep)) )
 			{
@@ -722,59 +724,6 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 	}
 	}
-
-#if	0
-	/*
-	*
-	* After of connection we expect a set of attributes from server as an initiation of the authentication phase
-	* We expect:
-	*  Welcome message - its a just welcome message , no more
-	*  NoNonce - it's has been randomly generated sequence of octets
-	*/
-	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return $LOG(status, "[#%d] Error reading 'welcome', errno = %d", chan, errno);
-
-	status = _stmqr$pdu2ile(&pdu, in_items);
-
-	{ /* I.1 Generate a SHA1 digest = f(user, nonce, password) */
-	char digest[SHA_DIGEST_LENGTH], snonce[SHA_DIGEST_LENGTH*2];
-	unsigned  _uid = htonl(uid);
-	SHA_CTX  sha;
-	ILE2  out [] = {
-		{STMQR$ATTR_UID, sizeof(_uid), (char*)&_uid},
-		{STMQR$ATTR_DIGEST, sizeof(digest), digest}, 
-		{STMQR$ATTR_PID, $ASCLEN(&speer_id), $ASCPTR(&speer_id)},
-		$ILENULL };
-
-	/* SHA1 (SHA1(UID + pwd) + NoOnce)  */
-	SHA1_Init(&sha);
-	SHA1_Update(&sha, $ASCPTR(&pass), $ASCLEN(&pass));
-
-	__starlet$bin2hex(nonce, snonce, nonlen);
-
-	SHA1_Update(&sha, snonce, nonlen * 2);
-	SHA1_Final((unsigned char*)digest, &sha);
-
-	/*
-	 * Form PDU and send to network ...
-	 */
-	$IFTRACE(trace, __TFAC__ "[#%d] ->Auth, UID=%d, CID=%d", chan, uid, cid_info->cid);
-
-	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
-	pdu.code = STMQR$REQ_AUTH;
-	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
-		return	$LOG(status, "[#%d] Sending authentication request is failed", chan);
-
-	/*
-	 * Wait and read an answer, check Authentication condition status
-	 */
-	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return	$LOG(status, "[#%d] Reading an answer to authentication request is failed", chan);
-
-	$IFTRACE(trace, __TFAC__ "[#%d] <-Auth: code = %08x", chan, pdu.code);
-	}
-#endif
-
 
 	return pdu.code;
 }
@@ -1047,8 +996,8 @@ char	buf[1024];
  */
 int	main	(int argc, char* argv[])
 {
-HANDLE		dwnldr_tid,		/* Downloader thread			*/
-		pipe_tid;		/* Get content_id from pipe thread	*/
+HANDLE	dwnldr_tid,		/* Downloader thread			*/
+	pipe_tid;		/* Get content_id from pipe thread	*/
 int	status = 0;
 std::deque<alert*> alerts;
 WSADATA WsaData;
@@ -1177,17 +1126,17 @@ CID	cid = {0};
 	s.set_settings(settings);
 
 	/* If Peer Id is not set by CLI option - generate and set it	*/
-	{
 	if ( !$ASCLEN(&speer_id) )
 		{
 		unsigned	r[2], i;
+
 		for (i = 1024; i && !RAND_bytes((unsigned char *) &r, sizeof(r)); i--);
+
 		$ASCLEN(&speer_id) = (unsigned char) sprintf($ASCPTR(&speer_id), "%X%XSTM$", r[0], r[1]);
 		}
 
 	peer_id	pid ($ASCPTR(&speer_id));
 	s.set_peer_id (pid);
-	}
 
 	$LOG(STS$K_INFO, "Start listening on port: %d, peer id  = '%.*s', agent = '%s'", s.listen_port (), $ASC(&speer_id), settings.user_agent.c_str());
 
@@ -1226,7 +1175,6 @@ CID	cid = {0};
 		/*
 		 * Display alerts ...
 		 */	
-		alerts.clear();
 		s.wait_for_alert(libtorrent::time_duration(7000));
 		s.pop_alerts(&alerts);
 

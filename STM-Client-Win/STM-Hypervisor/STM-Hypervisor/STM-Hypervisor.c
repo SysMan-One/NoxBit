@@ -1294,10 +1294,10 @@ struct timeval	tmos = {tmo, 0};
 			len	+= status;
 
 			/* <CR><LF><CR><LF> ? */
-			if ( (len >= sizeof(CRLFCRLF))
-				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+			if ( (len >= sizeof(CRLFCRLF_LW))
+				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF_LW)))) == CRLFCRLF_LW)) )
 				{
-				*retlen = (len - sizeof(CRLFCRLF));
+				*retlen = (len - sizeof(CRLFCRLF_LW));
 
 				$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", len, len, buf);
 
