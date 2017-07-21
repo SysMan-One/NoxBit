@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-QINFO-SVC"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-01"
 
 
 /*
@@ -86,7 +86,8 @@
 *	13-JUL-2017	RRL	Disable NETFITER/IPTABLES,
 *				X.54 : Added reading HTTP's formated answer from server to handling X-GoURL field.
 *
-*
+*	19-JUL-2017	RRL	X.54-01 : Improved diagnostic messages;
+*				replaced non-reenterant inet_ntoa() with inet_ntop();
 *--
 */
 
@@ -208,10 +209,13 @@ OPTS	optstbl [] = {
 #define	IO_LENWORD	(1<<4)	/* Expect to read/send buffer length word	*/
 #define	IO_CLOSED	(1<<5)	/* Context is supposed to be closed		*/
 
-/* Definitions has been mapped from the noxbit.def$flags table			*/
+/* Definitions has been mapped from the noxbit.def$aflags table			*/
 #define	UAI$M_BCASTER	(1<<0)
 #define	UAI$M_AUDIT	(1<<1)
 #define	UAI$M_BYPASS	(1<<2)
+#define	UAI$M_NOACCNTG	(1<<3)
+#define	UAI$M_AUTOLOGIN	(1<<4)
+
 
 struct	__sessctx	{
 	ENTRY		ioque;	/* Left & Right links in the queue		*/
@@ -470,10 +474,10 @@ time_t	now, etime;
 			len	+= status;
 
 			/* <CR><LF><CR><LF> ? */
-			if ( (len >= sizeof(CRLFCRLF))
-				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+			if ( (len >= sizeof(CRLFCRLF_LW))
+				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF_LW)))) == CRLFCRLF_LW)) )
 				{
-				*retlen = (len - sizeof(CRLFCRLF));
+				*retlen = (len - sizeof(CRLFCRLF_LW));
 				buf[*retlen] = '\0';
 
 				//$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n'%.*s'", len, len, buf);
@@ -526,7 +530,7 @@ struct sockaddr_in *	rsock,
 {
 int	status, port = 80, chan = 0, len = 0;
 char	proto[32] = {"http"}, host[255] = {0}, sport[32] ={0}, path[32] = "/", urlreq [ 1024 ], tmp[ 8192 ],
-	dig[128] = {0}, *cpsrc, *cpdst;
+	tmp2[128], dig[128] = {0}, *cpsrc, *cpdst;
 ASC	emptyudata = {0};
 
 	if ( !udata )
@@ -585,8 +589,8 @@ ASC	emptyudata = {0};
 	/*
 	 * Sign request
 	 */
-	status = sprintf(tmp, "%.*s%d%d%.*s%.*s%s:%u", $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
-		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
+	status = sprintf(tmp, "%.*s%d%d%.*s%.*s%s:%d", $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
+		inet_ntop(AF_INET, &rsock->sin_addr, tmp2, (socklen_t) sizeof(tmp2)), ntohs(rsock->sin_port));
 	$IFTRACE(trace, __TFAC__ "p_data[0:%u] = '%.*s'", status, status, tmp);
 	len = sizeof(dig);
 	status = __db_signreq(owner, tmp, status, dig, &len);
@@ -598,12 +602,13 @@ ASC	emptyudata = {0};
 	 */
 	{
 	static const char	urlfmt [] = "GET /%s"
-			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&udata='%.*s'&sn='%s:%u'&dig='%.*s' HTTP/1.1\r\n"
-			"Host: %s\r\n"
-			"User-Agent: QInfo X-35\r\n\r\n";
+			"?req='%.*s'&cid=%d&uid=%d&vtid='%.*s'&udata='%.*s'&sn='%s:%d'&dig='%.*s' HTTP/1.1" CRLF
+			"Host: %s" CRLF
+			"User-Agent: QInfo " __REVISION__  CRLFCRLF;
 
 	status = sprintf(urlreq, urlfmt, path, $ASC(req), cid, uid, $ASC(vtid), $ASC(udata),
-		inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), len, dig, host);
+		inet_ntop(AF_INET, &rsock->sin_addr, tmp2, (socklen_t) sizeof(tmp2)), ntohs(rsock->sin_port),
+		len, dig, host);
 
 	//$IFTRACE(trace, __TFAC__ "URL-encoded HTTP request[0:%u]='%*s'", status, status, urlreq);
 	}
@@ -687,6 +692,8 @@ ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
 STMQR_STM *	_pstm = NULL;
 STMQR_CID *	pcid = NULL;
 
+char	tmp[128];
+
 	/*
 	 * Read items from PDU and check mandatories attributes
 	 */
@@ -718,8 +725,11 @@ STMQR_CID *	pcid = NULL;
 		 * session context to the stream context.
 		 */
 		sctx->pdu.len = 0;
-		sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] %08x CID=%d, ReConnect UID=%d, bitrate = %d, duration = %d",
-			sctx->sd, _pstm, _pstm->cid, sctx->uid, bitrate, duration);
+		sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] CID=%d, ReConnect UID=%d(%.20s@%s:%d), bitrate = %d, duration = %d",
+			sctx->sd, _pstm->cid, sctx->uid,
+			sctx->peer_id,
+			inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)), ntohs(sctx->rsock.sin_port),
+			bitrate, duration);
 
 		sctx->pstm = _pstm;
 		sctx->pstm->bitrate	= bitrate;
@@ -794,8 +804,11 @@ STMQR_CID *	pcid = NULL;
 	 * Send SUCCESS
 	 */
 	sctx->pdu.len = 0;
-	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] Registered publisher for CID=%d, UID=%d, auth='%.*s', bitrate = %d, duration = %d",
-		sctx->sd, cid, sctx->uid, $ASC(&auth), sctx->pstm->bitrate, sctx->pstm->duration);
+	sctx->pdu.code = $LOG(STS$K_SUCCESS, "[#%d] Registered publisher for CID=%d, UID=%d(%.20s@%s:%d), auth='%.*s', bitrate = %d, duration = %d",
+		sctx->sd, cid, sctx->uid,
+		sctx->peer_id,
+		inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)), ntohs(sctx->rsock.sin_port),
+		$ASC(&auth), sctx->pstm->bitrate, sctx->pstm->duration);
 
 	if  ( !(1 & (status = _stmqr$send_pdu (sctx->sd, &sctx->pdu))) )
 		$LOG(status, "[#%d] Error sending PDU, errno = %d", sctx->sd, errno);
@@ -814,7 +827,7 @@ int	tiput	(
 		)
 {
 unsigned status, __bitrate = 0;
-char	ti[STMQR$ATTR_TILEN];
+char	ti[STMQR$ATTR_TILEN], tmp[128];
 short	tilen = 0;
 ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},
 			{STMQR$ATTR_BITRATE, sizeof(__bitrate), &__bitrate},
@@ -832,8 +845,11 @@ ILE3	in_items [] = { {STMQR$ATTR_TINFO, sizeof(ti), ti, &tilen},
 		 * If - no, set set session with the sctx - as active publisher
 		 */
 		if ( $CMP_STORE_LONG(&sctx->pstm->pubsess, 0, sctx) )
-			$LOG(STS$K_SUCCESS, "[#%d] Set active publisher for CID=%d, UID=%d, sctx = %08x, .pstm = %08x",
-					sctx->sd, sctx->pstm->cid, sctx->uid, sctx, sctx->pstm);
+			$LOG(STS$K_SUCCESS, "[#%d] Set active publisher for CID=%d, UID=%d(%.20s@%s:%d)",
+					sctx->sd, sctx->pstm->cid, sctx->uid,
+					sctx->peer_id,
+					inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+					ntohs(sctx->rsock.sin_port));
 		else	{
 			/*
 			 * There is active publisher for the stream, we need do nothing
@@ -900,7 +916,9 @@ int	initauth(
 int	status;
 ILE2	out_items [] = {
 		{STMQR$ATTR_WELCOME, sizeof(welcome), welcome},
-		{STMQR$ATTR_NONCE, sizeof(sctx->nonce), sctx->nonce},  $ILENULL};
+		{STMQR$ATTR_NONCE, sizeof(sctx->nonce), sctx->nonce},
+
+		$ILENULL};
 
 	/*
 	 * Generate a random 'No Once' udata
@@ -939,11 +957,12 @@ int	chkauth	(
 		)
 {
 unsigned	status, _uid = 0;
-char	digest[SHA_DIGEST_LENGTH], peer_id[SHA_DIGEST_LENGTH];
+char	digest[SHA_DIGEST_LENGTH], peer_id[SHA_DIGEST_LENGTH], tmp[128];
 short	ulen = 0, diglen = 0, pidlen = 0;
 ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 		{STMQR$ATTR_DIGEST, sizeof(digest), digest, &diglen},
 		{STMQR$ATTR_PID, sizeof(peer_id), peer_id, &pidlen},
+
 		$ILENULL };
 
 	status = _stmqr$pdu2ile(&sctx->pdu, in_items);
@@ -956,11 +975,12 @@ ILE3	in_items [] = { {STMQR$ATTR_UID, sizeof(int), &_uid, &ulen},
 
 	if ( !_uid || !diglen || !ulen || (diglen != SHA_DIGEST_LENGTH) )
 		return	$LOG(STS$K_FATAL, "[#%d] Zero length-credentials is detected (%s:%d)", sctx->sd,
-				inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
+			inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)), ntohs(sctx->rsock.sin_port));
 
 	if ( !(1 & __db_chkauth2 (_uid, sctx->nonce, sizeof(sctx->nonce), digest, diglen, &sctx->flags)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Invalid login information for UID=%d(%.20s@%s:%d)", sctx->sd, _uid,
-			peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
+			peer_id,
+			inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)), ntohs(sctx->rsock.sin_port));
 
 	sctx->uid = _uid;
 	if ( pidlen )
@@ -1039,7 +1059,7 @@ int	startcid	(
 {
 unsigned status, cid = 0;
 short	cidlen = 0, vtidlen = 0, sidlen = 0, udatalen = 0;
-char	sid [ 64 + 1];
+char	sid [ 64 + 1], tmp[128];
 ASC	vtid = {0}, udata = {0}, gourl = {0};
 ILE3	in_items [] = { {STMQR$ATTR_CID, sizeof(cid), &cid, &cidlen},
 			{STMQR$ATTR_VTID, sizeof(vtid.sts), vtid.sts, &vtidlen},
@@ -1130,7 +1150,9 @@ STMQR_STM * _pstm = sctx->pstm = NULL;
 	/*
 	 * Form record : Acccounting=startcid
 	 */
-	sidlen = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
+	sidlen = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id,
+		inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+		ntohs(sctx->rsock.sin_port) );
 
 	if ( !(1 & __db_accntg (sctx->uid, cid, sidlen, sid, STMQR$ACCT_START)) )
 		return	$LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
@@ -1231,9 +1253,11 @@ int	status = SS$_NORMAL;
 	 */
 	if ( sctx && sctx->pstm )
 		{
-		char sid [ 64 + 1 ];
+		char sid [ 64 + 1 ], tmp[128];
 
-		status  = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
+		status  = sprintf(sid, "%d:%.20s@%s:%d", sctx->sd, sctx->peer_id,
+			inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+			ntohs(sctx->rsock.sin_port) );
 
 		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, STMQR$ACCT_BSTART)) )
 			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Start error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
@@ -1256,9 +1280,11 @@ int	status = SS$_NORMAL;
 	 */
 	if ( sctx && sctx->pstm )
 		{
-		char sid [ 64 + 1 ];
+		char sid [ 64 + 1 ], tmp[128];
 
-		status = sprintf(sid, "%d:%s@%s:%d", sctx->sd, sctx->peer_id, inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port) );
+		status = sprintf(sid, "%d:%s@%s:%d", sctx->sd, sctx->peer_id,
+			inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+			ntohs(sctx->rsock.sin_port) );
 
 		if ( !(1 & __db_accntg (sctx->uid, sctx->pstm->cid, status, sid, !(sctx->flags & UAI$M_BCASTER) ? STMQR$ACCT_STOP : STMQR$ACCT_BSTOP)) )
 			status = $LOG(STS$K_FATAL, "[#%d] Accounting(%d)=Stop error for UID=%d, CID=%d, SID[0:%u] = '%.*s'",
@@ -1285,6 +1311,7 @@ int	session_close	(
 			)
 {
 int	status, count = 0;
+char	tmp[128];
 
 	/* Sanity check: don't try to do anything with the has been closed contexts */
 	if ( !sctx->iostate )
@@ -1298,8 +1325,10 @@ int	status, count = 0;
 		if ( !(status = $CMP_STORE_LONG(&sctx->pstm->pubsess, sctx, 0)) )
 			$LOG(STS$K_WARN, "[#%d] Error releasing of the CID=%d, sctx = %08x, .pstm = %08x, .pubsess = %08x, status = %d ",
 				sctx->sd, sctx->pstm->cid, sctx, sctx->pstm, sctx->pstm->pubsess, status);
-		else	$LOG(STS$K_SUCCESS, "[#%d] Unregistered active publisher for CID=%d, UID=%d, sctx=%08x",
-				sctx->sd, sctx->pstm->cid, sctx->uid, sctx);
+		else	$LOG(STS$K_SUCCESS, "[#%d] Unregistered active publisher for CID=%d, UID=%d (%.20s@%s:%d)",
+				sctx->sd, sctx->pstm->cid, sctx->uid, sctx->peer_id,
+				inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+				ntohs(sctx->rsock.sin_port) );
 		}
 
 	if ( epoll_ctl( epollfd,  EPOLL_CTL_DEL, sctx->sd, NULL) )
@@ -1311,7 +1340,8 @@ int	status, count = 0;
 		status = accntng_stop (sctx);
 
 		$LOG(STS$K_SUCCESS, "[#%d] Stop accounting for UID=%d (%.20s@%s:%d)", sctx->sd, sctx->uid, sctx->peer_id,
-				inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
+				inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+				ntohs(sctx->rsock.sin_port));
 		}
 
 	/*
@@ -1417,6 +1447,7 @@ int	req_proc	(
 			)
 {
 int	status;
+char	tmp[128];
 
 	sctx->pdu.code = ntohl(sctx->pdu.code);
 
@@ -1440,7 +1471,8 @@ int	status;
 				if ( 1 & (status = chkauth(sctx)) )
 					$LOG(STS$K_SUCCESS, "[#%d] Open session for UID=%d(%.20s@%s:%d)", sctx->sd,
 									sctx->uid, sctx->peer_id,
-									inet_ntoa(sctx->rsock.sin_addr), ntohs(sctx->rsock.sin_port));
+									inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+									ntohs(sctx->rsock.sin_port));
 #if	__IPTABLES$ENABLE
 				else if ( xtch )
 					{
@@ -1469,8 +1501,11 @@ int	status;
 			if ( (sctx->flags & UAI$M_BCASTER) && !sctx->pstm )
 				{
 				if ( 1 & (status = regcid(sctx)) )
-					status =  $LOG(STS$K_SUCCESS, "[#%d] RegCID: CID=%d by UID=%d, pstm = %08x, sctx = %08x",
-						sctx->sd, sctx->pstm->cid, sctx->uid, sctx->pstm, sctx);
+					status =  $LOG(STS$K_SUCCESS, "[#%d] RegCID: CID=%d by UID=%d(%.20s@%s:%d)",
+						sctx->sd, sctx->pstm->cid, sctx->uid,
+						sctx->peer_id,
+						inet_ntop(AF_INET, &sctx->rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+						ntohs(sctx->rsock.sin_port) );
 				else	sctx->pstm = NULL;
 				}
 			else	{
@@ -1683,6 +1718,8 @@ struct pollfd pfd = {*chan, POLLIN, 0};
 struct sockaddr_in rsock;
 struct epoll_event ev = {EPOLLRDHUP | EPOLLERR | EPOLLIN | EPOLLHUP | EPOLLET, {0}};
 struct __sessctx *sctx;
+char	tmp[128];
+
 
 	$LOG(STS$K_INFO, "Starting listener on sd = %d ..", pfd.fd);
 
@@ -1724,7 +1761,9 @@ struct __sessctx *sctx;
 		if ( setsockopt(sd, SOL_SOCKET, SO_SNDBUF, &status, sizeof(status)) == -1 )
 			$LOG(STS$K_ERROR, "setsockopt(%d, SOL_SOCKET, SO_SNDBUF, %d), errno = %d", sd, errno);
 
-		$IFTRACE(trace, __TFAC__ "[#%d] Accept connection from %s:%d", sd, inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port));
+		$IFTRACE(trace, __TFAC__ "[#%d] Accept connection from %s:%d", sd,
+			inet_ntop(AF_INET, &rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+			ntohs(rsock.sin_port));
 
 		/* Is there a has been allocated area for context ?	*/
 		if ( (1 & $REMQHEAD(&freectxlist, &sctx, &status)) )
@@ -1738,7 +1777,9 @@ struct __sessctx *sctx;
 		else if ( !(sctx = calloc(1, sizeof(struct __sessctx))) )
 			{
 			$LOG(STS$K_FATAL, "Cannot allocate a memory (%u octets) , errno = %d", sizeof(struct __sessctx), errno);
-			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d", inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
+			$LOG(STS$K_ERROR, "Cannot start session for %s:%d, sd = %d",
+				inet_ntop(AF_INET, &rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+				ntohs(rsock.sin_port), sd);
 
 			close(sd);
 
@@ -1776,7 +1817,9 @@ struct __sessctx *sctx;
 		if ( 0 > epoll_ctl(epollfd, EPOLL_CTL_ADD, sd, &ev) )
 			{
 			$LOG(STS$K_FATAL, "[#%d] epoll_ctl(%d, EPOLL_CTL_ADD, %d, ... ), errno = %d", sd, epollfd, sd, errno);
-			$LOG(STS$K_ERROR, "[#%d] Cannot start session for %s:%d, sd = %d", sd, inet_ntoa(rsock.sin_addr), ntohs(rsock.sin_port), sd);
+			$LOG(STS$K_ERROR, "[#%d] Cannot start session for %s:%d, sd = %d", sd,
+				inet_ntop(AF_INET, &rsock.sin_addr, tmp, (socklen_t) sizeof(tmp)),
+				ntohs(rsock.sin_port), sd);
 
 			sctx->iostate = IO_NOTUSED;
 			if ( !(1 & (status = $INSQTAIL(&freectxlist, sctx, &count))) )

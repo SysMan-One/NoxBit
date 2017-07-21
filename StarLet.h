@@ -97,7 +97,8 @@ extern "C" {
 #endif
 
 
-#define	CRLFCRLF	0x0a0d0a0d
+#define	CRLFCRLF_LW	0x0a0d0a0d
+#define	CRLFCRLF	"\r\n\r\n"
 #define	CRLF		"\r\n"
 
 /*

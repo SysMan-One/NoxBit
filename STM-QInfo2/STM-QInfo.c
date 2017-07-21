@@ -62,6 +62,8 @@
 *	 5-JUN-2017	RRL	Added handling of break poll() by  EINTR in the ___read_n_bytes ();
 *
 *	 6-JUN-2017	RRL	Refactoring error handling of the recv() in the ___read_n_bytes ();
+*
+*	19-JUL-2017	RRL	Replaced inet_ntoa() with inet_ntop() in the PIOSIX branch of the code.
 *--
 */
 
@@ -173,7 +175,7 @@ int	_stmqr$connect	(
 int	status, i;
 struct pollfd pfd = {0, POLLOUT, 0};
 struct addrinfo hints, *adilist, *adip;
-char	buf[512], service[32];
+char	buf[512], service[32], tmp[128];
 struct	sockaddr_in	lsock;
 
 	/*
@@ -261,8 +263,8 @@ struct	sockaddr_in	lsock;
 
 	i = sizeof(struct sockaddr);
 	getsockname (pfd.fd, (struct sockaddr *) &lsock,  (socklen_t *) &i);
-	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%d -> %s:%u)", pfd.fd, host,
-		inet_ntoa(lsock.sin_addr), ntohs(lsock.sin_port), buf, port);
+	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%d -> %s:%d)", pfd.fd, host,
+		inet_ntop(AF_INET, &lsock.sin_addr, tmp, sizeof (tmp)), ntohs(lsock.sin_port), buf, port);
 
 	*sd = pfd.fd;
 
