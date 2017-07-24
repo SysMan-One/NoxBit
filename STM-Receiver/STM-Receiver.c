@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-Receiver"
-#define	__REVISION__	"X.54-02"
+#define	__REVISION__	"X.54-03"
 
 
 /*
@@ -107,6 +107,8 @@
 *				fixed error with "GET //";
 *
 *	 9-JUN-2017	RRL	Fixed calculation of the chunksize.
+*
+*	24-JUL-2017	RRL	X.54-03 : Change a file numeration logic, replace a just timestamp by incremented from base timestamp;
 *
 *	-trace  -config=Receiver.cfg  -cid=23 -spool=./ -source=http://185.74.221.230:10000/udp/235.9.2.2:1234
 *--
@@ -1142,7 +1144,7 @@ int	avpkt2file	(
 		int	 buflen
 			)
 {
-static	int fout = -1;	/* don't use 0 - it's STDIN file number */
+static	int fout = -1, fseq = 0;	/* don't use 0 - it's STDIN file number */
 static unsigned filelen = 0, chunklen = 0;
 static	struct timespec stime = {0, 0}, etime = {0, 0};
 unsigned restbytes = 0;
@@ -1155,6 +1157,7 @@ static	SHA_CTX sha1;
 		 * Save a timestamp of begining recording ...
 		 */
 		clock_gettime(CLOCK_REALTIME, &stime);
+		fseq = fseq ? fseq + 1 : stime.tv_sec;
 
 		/*
 		 * Construct file name, open file, reset byte writtent counter
@@ -1162,13 +1165,13 @@ static	SHA_CTX sha1;
 		chunklen = filelen = 0;	/* Reset byte counter written to current file,	*/
 					/* and byte counter of the current piece	*/
 
-		sprintf(sfspec, "%.*s%d---%010u.dat", $ASC(&spool), cid, stime.tv_sec);
-		sprintf(tfspec, "%.*s%d---%010u.torrent", $ASC(&spool), cid, stime.tv_sec);
+		sprintf(sfspec, "%.*s%d---%010u.dat", $ASC(&spool), cid, fseq);
+		sprintf(tfspec, "%.*s%d---%010u.torrent", $ASC(&spool), cid, fseq);
 
 		/*
 		 * Set/Reset filename and hash's counter
 		 */
-		sprintf(sfname, "%d---%010u.dat", cid, stime.tv_sec);
+		sprintf(sfname, "%d---%010u.dat", cid, fseq);
 
 		hashidx = 0;
 
