@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen
+    xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <CheckBoxPreference
+        android:defaultValue="false"
+        android:key="@string/prefs_systemstart"
+        android:summary="@string/pref_description_systemstart"
+        android:title="@string/pref_title_systemstart"/>
+
+    <CheckBoxPreference
+        android:defaultValue="false"
+        android:key="@string/prefs_autostart"
+        android:summary="@string/pref_description_autostart"
+        android:title="@string/pref_title_autostart"/>
+
+    <CheckBoxPreference
+        android:defaultValue="false"
+        android:key="@string/prefs_wakelock"
+        android:summary="@string/pref_description_wakelock"
+        android:title="@string/pref_title_wakelock"/>
+
+    <CheckBoxPreference
+        android:defaultValue="false"
+        android:key="@string/prefs_trace"
+        android:summary="@string/pref_description_trace"
+        android:title="@string/pref_title_trace"/>
+
+    <ListPreference
+        android:title="@string/pref_title_app_path"
+        android:key="@string/pref_title_app_path"
+        android:summary="@string/pref_description_app_path"
+        android:dialogTitle="@string/pref_dialog_app_path" />
+
+    <Preference
+        android:title="@string/pref_title_clear_cache"
+        android:key="@string/pref_title_clear_cache"/>
+
+    <Preference
+        android:title="@string/pref_title_show_log"
+        android:key="@string/pref_title_show_log"/>
+
+    <Preference
+        android:title="@string/pref_title_defaults"
+        android:key="@string/pref_title_defaults"
+        android:summary="@string/pref_description_defaults"/>
+
+    <Preference
+        android:title="@string/pref_title_about"
+        android:key="@string/pref_title_about"/>
+
+    <Preference
+        android:title="@string/pref_title_help"
+        android:key="@string/pref_title_help">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="@string/website" />
+    </Preference>
+
+</PreferenceScreen>

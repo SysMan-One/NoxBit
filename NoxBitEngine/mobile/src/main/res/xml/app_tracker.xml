@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--Replace this trackingId with your tracking ID-->
+    <string name="ga_trackingId">UA-91960132-1</string>
+
+    <!--Enable automatic activity tracking-->
+    <bool name="ga_autoActivityTracking">false</bool>
+
+    <!--Remove the last octet of the IP address prior to its storage-->
+    <string name="ga_anonymizeIp">true</string>
+
+    <!--Enable automatic exception tracking-->
+    <bool name="ga_reportUncaughtExceptions">true</bool>
+</resources>

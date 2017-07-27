@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#4389A2</color>
+    <color name="colorPrimaryDark">#4389BF</color>
+    <color name="colorAccent">#ff4081</color>
+    <color name="colorTitleText">#ffffffff</color>
+    <color name="colorDivider">#AAAA</color>
+    <color name="ColorNotificationTitle">#aa150a0a</color>
+    <color name="colorNotificationText">#aa3d3838</color>
+
+    <color name="colorPrimaryOld">#3F51B5</color>
+    <color name="colorPrimaryDarkOld">#303f9f</color>
+    <color name="tmp">#848e97</color>
+    <color name="tmp2">#f2f5f8</color>
+</resources>
