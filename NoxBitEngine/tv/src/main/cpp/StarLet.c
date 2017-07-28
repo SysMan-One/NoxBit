@@ -84,10 +84,12 @@
 #ifndef	WIN32
 #include	<unistd.h>
 
+
 /* ARL - specific android defines */
 #ifdef ANDROID
 #include <android/log.h>
 #endif
+
 
 #include	<arpa/inet.h>
 #include	<syslog.h>
@@ -1006,6 +1008,7 @@ int done = FALSE, matched_to_eos = FALSE;
 
 #if	0
 #ifndef	WIN32
+#ifndef ANDROID
 void	__starlet$traceback	(void)
 {
 int	i, nptrs;
@@ -1030,6 +1033,7 @@ char **	strings;
 
 }
 
+#endif
 #endif
 #endif
 

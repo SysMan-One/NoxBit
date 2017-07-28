@@ -7,7 +7,7 @@ android {
         NoxBit_mobile {
             keyAlias 'NoxBitKey'
             keyPassword 'sharmanka135'
-            storeFile file('S:/Works/Demos/NoxBitKey.jks')
+            storeFile file('C:/Works/Demos/NoxBitKey.jks')
             storePassword 'Sharmanka135'
         }
     }
@@ -17,8 +17,8 @@ android {
         applicationId "com.noxbit.noxbitengine"
         minSdkVersion 15
         targetSdkVersion 25
-        versionCode 1517199
-        versionName "0.9.3.17199"
+        versionCode 1517202
+        versionName "0.9.4.17202"
         testInstrumentationRunner "android.support.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake {

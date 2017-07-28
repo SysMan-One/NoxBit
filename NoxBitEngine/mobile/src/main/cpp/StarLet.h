@@ -60,6 +60,8 @@
 **	22-DEC-2016	RRL	Added STS$K_SYSLOG option to send copy of message to the SYSLOG service .
 **	27-DEC-2016	RRL	Added __starlet$clrqueue () routine.
 **	27-JAN-2017	RRL	Closed x and y to additional brakets in the $MIN/$MAX macros.
+**	28-APR-2017	RRL	Added __starlet$sub_time() routine.
+**	14-JUL-2017	RRL	Added __starlet$strstr () routine declaration.
 **
 */
 
@@ -81,7 +83,7 @@ extern "C" {
 #define	__MODULE__	NULL
 #endif
 
-
+#include	<stddef.h>
 #include	<assert.h>
 #include	<time.h>
 #include	<ctype.h>
@@ -95,7 +97,8 @@ extern "C" {
 #endif
 
 
-#define	CRLFCRLF	0x0a0d0a0d
+#define	CRLFCRLF_LW	0x0a0d0a0d
+#define	CRLFCRLF	"\r\n\r\n"
 #define	CRLF		"\r\n"
 
 /*
@@ -296,9 +299,6 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
 
 
 
-
-
-
 /*
  * Description: Implement spinlock logic by using GCC builtin, set the lock value to 1.
  *
@@ -310,11 +310,15 @@ unsigned	starlet$logd	(const char *fac, unsigned severity, const char *fmt, cons
  *	SS$_ABORT
  */
 
+
+
+
 inline	static int __starlet$lockspin (void volatile * lock)
 {
 unsigned i = 0xffffffffU;
 
-#if WIN32
+
+#ifdef	WIN32
 int	status = 0;
 
 	for ( ; i && !(status = TryAcquireSRWLockExclusive((SRWLOCK *) lock)); i--);
@@ -1065,6 +1069,40 @@ long nsec = time1->tv_nsec + time2->tv_nsec;
 	result_time->tv_nsec = nsec;
 }
 
+
+/*
+** @RRL: Perform a subsctration of two times.
+*/
+
+/*
+struct timespec diff(struct timespec start, struct timespec end)
+{
+    struct timespec temp;
+    if ((end.tv_nsec-start.tv_nsec)<0) {
+	temp.tv_sec = end.tv_sec-start.tv_sec-1;
+	temp.tv_nsec = 1000000000+end.tv_nsec-start.tv_nsec;
+    } else {
+	temp.tv_sec = end.tv_sec-start.tv_sec;
+	temp.tv_nsec = end.tv_nsec-start.tv_nsec;
+    }
+    return temp;
+}
+*/
+
+inline static void __starlet$sub_time(struct timespec * time1, struct timespec* time2, struct timespec* result_time)
+{
+struct timespec temp;
+
+	temp.tv_sec = time1->tv_sec - time2->tv_sec;
+	temp.tv_nsec = time1->tv_nsec - time2->tv_nsec;
+
+	*result_time = temp;
+}
+
+
+
+
+
 /*
  * INCrement , DECrement ...
  */
@@ -1101,6 +1139,8 @@ int	__starlet$showparams	(OPTS *	opts);
 int	__starlet$setlogfile	(const char *);
 int	__starlet$rewindlogfile	(int);
 int	__starlet$pattern_match	(char * str$, char * pattern$);
+
+char *	__starlet$strstr	(char *s1, size_t s1len, char *s2, size_t s2len);
 
 unsigned	__starlet$crc32c	(unsigned int crc, const void *buf, size_t buflen);
 
@@ -1175,7 +1215,7 @@ char *	cp, *cmnt = NULL;
 	if ( cmnt )
 		{
 		*cmnt = '\0';
-		srclen = cmnt - src;
+		srclen = (int) (cmnt - src);
 		}
 
 	return	srclen;

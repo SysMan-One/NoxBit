@@ -48,6 +48,13 @@
 **	30-DEC-2016	RRL	Changed format specifier for the PID/TID to be more human readable and useful.
 **	 8-FEB-2017	RRL	Added handling of the OPTS$K_PWD option.
 **	16-FEB-2017	RRL	Replaced pthread_self() with getpid() to get records more usefule and readable.
+**	21-MAR-2017	RRL	Improved error diagnostic in the __starlet$readconfig ();
+**
+**	19-MAY-2017	RRL	Added truncation in the __starlet$rewindlogfile ();
+**
+**	 7-JUN-2017	RRL	Changed "w" mode to "a" in the __starlet$setlogfile ();
+**
+**	 6-JUL-2017	RRL	Added __starlet$strstr based on stolen strstr.c http://192.168.2.37/ovms82src/ACRTL/LIS/STRSTR.LIS
 **
 **
 */
@@ -63,6 +70,8 @@
 
 #endif
 
+#include	<stddef.h>
+
 #include	<stdio.h>
 #include	<stdarg.h>
 #include	<time.h>
@@ -77,9 +86,7 @@
 
 
 /* ARL - specific android defines */
-#ifndef ANDROID
-#include	<execinfo.h>
-#else
+#ifdef ANDROID
 #include <android/log.h>
 #endif
 
@@ -201,7 +208,10 @@ OPTS	*optp;
 	if ( fconf && (*fconf) )
 		{
 		if ( !(finp = fopen(fconf, "r")) )
-			return	$LOG(STS$K_FATAL, "Error open file '%s', errno = %d", fconf, errno);
+			{
+			$LOG(STS$K_FATAL, "Error open file '%s', errno = %d", fconf, errno);
+			return	STS$K_SUCCESS;
+			}
 		}
 
 	/*
@@ -209,25 +219,25 @@ OPTS	*optp;
 	*/
 	for ( i = 1; fgets(buf, sizeof(buf), finp); i++ )
 		{
-		if ( !__starlet$uncomment(buf, strlen(buf), '!') )
+		if ( !__starlet$uncomment(buf, (int) strlen(buf), '!') )
 			continue;
 
-		if ( !__starlet$trim(buf, strlen(buf)) )
+		if ( !__starlet$trim(buf, (int) strlen(buf)) )
 			continue;
 
 		if ( (*(argp = buf) != '-') && (*(argp = buf) != '/') )
 			{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", buf);
+			$LOG(STS$K_ERROR, "%s : %d : Option must be started with a '-', skip : '%s'", fconf, i, buf);
 			continue;
 			}
 
 		if ( valp = strchr(++argp, '=') )
 			{
-			argslen = valp - argp;
+			argslen = (int) (valp - argp);
 			valp++;
 			}
 		else	{
-			argslen = strlen(argp);
+			argslen = (int) strlen(argp);
 			valp = NULL;
 			}
 
@@ -250,13 +260,13 @@ OPTS	*optp;
 
 		if ( !optp || !$ASCLEN(&optp->name) )
 			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
+			$LOG(STS$K_WARN, "%s : %d : Skip unrecognized or unused option", fconf, i);
 			continue;
 			}
 
 
 		if ( valp && *valp)
-			__starlet$trim (valp, strlen(valp));
+			__starlet$trim (valp, (int) strlen(valp));
 
 		switch ( optp->type )
 			{
@@ -270,7 +280,7 @@ OPTS	*optp;
 #else
 				if ( !inet_aton(valp, (struct in_addr *) optp->ptr) )
 #endif
-					$LOG(STS$K_ERROR, "Error conversion '%s' to IP4 address", valp);
+					$LOG(STS$K_ERROR, "%s : %d : Error conversion '%s' to IP4 address", fconf, i, valp);
 				break;
 
 			case	OPTS$K_OPT:
@@ -289,7 +299,7 @@ OPTS	*optp;
 				break;
 
 			default:
-				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
+				$LOG(STS$K_ERROR, "%s : %d : Unrecognized option's '%.*s' internal type : 0x%X", fconf, i, $ASC(&optp->name), optp->type);
 			}
 		}
 
@@ -336,9 +346,14 @@ OPTS	*optp;
 	*/
 	for ( i = 1; i < argc; i++ )
 		{
+		/* Skip zero length strings	*/
+		if ( !strlen (argv[i]) )
+			continue;
+
+		/* Check option designator	*/
 		if ( (*(argp = argv[i]) != '-') && (*(argp = argv[i]) != '/') )
 			{
-			$LOG(STS$K_ERROR, "Option must be started with a '-', skip : '%s'", argv[i]);
+			$LOG(STS$K_ERROR, "%d: Option must be started with a '-', skip : '%s'", i, argv[i]);
 			continue;
 			}
 
@@ -373,16 +388,24 @@ OPTS	*optp;
 
 		if ( !optp || !$ASCLEN(&optp->name) )
 			{
-			$LOG(STS$K_ERROR, "Skip unrecognized option: '%s'", argp);
+			$LOG(STS$K_ERROR, "%d : Skip unrecognized option: '%s'", i, argp);
 			continue;
 			}
 
 		if ( valp && *valp)
-			__starlet$trim (valp, strlen(valp));
+			__starlet$trim (valp, (int) strlen(valp));
 
 		switch ( optp->type )
 			{
 			case	OPTS$K_CONF:
+				if ( optp->ptr )
+					{
+					/* Store name of configuration file	*/
+					((ASC *)optp->ptr)->len  = (unsigned char) strnlen(valp, sizeof(((ASC *)optp->ptr)->sts));
+					memcpy( ((ASC *)optp->ptr)->sts, valp, ((ASC *)optp->ptr)->len);
+					((ASC *)optp->ptr)->sts[((ASC *)optp->ptr)->len] = '\0';
+					}
+
 				__starlet$readconfig (valp, opts);
 				break;
 
@@ -396,7 +419,7 @@ OPTS	*optp;
 #else
 				if ( !inet_aton(valp, (struct in_addr *) optp->ptr) )
 #endif
-					$LOG(STS$K_ERROR, "Error conversion '%s' to IP4 address", valp);
+					$LOG(STS$K_ERROR, "%d : Error conversion '%s' to IP4 address", i, valp);
 				break;
 
 			case	OPTS$K_OPT:
@@ -416,7 +439,7 @@ OPTS	*optp;
 				break;
 
 			default:
-				$LOG(STS$K_ERROR, "Unrecognized option's '%.*s' internal type : 0x%X", $ASC(&optp->name), optp->type);
+				$LOG(STS$K_ERROR, "%d : Unrecognized option's '%.*s' internal type : 0x%X", i, $ASC(&optp->name), optp->type);
 			}
 		}
 
@@ -781,8 +804,11 @@ int	__starlet$setlogfile	(
 	if ( !*logfile)
 		return	STS$K_SUCCESS;
 
-	if ( logoutput = fopen(logfile, "w+") )
+	if ( logoutput = fopen(logfile, "a") )
+		{
+		setbuf(logoutput, NULL);
 		return $LOG(STS$K_SUCCESS, "Log file '%s' has been opened.", logfile);
+		}
 
 #if	0
 	/*
@@ -828,6 +854,11 @@ time_t	now = 0;
 
 	if ( status < limit )
 		return	STS$K_SUCCESS;
+#ifndef	WIN32
+	if ( ftruncate(fileno(logoutput), status ) == -1 )
+		$LOG(STS$K_ERROR, "ftruncate() -> %d", errno);
+#endif
+
 
 	if ( 0 > fseek(logoutput, 0L, SEEK_SET) )
 		$LOG(STS$K_ERROR, "fseek() -> %d", errno);
@@ -975,7 +1006,7 @@ int done = FALSE, matched_to_eos = FALSE;
 }
 /******************* end of C_STR$pattern_match *******************/
 
-
+#if	0
 #ifndef	WIN32
 #ifndef ANDROID
 void	__starlet$traceback	(void)
@@ -1001,6 +1032,8 @@ char **	strings;
 	$LOG(STS$K_INFO, " --------------------- TRACEBACK END ------");
 
 }
+
+#endif
 #endif
 #endif
 
@@ -1080,6 +1113,79 @@ const unsigned char  *p = (unsigned char *) buf;
 
 	return crc ^ ~0U;
 }
+
+
+
+
+
+
+/*
+**  STRSTR/_STRSTR64
+**
+**  The 'strstr' function locates the first occurrence in the string pointed
+**  to by 's1' of the sequence of characters in the string pointed to by 's2'.
+**
+**  Return values:
+**
+**	non-NULL    the address of the located string
+**	NULL	    indicates that the string was not found
+*/
+char *	__starlet$strstr
+			(
+		char	* s1,
+		size_t	s1len,
+		char	* s2,
+		size_t	s2len
+			)
+{
+char	*p1 = s1, *p2 = s2 + 1;
+size_t	p1len = s1len, cmplen = s2len - 1;
+
+	/*
+	 * Sanity check ...
+	 */
+	if ( !s1 || !s2 || !s1len || !s2len )
+		return	NULL;
+
+	if ( s1len < s2len )
+		return	NULL;
+
+	/*
+	 * Special check for single-byte substring
+	 */
+	if ( !cmplen )
+		return	memchr(s1, *s2, s1len);
+
+	/*
+	**  Find the first character of s2 in the remaining string.  If it is
+	**  found, compare the rest of s2.
+	*/
+	while ( p1len && (p1 = memchr(p1, *s2, p1len)) )
+		{
+		/*
+		 * Is the rest of the p1 is more then length of the s2 ?
+		 * No ?! Stop comparing ,  return the NULL pointer.
+		 */
+		if ( (s1len - (p1 - s1)) < cmplen )
+			return	(NULL);
+
+		if ( !memcmp(p1 + 1,  p2, cmplen) )
+			return	(p1);
+
+		p1++;
+		p1len = s1len - (p1 - s1);
+		};
+
+
+	/*
+	**  No match.  Return the NULL pointer.
+	*/
+	return((char *) NULL);
+}
+
+
+
+
 
 
 #if __STARLET_DEBUG__
@@ -1256,7 +1362,36 @@ int result;
 
 
 
-#if 0
+struct _stm_buf				/* One item of Stream buffer			*/
+{
+	ENTRY	links;			/* Left, right links, used by queue macros	*/
+	int	len;			/* Actual length of data in the buffer		*/
+	int	ref;			/* Count of reference				*/
+	char buf[32];		/* Buffer itself				*/
+} _stm_buf_area[32];		/* We declare a static buffers area		*/
+
+QUEUE	free_bufs = QUEUE_INITIALIZER,
+	busy_bufs = QUEUE_INITIALIZER;
+
+
+int	main (int argc, char *argv[])
+{
+int count, bcnt;
+char	buf[1024];
+
+
+	bcnt  = __starlet$fao("!UL, !UW, !UB", buf, sizeof(buf), 1, 2, 3);
+
+	for (bcnt = 0; bcnt < 32; bcnt++)
+		$INSQTAIL(&free_bufs, &_stm_buf_area[bcnt], &count);
+
+	return	1;
+}
+
+
+
+
+#if	0
 // Factory macros
 #undef	$DEFMSG
 
@@ -1295,11 +1430,11 @@ STATCODES
 
 //#define	$MSGCOUNT (sizeof(__$##fac##msgmnemonics)/sizeof(__$##fac##msgmnemonics))
 
-
 #endif
 
 
 
+#if	0
 OPTS	opts [] = {
 		OPTS_NULL
 };
@@ -1430,5 +1565,5 @@ char	buf[1024];
 
 	return STS$K_SUCCESS;
 }
-
+#endif
 #endif
