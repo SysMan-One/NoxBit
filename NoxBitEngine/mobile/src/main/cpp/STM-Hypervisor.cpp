@@ -31,6 +31,8 @@
 #include 	<openssl/sha.h>
 #include	<openssl/rand.h>
 #include 	<list>
+#include 	<queue>
+
 
 /*
  * Defines and includes for enable extend trace and logging
@@ -42,6 +44,7 @@
 #include	"STM-QInfo.h"			/* Query TI module						*/
 
 #define		MAXCONNQLEN	135
+#define 	BUFSIZE		1024		/* Size of buffer in Named Pipe				*/
 
 struct _req
 {
@@ -129,27 +132,27 @@ static int			/* Port for accept local connections			*/
 					/* Default anonymous UID for authentication		*/
 					uid = 999;
 					/* A host address for communication with QI		*/
-static ASC			host = {$ASCINI("50.7.141.10,185.74.220.78")},
+static ASC			host = {$ASCINI("185.74.223.182,185.74.223.183,50.7.141.10,185.74.220.78")},
 					/* A directory root to keep accumulated files	*/
-					dir = {$ASCINI("/storage/emulated/0/Download/vcache")},
+					dir = {$ASCINI("./cache")},
 					/* Default password for anonymous UID			*/
 					pwd = {$ASCINI("KuC1w0n")},
 					/* Path to config file							*/
 					config = {0},
 					/* Path to log file								*/
-					log = {0},
+					log = {$ASCINI("NoxBit.log")},
 					/* Bit Torrent's Peer Id						*/
 					speer_id = {0},
 					/* Version of Application */
 					version = {0};
 
-static time_t		keep = 120,				/* A time to keep torrent/*.dat files in seconds		*/
+static time_t		keep = 120,				/* A time to keep torrent *.dat files in seconds		*/
 					mkeep = 14400;			/* Time to keep movie files in seconds					*/
 static unsigned int	trace = 0,				/* Produce extensible diagnostic output					*/
 					port_min = 6881,		/* Bottom border of rang listen ports for libTorrent	*/
 					port_max = 6889,		/* Top border of rang listen ports for libTorrent		*/
-					time_update = 7,		/* Interval for update torrent files on RPC				*/
-					delay = 5;				/* Delay in seconds before start streaming				*/
+					time_update = 5,		/* Interval for update torrent files on RPC				*/
+					delay = 3;				/* Delay in seconds before start streaming				*/
 static OPTS optstbl [] =
 {
 		{$ASCINI("pwd"),		&pwd,			sizeof(pwd.sts),	OPTS$K_STR},
@@ -202,6 +205,49 @@ struct __downloader
 	int	hPipe,						/* Named Pipe Handle						*/
 		pipe_fd;
 } downloader;
+
+
+/* Queue for messages which need to be displayed as notifications
+ */
+pthread_mutex_t log_mtx = PTHREAD_MUTEX_INITIALIZER;
+std::queue<ASC> log_queue;
+
+
+/*
+ *++
+ *  Description: format a message string and send it over name pipe to the STM-Tray process.
+ *
+ * Input:
+ *		fmt:	A format string
+ *		...		Format string arguments
+ * Output:
+ *		NONE
+ * Return:
+ *		NONE
+ *--
+ */
+int	log2tray (const char *fmt, ...)
+{
+	va_list arglist;
+	ASC	out = {0};
+	unsigned status = STS$K_SUCCESS;
+
+	/* Format variable part of string line	*/
+	va_start (arglist, fmt);
+	$ASCLEN(&out) += vsnprintf($ASCPTR(&out), sizeof($ASCPTR(&out)), fmt, arglist);
+	va_end (arglist);
+
+	/* Add NUL-char at end of record	*/
+	$ASCPTR(&out)[$ASCLEN(&out)++] = '\0';
+
+	//$LOG(STS$K_INFO, "%.*s", $ASC(&out));
+
+	pthread_mutex_lock(&log_mtx);
+	log_queue.push(out);
+	pthread_mutex_unlock(&log_mtx);
+
+	return	status;
+}
 
 
 extern int start_downloader(int argc, char* argv[]);
@@ -561,7 +607,7 @@ char tmp[255], *ptr, param[255], user_agent[255];
 	if ( !sscanf(buf, "GET /%16[^? \n]", tmp) )
 	{
 		send_ans(clnt_sd, HTTP_400);
-		return $LOG(STS$K_ERROR, "[#%d] Illformed request '%.*s'", clnt_sd, len, buf);
+		return $LOG(STS$K_ERROR, "[#%d] Illformed request\n'%.*s'", clnt_sd, len, buf);
 	}
 
 	for (i = 0; i < REQ$K_MAX; i++)
@@ -615,11 +661,11 @@ char tmp[255], *ptr, param[255], user_agent[255];
 
 	/* Get VT User-Agent and form VTID - <ip:port,"User-Agent"> */
 	if ( (ptr = strstr(buf, "User-Agent:")) && sscanf(ptr, "User-Agent: %s[^\n]",  user_agent) )
-		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "%s:%d,\"%s\"", inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), user_agent);
+		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d,\"%s\"", 1, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), user_agent);
 	else
-		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d", req.cid, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
+		$ASCLEN(&req.vtid) = sprintf($ASCPTR(&req.vtid), "[%d]%s:%d", 1, inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port) );
 
-	$IFTRACE(trace, __TFAC__ "[#%d] VTID[0:%u] = ('%.*s')",clnt_sd, $ASCLEN(&req.vtid), $ASC(&req.vtid) );
+	$IFTRACE(trace, __TFAC__ "[#%d] VTID[0:%u] = ('%.*s')", clnt_sd, $ASCLEN(&req.vtid), $ASC(&req.vtid) );
 
 	switch ( req.req_type )
 	{
@@ -699,33 +745,43 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
 	/*
 	 * Connect to remote server
 	 */
-	*pchan = 0;
+    *pchan = 0;
 
-	for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
-	{
-		if ( !( qi = strtok_r(ctx ? NULL : qilist, ",", &ctx)) )
-			return	STS$K_ERROR;
+    for ( status = STS$K_FATAL, ctx = NULL; ; status = STS$K_FATAL )
+    {
+        if ( !( qi = strtok_r(ctx ? NULL : qilist, ",", &ctx)) )
+            return	$LOG(STS$K_ERROR, ctx ? "No more QI" : "Illformed QI List");
 
-		$IFTRACE(trace, __TFAC__ "qi:%s", qi);
+        $IFTRACE(trace, __TFAC__ "qi:%s", qi);
 
-		if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
-			continue;
-		if ( !addr[0] )
-			continue;
+        addr [0] = sport[0] = '\0';
 
-		port = atoi(sport);
-		port = port ? port : STMQR$K_PORT;
+        if ( ! (status = sscanf(qi, "%127[^:\n]:%5[0-9^\n]", addr, sport)) )
+            continue;
+        if ( !addr[0] )
+            continue;
 
-		$IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
+        port = atoi(sport);
+        port = port ? port : STMQR$K_PORT;
 
-		if ( (status = _stmqr$connect(&chan, addr, port, port)) == STS$K_SUCCESS )
-			break;
-	}
+        $IFTRACE(trace, __TFAC__ "%s:%d, status = %d", addr, port, status);
 
-	if ( status != STS$K_SUCCESS )
-		return status;
+        /*
+         * If connection is established break loop,
+         * in other case get a next IP from list and try ...
+         */
+        if ( 1 & (status = _stmqr$connect(&chan, addr, port, port)) )
+            break;
 
-	*pchan = chan;
+        /* Special checking for C RTL on Android */
+        if ( !ctx )
+            break;
+    }
+
+    if ( !(1 & status) )
+        return $LOG(status, "Cannot connect to '%s:%d'", addr, port);
+
+    *pchan = chan;
 
 	/*
 	* I. Authentication phase
@@ -804,9 +860,10 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *  INPUT:
  *		chan[in]	-	QI socket descriptor
  *		cid[in]		-	target cid
- *		req_type[in]	-	type of sending request (LINK/START etc)
+ *		req_type[in]-	type of sending request (LINK/START etc)
  *		vtid[in]	-	video player ID
  *		udata[in]	-	specific parameter
+ *		gourl[out]	- 	an URL to be gor with default browser
  *
  *  OUTPUT:
  *		NONE
@@ -816,14 +873,15 @@ ILE3  in_items [] = {	{STMQR$ATTR_WELCOME, sizeof(welcome), welcome, &lenwel},
  *
  *--
  */
-int qi_req(int chan, int cid, unsigned req_type, ASC vtid, ASC udata)
+int qi_req(int chan, int cid, unsigned req_type, ASC* vtid, ASC* udata, ASC* gourl)
 {
 int status = 0;
+unsigned short len = 0;
 STMQR_PDU pdu;
 unsigned _cid = htonl(cid);
 ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
-		{STMQR$ATTR_VTID, $ASCLEN(&vtid), $ASCPTR(&vtid)},
-		{STMQR$ATTR_UDATA, $ASCLEN(&udata), $ASCPTR(&udata)},
+		{STMQR$ATTR_VTID, $ASCLEN(vtid), $ASCPTR(vtid)},
+		{STMQR$ATTR_UDATA, $ASCLEN(udata), $ASCPTR(udata)},
 		$ILENULL};
 
 	/*
@@ -833,17 +891,26 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
 	 */
 	status = _stmqr$ile2pdu(&pdu, out, sizeof(pdu));
 	pdu.code = req_type;
-	if ( (status = _stmqr$send_pdu(chan, &pdu)) != STS$K_SUCCESS )
-		return $LOG(STS$K_FATAL," Error sending request, status = %d, errno = %d", status, errno);
+	if ( !(1 & (status = _stmqr$send_pdu(chan, &pdu))) )
+		return $LOG(STS$K_FATAL,"[#%d] Error sending request, status = %d, errno = %d", chan, status, errno);
 
 	if ( !(1 & (status = _stmqr$read_pdu(chan, &pdu, sizeof(pdu)))) )
-		return $LOG(STS$K_FATAL," Error reading answer, status = %d, errno = %d", status, errno);
+		return $LOG(STS$K_FATAL,"[#%d] Error reading answer, status = %d, errno = %d",chan, status, errno);
 
-	status = pdu.code;
+	$IFTRACE(trace, __TFAC__ "[#%d] <-Answer: code = %08x", chan, pdu.code);
 
-	$LOG(STS$K_INFO, "<-Answer: code = %08x", status);
+	/*
+	 * Is there Go-URL attribute ?
+	 */
+	if ( gourl )
+	{
+		ILE3  in [] = {	{STMQR$ATTR_GOURL, ASC$K_SZ, $ASCPTR(gourl), &len}, $ILENULL};
 
-	return status;
+		if ( !(1 & (status = _stmqr$pdu2ile(&pdu, in))) )
+			$ASCLEN(gourl) = (unsigned char) len;
+	}
+
+	return pdu.code;
 }
 
 
@@ -866,14 +933,15 @@ ILE2  out [] ={ {STMQR$ATTR_CID, sizeof(_cid), (char*)&_cid},
  */
 int main(int argc, char* argv[])
 {
-int sock, client_sock = 0, i, status = 0, chan;
+int sock, client_sock = 0, i, status = 0, chan, ___delay = 0;
 struct sockaddr_in remote;						/* client socket address structure      */
 socklen_t len;									/* length of address structure          */
 char buf[1024];
 struct pollfd pfd = {0};
 pthread_t agent_tid = 0;
+ASC	gourl = {0}; //{$ASCINI("www.Torrent-TV.ru")};
 
-	$LOG(STS$K_SUCCESS, "STM-Hypervisor started");
+    $LOG(STS$K_INFO, "Starting ... (built  at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/* Process command line arguments */
 	__starlet$getparams(argc, argv, optstbl);
@@ -887,7 +955,10 @@ pthread_t agent_tid = 0;
 	/* Create torrent folder */
 	status = mkdir($ASCPTR(&dir), 0777);
 	if ( status && (errno != EEXIST) )
-		return $LOG(STS$K_FATAL, "Create directory '%s' failure -> %d", $ASCPTR(&dir), errno);
+    {
+        log2tray("Cache directory problem detected!");
+        return $LOG(STS$K_FATAL, "Create directory '%s' failure -> %d", $ASCPTR(&dir), errno);
+    }
 	else $LOG(STS$K_SUCCESS, "Directory '%.*s' was opened", $ASC(&dir));
 
 	/* Generate Peer Id */
@@ -907,7 +978,7 @@ pthread_t agent_tid = 0;
 	pfd.events = POLLIN;
 
 	/* Main cycle of waiting incoming connection and send answer */
-	for ( len = sizeof(remote) ; !exit_flag ; len = sizeof(remote) )
+	for ( len = sizeof(remote), ___delay = 0; !exit_flag; len = sizeof(remote) )
 	{
 		/* Wait for incoming connection requests... */
 		if ( poll(&pfd, 1, 1000 ) < 0)
@@ -924,6 +995,15 @@ pthread_t agent_tid = 0;
 		}
 
 		memset(&req, 0, sizeof(req));
+
+		/*
+		 * If last request was not processed successfully - delay for some time
+		 * to prevent bumping the QI with requests
+		 */
+		if ( ___delay )
+			for (status = ___delay; status = sleep(status););
+
+		___delay = 3;
 
 		if ( (client_sock = accept(sock, (sockaddr *) &remote, &len)) == -1 )
 			return $LOG(STS$K_FATAL, "Accepting connection failure -> %d", errno);
@@ -967,21 +1047,25 @@ pthread_t agent_tid = 0;
 		{
 			if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
 			{
+                log2tray("Authentication error, check Login/Password or Network Connection");
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(client_sock, HTTP_401);
 				continue;
 			}
 
-			if ( qi_req(chan, req.cid, STMQR$REQ_LINKUID, req.vtid, req.udata) != STS$K_SUCCESS )
+			if ( qi_req(chan, req.cid, STMQR$REQ_LINKUID, &req.vtid, &req.udata, NULL) != STS$K_SUCCESS )
 			{
+                log2tray("Error linking UID, contact support");
 				$LOG(STS$K_INFO, "[#%d] Error Link UID %d", chan, req.cid);
 				send_ans(client_sock, HTTP_500);
 				close(chan);
 				continue;
 			}
 
+            log2tray("UID has been linked successfully");
 			$LOG(STS$K_SUCCESS, "Link UID %d SUCCESS", req.cid);
 			send_ans(client_sock, HTTP_200);
+            ___delay = 0;
 			continue;
 		}
 
@@ -1013,14 +1097,16 @@ pthread_t agent_tid = 0;
 			/* Opening QI session */
 			if ( qi_auth(&chan, &req.qi_ip) != STS$K_SUCCESS )
 			{
+                log2tray("Authentication error, check Login/Password or Network Connection");
 				$LOG(STS$K_ERROR, "Authentication to QI failed");
 				send_ans(client_sock, HTTP_401);
 				continue;
 			}
 
 			/* Sent START_CID request to QI */
-			if ( qi_req(chan, req.cid, STMQR$REQ_STARTCID, req.vtid, req.udata) != STS$K_SUCCESS )
+			if ( qi_req(chan, req.cid, STMQR$REQ_STARTCID, &req.vtid, &req.udata, &gourl) != STS$K_SUCCESS )
 			{
+                log2tray("CID=%d is not accessible, try later", req.cid );
 				$LOG(STS$K_INFO, "[#%d] Error Start CID %d", chan, req.cid);
 				close(chan);
 				send_ans(client_sock, HTTP_403);
@@ -1046,6 +1132,16 @@ pthread_t agent_tid = 0;
 			$IFTRACE(trace, __TFAC__ "sd = %d closed", client_sock);
 			continue;
 		}
+
+		if ($ASCLEN(&gourl))
+			log2tray("Start streaming CID=%d (http://%.*s)", req.cid, $ASC(&gourl));
+		else log2tray("Start streaming CID=%d", req.cid);
+
+		/*
+		 * We reach this point in successfull processed request,
+		 * prevent bumping the Hypervisor by requests ...
+		 */
+		___delay = 0;
 	}
 
 	pthread_join(downloader.tid, 0);
@@ -1069,8 +1165,11 @@ jint Java_com_noxbit_noxbitengine_NoxBitService_startHypervisor(JNIEnv *env, job
 	sprintf(argv[argc] = params[0], "STM-Hypervisor");
 
 	config = (char *) env->GetStringUTFChars(path, NULL);
-	if (config != NULL)
+	if ( config != NULL )
+	{
 		sprintf(argv[++argc] = params[1], "-config=%s", config);
+		$LOG(STS$K_INFO, "Config path: %s", config);
+	}
 	env->ReleaseStringUTFChars(path, config);
 
 	argv[++argc] = NULL;
@@ -1078,11 +1177,35 @@ jint Java_com_noxbit_noxbitengine_NoxBitService_startHypervisor(JNIEnv *env, job
 	return main(argc, argv);;
 }
 
+
 void Java_com_noxbit_noxbitengine_NoxBitService_stopHypervisor(JNIEnv *env, jobject instance)
 {
+
+	$IFTRACE(trace, __TFAC__ "Stopping Engine...");
 	stop_downloader(STS$K_SUCCESS);
 	stop_agent(STS$K_SUCCESS);
 	stop_movie(STS$K_SUCCESS);
 	exit_flag = STS$K_SUCCESS;
 }
+
+
+jstring Java_com_noxbit_noxbitengine_NoxBitService_getMessage(JNIEnv *env, jobject instance)
+{
+ASC msg = {0};
+jstring result = NULL;
+
+    pthread_mutex_lock(&log_mtx);
+	if ( !log_queue.empty() )
+    {
+        msg = log_queue.front();
+        log_queue.pop();
+    }
+	pthread_mutex_unlock(&log_mtx);
+
+	if ( $ASCLEN(&msg) )
+        result = env->NewStringUTF($ASCPTR(&msg));
+
+	return result;
+}
+
 }

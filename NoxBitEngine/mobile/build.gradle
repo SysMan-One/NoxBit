@@ -1,0 +1,67 @@
+apply plugin: 'com.android.application'
+apply plugin: 'com.android.application'
+apply plugin: 'com.google.gms.google-services'
+
+android {
+    signingConfigs {
+        NoxBit_mobile {
+            keyAlias 'NoxBitKey'
+            keyPassword 'sharmanka135'
+            storeFile file('C:/Works/Demos/NoxBitKey.jks')
+            storePassword 'Sharmanka135'
+        }
+    }
+    compileSdkVersion 25
+    buildToolsVersion '25.0.0'
+    defaultConfig {
+        applicationId "com.noxbit.noxbitengine"
+        minSdkVersion 15
+        targetSdkVersion 25
+        versionCode 1517202
+        versionName "0.9.4.17202"
+        testInstrumentationRunner "android.support.test.runner.AndroidJUnitRunner"
+        externalNativeBuild {
+            cmake {
+                cppFlags "-std=c++11 -frtti -fexceptions -Wl,-Map,prog.map"
+                abiFilters "armeabi-v7a", "x86"
+            }
+        }
+        vectorDrawables.useSupportLibrary = true
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.NoxBit_mobile
+        }
+        debug {
+            signingConfig signingConfigs.NoxBit_mobile
+        }
+        buildType {
+            debuggable true
+            jniDebuggable true
+            signingConfig signingConfigs.NoxBit_mobile
+            renderscriptDebuggable false
+            minifyEnabled false
+            zipAlignEnabled true
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path "CMakeLists.txt"
+        }
+    }
+}
+
+dependencies {
+    compile fileTree(include: ['*.jar'], dir: 'libs')
+    androidTestCompile('com.android.support.test.espresso:espresso-core:2.2.2', {
+        exclude group: 'com.android.support', module: 'support-annotations'
+    })
+    compile 'com.android.support:appcompat-v7:25.1.1'
+    compile 'com.android.support:design:25.1.1'
+    compile 'com.android.support:support-v4:25.1.1'
+    compile 'com.android.support:support-vector-drawable:25.1.1'
+    compile 'com.google.android.gms:play-services-analytics:9.0.0'
+    testCompile 'junit:junit:4.12'
+}

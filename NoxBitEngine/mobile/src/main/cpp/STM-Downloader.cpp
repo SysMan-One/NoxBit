@@ -197,8 +197,8 @@ time_t	now;
 	{
 		st = th->status();
 
-		$IFTRACE(trace, __TFAC__ "#%-3d %-20s Size:%9lld bytes  Dn:%9lld (%9d b/s)  Up:%9lld (%9d b/s)  Time: %3d sec", i,
-				 st.name.c_str (), st.total_wanted, st.total_download, st.download_rate, st.total_upload, st.upload_rate,
+		$IFTRACE(trace, __TFAC__ "#%-3d %-20s Size:%9lld  Dn:%9lld  Up:%9lld  Time: %3d sec", i,
+				 st.name.c_str (), st.total_wanted, st.total_payload_download, st.total_payload_upload,
 				 (st.completed_time ? st.completed_time - st.added_time : -1));
 
 	/*	(*th).get_peer_info(peers);
@@ -548,9 +548,10 @@ int status;
 pthread_t	dwnldr_tid,				/* Downloader thread */
 			pipe_tid;
 pthread_condattr_t condattr;
+std::deque<alert*> alerts;
 time_t	lasttime = 0, nowtime = 0;
 
-	$LOG(STS$K_SUCCESS, "STM-Downloader started");
+	$LOG(STS$K_INFO, "Starting ... (built  at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/* Process command line arguments */
 	__starlet$getparams(argc, argv, optstbl);
@@ -615,7 +616,6 @@ time_t	lasttime = 0, nowtime = 0;
 	settings.always_send_user_agent = true;
 
 	settings.choking_algorithm = session_settings::auto_expand_choker;
-	//settings.disk_cache_algorithm = session_settings::avoid_readback;
 	settings.disk_cache_algorithm = session_settings::lru;
 
 	settings.volatile_read_cache = false;
@@ -661,7 +661,6 @@ time_t	lasttime = 0, nowtime = 0;
 	/* Display diagnostic and remove old files */
 	while ( !exit_flag )
 	{
-		std::deque<alert*> alerts;
 		/* Keep this sleep to prevent consuming CPU by main loop !!! */
 		sleep(1000);
 
@@ -723,4 +722,5 @@ time_t	lasttime = 0, nowtime = 0;
 void stop_downloader(int code)
 {
 	exit_flag = code;
+	$IFTRACE(trace, __TFAC__ "Stopping downloader, set exit_flag = %d ...", exit_flag);
 }
