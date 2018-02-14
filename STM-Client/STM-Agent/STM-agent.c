@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-AGENT"
-#define	__REVISION__	"X.54-04"
+#define	__REVISION__	"X.54-05"
 
 /*
  *++
@@ -88,6 +88,8 @@
  *	15-JUN-2017	RRL	Added validation of the /DURATION argument.
  *
  *	 3-JUL-2017	RRL	X.54-04: Improved error handling of __send(Null MPEG2TS) in the send_stream().
+ *
+ *	14-FEB-2018	RRL	Improved error handling in the __sendw();
  *--
  */
 
@@ -309,7 +311,10 @@ time_t	now, etime;
 		 * Wait ready socket or error
 		*/
 		if( 0 >  (status = poll(&pfd, 1, tmo * 1000)) )
-			return	$LOG(STS$K_FATAL, "[#%d] CID=%d : poll() -> %d, errno = %d", sd, cid, status, errno);
+			{
+			$LOG(STS$K_FATAL, "[#%d] CID=%d : poll() -> %d, errno = %d", sd, cid, status, errno);
+			break;
+			}
 
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
@@ -320,13 +325,16 @@ time_t	now, etime;
 
 		/* Unexpected events ?!			*/
 		if ( pfd.revents & (~POLLOUT) )
-			return	$LOG(STS$K_FATAL, "[#%d] CID=%d : poll() -> %d, .revents = %08x(%08x), errno = %d",
+			{
+			$LOG(STS$K_FATAL, "[#%d] CID=%d : poll() -> %d, Unexpected: .revents = %08x(%08x), errno = %d",
 					sd, cid, status, pfd.revents, pfd.events, errno);
+			break;
+			}
 
 		/* No needed event at all ?!		*/
 		if ( !(pfd.revents & POLLOUT) )
 			{
-			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : poll() -> %d, .revents = %08x(%08x), errno = %d",
+			$IFTRACE(trace, __TFAC__ "[#%d] CID=%d : poll() -> %d, No POLLOUT: .revents = %08x(%08x), errno = %d",
 					sd, cid, status, pfd.revents, pfd.events, errno);
 			continue;
 			}
@@ -341,7 +349,7 @@ time_t	now, etime;
 		len	-= status;
 		}
 
-	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : Sending %d (rest %d) octets (tmo=%d), status = %d, errno = %d, exit_flag = %d",
+	return	$LOG(STS$K_ERROR, "[#%d] CID=%d : Sent %d (rest %d) octets (tmo=%d), status = %d, errno = %d, exit_flag = %d",
 			sd, cid, bufsz, len, etime - now, status, errno, exit_flag);
 }
 
@@ -653,7 +661,7 @@ pthread_mutex_t __mtx = PTHREAD_MUTEX_INITIALIZER;
 		for ( i = IOTMO; i = sleep(i);  ); /* Sleep ... and wait that new data will be received and stored in the file ...*/
 		}
 
-	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : End loading from '%s' %d octets, exit_flag = %d, errno = %d", clnt_sd, cid, fname, bcnt, exit_flag, errno);
+	return	$LOG(STS$K_SUCCESS, "[#%d] CID=%d : End loading from '%s' %d octets, exit_flag = %d", clnt_sd, cid, fname, bcnt, exit_flag);
 }
 
 

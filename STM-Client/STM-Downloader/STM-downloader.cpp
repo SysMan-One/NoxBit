@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-DWNLD"
-#define	__REVISION__	"X.54"
+#define	__REVISION__	"X.54-03"
 
 
 /*
@@ -75,6 +75,12 @@
  *	27-MAY-2017	RRL	Disabled of abort process due 1037 alert.
  *
  *	 1-JUN-2017	RRL	Memory leaking problem fight : s.set_alert_mask (0) ;
+ *
+ *	 4-FEB-2018	RRL	Correct compilation & linking problem.
+ *
+ *	 7-FEB-2018	RRL	X.54-03 : Changed sig_handler() to ignore SIGCONT signal.
+ *
+ *	 8-FEB-2018	RRL	Recoded signal handling.
  *--
  */
 
@@ -220,8 +226,23 @@ int	exit_flag = 0;			/* Downloader working flag			*/
  */
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
-	exit_flag = $LOG(STS$K_INFO, "Recevied signal %d, signo = %d, errno = %d, code=%d, set exit_flag!",
+
+	$LOG(STS$K_INFO, "Recived signal %d, signo = %d, errno = %d, code=%d, set exit_flag!",
 		sig, siginfo->si_signo, siginfo->si_errno, siginfo->si_code);
+
+	if ( sig == SIGUSR1 )
+		{
+		$LOG(STS$K_INFO, "Set /TRACE=%s", (trace != trace) ? "ON" : "OFF");
+		return;
+		}
+	else if ( (sig == SIGTERM) || (sig == SIGINT) || (sig == SIGSEGV) )
+		exit_flag = $LOG(STS$K_INFO, "Get the %d/%x (%s) signal, set exit_flag!", siginfo->si_signo, siginfo->si_signo, strsignal(siginfo->si_signo));
+	else	$LOG(STS$K_INFO, "Get the %d/%x (%s) signal", siginfo->si_signo, siginfo->si_signo, strsignal(siginfo->si_signo));
+
+	if ( sig == SIGCONT )
+		return;
+
+	exit_flag = 1;
 }
 
 
@@ -911,8 +932,8 @@ int	status;
 struct sigaction act;		/* Struct for redefine signal handler   */
 pthread_t	dwnldr_tid,	/* Downloader thread			*/
 		pipe_tid;
-std::deque<alert*> alerts;
 time_t	lasttime = 0, nowtime = 0;
+std::deque<alert*>alerts;
 
 	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
@@ -941,11 +962,22 @@ time_t	lasttime = 0, nowtime = 0;
 	 *  The SA_SIGINFO flag tells sigaction() to use the sa_sigaction field, not sa_handler
 	 *  The SA_RESTART flag tells sigaction() to recall interrupted system call after process signal
 	 */
+	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+	signal(SIGCONT, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+
 	memset(&act, 0, sizeof(act));
 	act.sa_sigaction = &signal_handler;
-	act.sa_flags = SA_SIGINFO | SA_RESTART;
+	act.sa_flags = SA_SIGINFO;	// | SA_RESTART;
+
 	if ( sigaction(SIGUSR1, &act, NULL) == -1 )
-		return $LOG(STS$K_FATAL, "Registering signal handler failure -> %d", errno);
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
+	if ( sigaction(SIGTERM, &act, NULL) == -1 )
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
+	if ( sigaction(SIGSEGV, &act, NULL) == -1 )
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
+	if ( sigaction(SIGINT, &act, NULL) == -1 )
+		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
+
 
 	$IFTRACE(trace, __TFAC__ "Signal handler registered");
 
@@ -1094,7 +1126,6 @@ time_t	lasttime = 0, nowtime = 0;
 		/*
 		 * Display alerts ...
 		 */
-		alerts.clear();
 		s.wait_for_alert(libtorrent::time_duration(3000));
 		s.pop_alerts(&alerts);
 

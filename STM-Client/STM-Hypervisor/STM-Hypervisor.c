@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
-#define	__REVISION__	"X.54-01"
+#define	__REVISION__	"X.54-03"
 
 
 /*
@@ -19,7 +19,7 @@
  * MODIFICATION HISTORY:
  *
  *	27-OCT-2015	RRL	Some cosmetic changes.
- *	30-OCT-2015	RRL	Added kee-alive checking for VT-client TCP-connection.
+ *	30-OCT-2015	RRL	Added keep-alive checking for VT-client TCP-connection.
  *	18-NOV-2015	ARL	Added closing client socket after receiving signal form STM-agent
  *	 9-NOV-2015	RRL	Removed unused checking of number of input arguments.
  *	17-NOV-2015	RRL	Added closing socket descriptor of the STM-Agent in the signal handler.
@@ -44,7 +44,7 @@
  *				changed cast of configuration params;
  *
  *	23-FEB-2017	RRL	Fixed a bug in the qi_auth(), added a logic to prevent bumping the Hypervisor by request and transiting it to the QI.
-
+ *
  *				added functionality to support options: /LOGFILE, /LOGSIZE, /BIND, /CONFIG;
  *				added peerid code to designate MIPS32 platform;
  *				added routine to purge semaphores in the /dev/shm/;
@@ -58,7 +58,11 @@
  *
  *	25-MAY-2017	RRL	Resolved incorrect binding.
  *
- *	 3-JUL-2017	RRL	Reorganazing a order of STM-Agent arguments.
+ *	 3-JUL-2017	RRL	Reorganazing an order of STM-Agent arguments.
+ *
+ *	 4-FEB-2018	RRL	X.54-02 : Fixed a bug with termination sequence detection in the read_request();
+ *
+ *	11-FEB-2018	RRL	X.54-02 : Fixed killing itself by kill(stm_dldr_pid = 0) in the downloader_monitor();
  *
  * --
  */
@@ -538,10 +542,10 @@ time_t	now, etime;
 			len	+= status;
 
 			/* <CR><LF><CR><LF> ? */
-			if ( (len >= sizeof(CRLFCRLF))
-				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+			if ( (len >= sizeof(CRLFCRLF_LW))
+				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF_LW)))) == CRLFCRLF_LW)) )
 				{
-				*retlen = (len - sizeof(CRLFCRLF));
+				*retlen = (len - sizeof(CRLFCRLF_LW));
 				buf[*retlen] = '\0';
 
 				$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", len, len, buf);
@@ -725,17 +729,18 @@ CID	*cidp;
 		/* Sleep for some seconds ...	*/
 		for ( status = 3; status = sleep(status); );
 
+
 		/* Check status of the STM-Downloader process	*/
 		if ( (0 > waitpid(stm_dldr_pid, &status, WNOHANG)) || errno )
 			$LOG(STS$K_INFO, "waitpid(%d) -> %d, errno = %d", stm_dldr_pid, status, errno);
 
 		/*
 		 * If status is not = 'good' or STM-Downlooader live is too long
-		 * just send a SIGKILL to the process
+		 * just send a SIGKILL to the process.
 		 */
 		if ( status || errno )
 			{
-			if ( status = kill(stm_dldr_pid, SIGKILL) )
+			if ( stm_dldr_pid && (status = kill(stm_dldr_pid, SIGKILL)) )
 				$LOG(STS$K_INFO, "kill(%d, SIGKILL) -> %d, errno = %d", stm_dldr_pid, status, errno);
 			}
 		else	continue;
