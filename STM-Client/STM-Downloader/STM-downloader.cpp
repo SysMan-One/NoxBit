@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-DWNLD"
-#define	__REVISION__	"X.54-03"
+#define	__REVISION__	"X.54-04"
 
 
 /*
@@ -81,6 +81,8 @@
  *	 7-FEB-2018	RRL	X.54-03 : Changed sig_handler() to ignore SIGCONT signal.
  *
  *	 8-FEB-2018	RRL	Recoded signal handling.
+ *
+ *	 9-MAR-2018	RRL	X.54-04 : Ingoring SIGINT - we dont'w know when and who sending it.
  *--
  */
 
@@ -227,7 +229,7 @@ int	exit_flag = 0;			/* Downloader working flag			*/
 void signal_handler(int sig, siginfo_t *siginfo, void *context)
 {
 
-	$LOG(STS$K_INFO, "Recived signal %d, signo = %d, errno = %d, code=%d, set exit_flag!",
+	$LOG(STS$K_INFO, "Recieved signal %d, signo = %d, errno = %d, code=%d",
 		sig, siginfo->si_signo, siginfo->si_errno, siginfo->si_code);
 
 	if ( sig == SIGUSR1 )
@@ -964,6 +966,7 @@ std::deque<alert*>alerts;
 	 */
 	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
 	signal(SIGCONT, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+	signal(SIGINT, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
 
 	memset(&act, 0, sizeof(act));
 	act.sa_sigaction = &signal_handler;
@@ -975,9 +978,10 @@ std::deque<alert*>alerts;
 		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
 	if ( sigaction(SIGSEGV, &act, NULL) == -1 )
 		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
+/*
 	if ( sigaction(SIGINT, &act, NULL) == -1 )
 		$LOG(STS$K_ERROR, "Error establishing signal's handler, error = %d", errno);
-
+*/
 
 	$IFTRACE(trace, __TFAC__ "Signal handler registered");
 
@@ -1126,6 +1130,9 @@ std::deque<alert*>alerts;
 		/*
 		 * Display alerts ...
 		 */
+		if ( !trace )
+			continue;
+
 		s.wait_for_alert(libtorrent::time_duration(3000));
 		s.pop_alerts(&alerts);
 
@@ -1147,7 +1154,7 @@ std::deque<alert*>alerts;
 				case	501:	//tracker_announce_alert
 				case	667:	//piece_finished_alert
 				case	1351:	//cache_flushed_alert: ' - '
-				//case	153:	//torrent_removed_alert: ' -  removed'
+				case	153:	//torrent_removed_alert: ' -  removed'
 					break;
 
 				case	1553:
