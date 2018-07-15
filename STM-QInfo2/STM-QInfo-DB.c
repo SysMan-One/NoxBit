@@ -23,6 +23,7 @@
 *	 7-DEC-2016	RRL	Resolved a problem with using SP.
 *	13-DEC-2016	RRL	Recoded __db_getstream3 ()
 *	11-JAN-2017	RRL	Fixed a bug with the logic in waiting a free context in the __db_getctx () caused a module scope 'dbmtx'
+*	15-JUL-2018	RRL	Cosmetic changes to reduce compilation warnings.
 *
 *--
 */
@@ -490,7 +491,7 @@ char url [ 512 ];
 
 
 /**
- * @brief __db_getstream - Retreive an information for the stream with a given UID and CID;
+ * @brief __db_getstream - Retrieve an information for the stream with a given UID and CID;
  *
  * @param uid	- UID string, longword unsigned
  * @param cid	- Content ID, longword unsigned
@@ -504,7 +505,7 @@ int	__db_getstream3	(
 		ASC	*	auth
 			)
 {
-int status = SS$_NORMAL, argc = 0, p_status = SS$_CANCEL, authlen = 0, is_error = 0, is_null = 0;
+unsigned long  status = SS$_NORMAL, argc = 0, p_status = SS$_CANCEL, authlen = 0, is_error = 0, is_null = 0;
 DB_CTX *	dbctx;
 MYSQL_BIND	argv[4];
 MYSQL_RES *	res;
@@ -620,13 +621,13 @@ char p_auth [ ASC$K_SZ ];
  */
 int	__db_signreq	(
 		unsigned	uid,
-		char	*	inbuf,
+		void	*	inbuf,
 		unsigned short	inlen,
-		char	*	outbuf,
+		void	*	outbuf,
 		unsigned short *outlen
 			)
 {
-unsigned status = SS$_NORMAL, count = 0, is_null = 0, is_error = 0;
+unsigned long status = SS$_NORMAL, count = 0, is_null = 0, is_error = 0;
 DB_CTX *	dbctx = NULL;
 MYSQL_BIND	in[2], out;
 MYSQL_RES *	res;

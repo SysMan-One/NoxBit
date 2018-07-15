@@ -167,7 +167,7 @@ int	__db_init	(char *user, char *pass, char *addr, unsigned port, char *dbname, 
 int	__db_shut	(void);
 int	__db_chkauth	(unsigned uid, char *nonce, unsigned short nonlen, char *digest, unsigned short diglen);
 int	__db_getstream	(unsigned uid, unsigned	cid, ASC *auth);
-int	__db_signreq	(unsigned uid, char *inbuf, unsigned short inlen, char	*outbuf, unsigned short *outlen);
+int	__db_signreq	(unsigned uid, void *inbuf, unsigned short inlen, void	*outbuf, unsigned short *outlen);
 int	__db_accntg	(unsigned uid, unsigned cid, unsigned short sidlen, char *sid, unsigned atype);
 
 #ifdef __cplusplus
