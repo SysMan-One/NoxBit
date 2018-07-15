@@ -1,3 +1,7 @@
+#define	__MODULE__	"STM-TTRCK"
+#define	__REVISION__	"X.54"
+
+
 /*
 *++
 *
@@ -63,7 +67,7 @@
 #define		_DEBUG		/* Turn ON additional debuging output of the $LOG	*/
 #define		__TRACE__	/* Enable $TRACE facility macro				*/
 
-#define		__FAC__	"STMTT"
+#define		__FAC__	"STMTRCK"
 #define		__TFAC__	__FAC__ ": "
 
 #include	"StarLet.h"	/* StarLet$Utils ...					*/
@@ -504,7 +508,7 @@ struct sockaddr_in local;       /* server socket address structure  */
 int on = 1;
 time_t	now = 0, last = 0;
 
-	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process configuration options from stdin or from given file
