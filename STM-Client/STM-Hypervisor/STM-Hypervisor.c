@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-HYPER"
-#define	__REVISION__	"X.54-03"
+#define	__REVISION__	"X.54-04"
 
 
 /*
@@ -62,7 +62,9 @@
  *
  *	 4-FEB-2018	RRL	X.54-02 : Fixed a bug with termination sequence detection in the read_request();
  *
- *	11-FEB-2018	RRL	X.54-02 : Fixed killing itself by kill(stm_dldr_pid = 0) in the downloader_monitor();
+ *	11-FEB-2018	RRL	X.54-03 : Fixed killing itself by kill(stm_dldr_pid = 0) in the downloader_monitor();
+ *
+ *	 3-MAR-2018	RRL	X.54-04 : Added URL decoding in the read_request().
  *
  * --
  */
@@ -344,8 +346,12 @@ CID	*cidp, oldcid;
 	if ( siginfo->si_pid == stm_dldr_pid )
 		{
 		/* Wait death of the Downloader process ...	*/
+		$LOG(STS$K_INFO, "Wait for end of the STM-Downloader, PID = %d", siginfo->si_pid);
+
 		stm_dldr_pid = 0;
 		waitpid(siginfo->si_pid, &status, 0);
+
+		$LOG(STS$K_SUCCESS, "STM-Downloader has stopped (status=%#x) and will be restarted", status);
 		}
 	else /* One of STM-Agents processes finished */
 		{
@@ -548,7 +554,11 @@ time_t	now, etime;
 				*retlen = (len - sizeof(CRLFCRLF_LW));
 				buf[*retlen] = '\0';
 
-				$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n%.*s", len, len, buf);
+				$IFTRACE(trace, __TFAC__ "[#%d] Received from client buf[0:%u]\n%.*s", sd, *retlen, retlen, buf);
+
+				__starlet$url_decode (buf, len, buf, *retlen, retlen);
+
+				$IFTRACE(trace, __TFAC__ "[#%d] Decoded buf[0:%u]\n%.*s", sd, *retlen, retlen, buf);
 
 				return	STS$K_SUCCESS;
 				}
@@ -749,7 +759,10 @@ CID	*cidp;
 		/* Try to restart the STM-Downloader		*/
 		stm_dldr_pid = 0;
 		if ( !(1 & start_downloader_process()) )
+			{
 			$LOG(STS$K_ERROR, "Failed to start STM-Downloader, retry in 3 seconds ...");
+			continue;
+			}
 		else	time(&stime);
 
 		/*
@@ -1264,6 +1277,36 @@ socklen_t len;				/* length of address structure           */
 char	buf[1024], *tmp;
 pthread_t dwnldr_tid;			/* Monitor of Downloader process	*/
 CID	cid_info;
+
+
+#if	0
+	{
+	char	url[] = "http://192.168.1.20:6689/stream?cid=78&qi=\"185.74.223.182,185.74.223.183,50.7.141.10\"",
+		out[1024];
+
+	fprintf(stdout, "[%d]%s\n", sizeof(url) - 1, url);
+	fflush(stdout);
+
+	status = __starlet$url_encode (url, sizeof(url) - 1, buf, sizeof(buf), &i);
+
+	fprintf(stdout, "[%d, %d]%s\n", i, strlen(buf), buf);
+	fflush(stdout);
+
+
+	status = __starlet$url_decode (buf, i, buf, sizeof(out), &i);
+
+	fprintf(stdout, "[%d, %d]%s\n", i, strlen(buf), buf);
+	fflush(stdout);
+
+
+
+	return	0;
+
+
+	}
+#endif
+
+
 
 	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
