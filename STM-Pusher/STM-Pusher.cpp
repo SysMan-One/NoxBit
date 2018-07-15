@@ -1,9 +1,10 @@
 #define	__MODULE__	"STM-PUSHER"
+#define	__REVISION__	"X.54-01"
 
 /*
 *++
 *
-*  Environment: Unix, OpenVMS, Windows
+*  Environment: Unix, Windows
 *
 *  Abstract: Streaming-System project
 *
@@ -53,6 +54,9 @@
 *	 5-DEC-2016	RRL	Some code reorganazing.
 *	 8-DEC-2016	RRL	Increased restart interval from 7200 second to 2 * 7200.
 *	30-DEC-2016	RRL	Added sleep() in the main loop to prevent CPU consuming.
+*
+*	18-JUL-2017	RRL	X.54-01: Added option /[NO]LOGGING;
+*				clean fron unused and uneeded stuff.
 *
 *--
 */
@@ -138,6 +142,7 @@ OPTS	optstbl [] = {
 
 		{$ASCINI("logfile"),	&flog, sizeof(flog.sts),OPTS$K_STR},
 		{$ASCINI("logsize"),	&logsize, 0,		OPTS$K_INT},
+		{$ASCINI("logging"),	&logging, 0,		OPTS$K_INT},
 
 		{$ASCINI("spool"),	&spool, 0,		OPTS$K_STR},
 		{$ASCINI("trace"),	&trace, 0,		OPTS$K_OPT},
@@ -291,7 +296,7 @@ struct pollfd pfd = {0, POLLIN, 0};
 			continue;
 
 		/*
-		 * Read event's information into the bufer
+		 * Read event's information into the buffer
 		 */
 		while ( !exit_flag && (0 < (status = read(pfd.fd, buf, sizeof(buf)))) )
 			{
@@ -634,7 +639,10 @@ static	unsigned signalcounts = 0;
 }
 
 
-int main	(int argc, char* argv[])
+int	main	(
+	int	argc,
+	char*	argv[]
+		)
 {
 int	status;
 pthread_t	stid;
@@ -642,7 +650,7 @@ error_code ec;
 std::deque<alert*> alerts;
 time_t	rtime, now;
 
-	$LOG(STS$K_INFO, "Starting ... (built at " __DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	* Process command line arguments
@@ -677,7 +685,7 @@ time_t	rtime, now;
 			| alert::stats_notification
 			);
 		}
-	else	s.set_alert_mask (alert::error_notification);
+	else if (logging) s.set_alert_mask (alert::error_notification);
 
 	s.stop_natpmp ();
 	s.stop_upnp ();
@@ -696,8 +704,8 @@ time_t	rtime, now;
 	s.set_max_uploads (8192);
 
 	/* Set session level parameters for optimal quality */
-	session_settings settings (high_performance_seed());
-	//session_settings settings (min_memory_usage());
+	//session_settings settings (high_performance_seed());
+	session_settings settings (min_memory_usage());
 
 	settings.allow_multiple_connections_per_ip = true;
 	settings.ignore_limits_on_local_network = true;
@@ -717,7 +725,7 @@ time_t	rtime, now;
 	settings.dht_announce_interval = 13;
 
 	settings.always_send_user_agent = true;
-	settings.user_agent = "StarLet-TV Pusher/X.35/built at " __DATE__ " " __TIME__ ;
+	settings.user_agent = "StarLet-TV Pusher/" __ARCH__NAME__ "/" __REVISION__ "/built at " __DATE__ " " __TIME__ ;
 
 	//settings.active_downloads = -1;
 	settings.active_seeds = -1;
@@ -775,11 +783,8 @@ time_t	rtime, now;
 		/* To prevent consuming CPU!!!	*/
 		for(status = 3; status = ::sleep(status); );
 
-
 		/* Rewind logfile ... */
 		__starlet$rewindlogfile(logsize);
-
-		//alerts.clear();
 
 		/*
 		 * Display alerts ...
@@ -810,14 +815,13 @@ time_t	rtime, now;
 				default:
 					$IFLOG(logging, STS$K_WARN, "%d: %s '%s'", (*a)->type(), (*a)->what(),  (*a)->message().c_str());
 				}
-
 			}
 
 		/* Purge/unload has been expiried torrents, dump some statistics */
-//		if (keep)
-//			purger ();
+		if ( keep )
+			purger ();
 
-		//unloader();
+		unloader();
 
 		/*
 		 * Is the time to restart ?
