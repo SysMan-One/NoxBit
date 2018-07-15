@@ -56,6 +56,10 @@
 **
 **	 6-JUL-2017	RRL	Added __starlet$strstr based on stolen strstr.c http://192.168.2.37/ovms82src/ACRTL/LIS/STRSTR.LIS
 **
+**	 3-MAR-2018	RRL/ARL	Added __starlet$url_encode/decode() routines to process URI based on the RFC 3986.
+**
+**	 8-MAR-2018	RRL	Fixed incorrect length computation in the __starlet$url_decode();
+**
 **
 */
 
@@ -1160,6 +1164,115 @@ size_t	p1len = s1len, cmplen = s2len - 1;
 }
 
 
+
+int	__starlet$url_encode	(
+		char	*	src,
+		int		srcsz,
+		char *		dst,
+		int		dstsz,
+		int	*	dstlen
+				)
+{
+int	l, h;
+char *dstp = dst;
+
+	for ( *dstlen = 0 ;srcsz && dstsz; src++, srcsz--)
+		{
+		if ( __starlet$isunreserved (*src) )
+			{
+			*(dst++) = *src;
+			dstsz--;
+
+			continue;
+			}
+
+		/*
+		 * Check free space n the output buffer, in case of
+		 * data in the output buffer - return WARNING;
+		 * at first iteration just return ERROR.
+		 */
+		if ( dstsz < 3 )
+			return	( dst - dstp ) ? STS$K_WARN : STS$K_ERROR;
+
+		*(dst++) = '%';
+		dstsz--;
+
+		h       = ((*src) >> 4) & 0x0F;
+		l       = (*src) & 0x0F;
+
+		*(dst++)= (unsigned char) (h < 10) ? h + '0' : h + 'A' - 10;
+		dstsz--;
+
+		*(dst++)= (unsigned char)  (l < 10) ? l + '0' : l + 'A' - 10;
+		dstsz--;
+		}
+
+
+	*dstlen = (dst - dstp);
+	*dst = '\0';
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+
+int	__starlet$url_decode	(
+		char	*	src,
+		int		srcsz,
+		char *		dst,
+		int		dstsz,
+		int	*	dstlen
+				)
+{
+int	h,l;
+char *dstp = dst;
+
+	for ( *dstlen = 0 ;srcsz && dstsz; src++, srcsz--)
+		{
+		*dstlen = (dst - dstp);
+
+
+
+		if ( *src != '%' )
+			{
+			*(dst++) = *src;
+			dstsz--;
+
+			continue;
+			}
+
+		/*
+		 * Check free space n the output buffer, in case of
+		 * data in the output buffer - return WARNING;
+		 * at first iteration just return ERROR.
+		 */
+		if ( !dstsz )
+			return	( dst - dstp ) ? STS$K_WARN : STS$K_ERROR;
+
+		/* src = %3F */
+		src++;
+		srcsz--;
+		h = toupper(*src);
+
+		src++;
+		srcsz--;
+		l = toupper(*src);
+
+
+		h =  ((h >= '0') && (h <= '9') ) ? h - '0' : h - 'A' + 10;
+		l =  ((l >= '0') && (l <= '9') ) ? l - '0' : l - 'A' + 10;
+
+		*(dst++) = (h << 4) | l;
+		dstsz--;
+		}
+
+
+	*dstlen = (dst - dstp);
+	*dst = '\0';
+
+	return	STS$K_SUCCESS;
+}
 
 
 

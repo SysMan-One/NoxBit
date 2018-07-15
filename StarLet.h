@@ -63,6 +63,9 @@
 **	28-APR-2017	RRL	Added __starlet$sub_time() routine.
 **	14-JUL-2017	RRL	Added __starlet$strstr () routine declaration.
 **
+**	 3-MAR-2018	RRL	Added __starlet$url_encode/decode() declaration;
+**				added inline routine __starlet$isunreserved(), see RFC 3986
+**
 */
 
 #if WIN32
@@ -214,7 +217,8 @@ typedef	struct	__ile3	{
 
 /* Macros to initialize Item List with a given values */
 #define	$ILE2INI(code, len, ptr)		{code, len, (char *)ptr}
-#define	$ILE3INI(ile, code, len, ptr, retlen)	{ile.code = code, ile.len = len, ile.ptr = (char *)ptr, ile.retlen = retlen}
+#define	$ILE3INI(ile, code, len, ptr, retlen)	{ile.code = (unsigned short) code, ile.len = (unsigned short)len, \
+							ile.ptr = (char *) ptr, ile.retlen = (unsigned short *) retlen}
 #define	$ILENULL	{0}
 
 /*
@@ -1307,6 +1311,31 @@ char *	cp;
 
 	return	count;
 }
+
+
+
+/* Portable character check (remember EBCDIC). Do not use isalnum() because
+   its behavior is altered by the current locale.
+   See https://tools.ietf.org/html/rfc3986#section-2.3
+*/
+inline static	int __starlet$isunreserved
+			(
+		unsigned char in
+			)
+{
+	return	( (in >= '0') && (in <= '9')
+		|| ((in >= 'a') && (in <= 'z'))
+		|| ((in >= 'A') && (in <= 'Z'))
+		|| (in == '-')
+		|| (in == '.')
+		|| (in == '_')
+		|| (in == ':')
+		|| (in == '/')
+		|| (in == '~') );
+}
+
+int	__starlet$url_encode	(char	*, int, char *, int, int *);
+int	__starlet$url_decode	(char	*, int, char *, int, int *);
 
 
 
