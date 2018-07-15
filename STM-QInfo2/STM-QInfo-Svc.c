@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-QINFO-SVC"
-#define	__REVISION__	"X.54-01"
+#define	__REVISION__	"X.54-02"
 
 
 /*
@@ -88,6 +88,8 @@
 *
 *	19-JUL-2017	RRL	X.54-01 : Improved diagnostic messages;
 *				replaced non-reenterant inet_ntoa() with inet_ntop();
+*
+*	 5-JUL-2018	RRL	X.54-02 : Recoded HTTP's answer receiving in the read_http_answer() routine.
 *--
 */
 
@@ -133,6 +135,7 @@
 #pragma GCC diagnostic ignored  "-Wpointer-sign"
 #pragma GCC diagnostic ignored  "-Wsign-compare"
 #pragma GCC diagnostic ignored  "-Wimplicit-function-declaration"
+#pragma GCC diagnostic ignored	"-Wmissing-braces"
 #endif
 
 #define		__FAC__	"STMQIS"	/* FAC prefix			*/
@@ -158,7 +161,6 @@ char welcome []  = "StarLet-TV Query Info processor %x0DECBAD1 by StarLet Squad"
  * A global configuration vector
 */
 ASC	logfile = {$ASCINI("")},	/* Log file name				*/
-	spool = {$ASCINI("/tmp/")},	/* A directory root to keep accumulated files	*/
 	t4fspec = {0},			/* A file name to accamulate the statistic	*/
 					/* in T4 format					*/
 	dbuser,	dbpass, dbaddr, dbname;
@@ -382,7 +384,7 @@ static	int	__int_cmp(
 }
 
 /*
- *  Description: check run-time parameters.
+ *  Description: check run-time parameters pass from command line
  *
  *  Implicit input:
  *	runp:	a parameters vector
@@ -396,15 +398,6 @@ static	int	__int_cmp(
  */
 int	chkparams	(void)
 {
-
-	/*
-	 * Check and add path separator at end of directory specification
-	 */
-	if ( spool.sts[spool.len - 1] != __PATH_SEPARATOR )
-		{
-		spool.sts[spool.len++]	= __PATH_SEPARATOR;
-		spool.sts[spool.len]	= '\0';
-		}
 
 	dbthreads	= $RANGE(dbthreads, 1, 64);
 
@@ -436,62 +429,59 @@ int	chkparams	(void)
 **	Condition code: SS$_NORMAL - on success
 **
 */
-int	read_http_hdr	(
+const	char http_answer [] ="HTTP/1.1 xxx";
+
+int	read_http_answer	(
 			int	sd,
 			char *	buf,
 			int	bufsz,
 			int *	retlen
 			)
 {
-int	status, len, iotmo = 13;
+int	status, len, iotmo = 13, count;
 char	*cp;
 struct pollfd pfd = {sd, POLLIN, 0};
-time_t	now, etime;
 
 	$IFTRACE(trace, __TFAC__ "[#%d] Start waiting HTTP' status message (timeout = %d seconds) ...", sd, iotmo);
 
-	/* Compute an end of I/O operation time	*/
-	etime = iotmo + time(&now);
-
-	for ( *retlen = len = 0, cp = buf;  len < bufsz; )
+	for ( *retlen = len = 0, cp = buf, count = iotmo;  count && (len < bufsz); count--)
 		{
 		/*
 		 * Wait for data or disconnection ...
 		*/
-		if( 0 >  (status = poll(&pfd, 1, iotmo * 1000)) )
+		if( 0 >  (status = poll(&pfd, 1, 1000)) )
 			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, errno = %d", sd, status, errno);
 
-		/* Do we reach an end of I/O time ?	*/
-		if ( etime < time(&now) )
+		/* TCP connection closed ? */
+		if ( pfd.revents & (~POLLIN) )
+			{
+			$IFTRACE(trace, __TFAC__  "[#%d] poll() -> %d, .revents = %08x(%08x), errno = %d",
+					sd, status, pfd.revents, pfd.events, errno);
+
 			break;
+			}
 
 		if ( !(pfd.revents & POLLIN) )
 			continue;
 
-		if ( 0 < (status = recv(sd, cp, bufsz - len, 0)) )
+		if ( 0 >= (status = recv(sd, cp, bufsz - len, 0)) )
 			{
-			cp	+= status;
-			len	+= status;
-
-			/* <CR><LF><CR><LF> ? */
-			if ( (len >= sizeof(CRLFCRLF_LW))
-				&& (status = ((*((int *) (cp - sizeof(CRLFCRLF_LW)))) == CRLFCRLF_LW)) )
-				{
-				*retlen = (len - sizeof(CRLFCRLF_LW));
-				buf[*retlen] = '\0';
-
-				//$IFTRACE(trace, __TFAC__ "Received from client buf[0:%u]\n'%.*s'", len, len, buf);
-
-				return	STS$K_SUCCESS;
-				}
-
-			continue;
+			//$IFTRACE(trace, __TFAC__ "[#%d] recv() -> %d, errno = %d", sd, status, errno);
+			break;
 			}
 
-		$IFTRACE(trace, __TFAC__ "[#%d] recv() -> %d, errno = %d", sd, status, errno);
+		/* Adjust pointer to free space in buffer and has been recieved data length */
+		cp	+= status;
+		len	+= status;
+		}
 
-		if ( status <= 0 )
-			break;
+	/* If buffer is not empty we return good status */
+	if ( len > sizeof(http_answer) )
+		{
+		*retlen = len;
+		buf[len] = '\0';
+
+		return	STS$K_SUCCESS;
 		}
 
 	return	$LOG(STS$K_ERROR, "[#%d] Did not get HTTP status  in %d seconds (got %d octets)", sd, iotmo, len);
@@ -619,7 +609,7 @@ ASC	emptyudata = {0};
 	 */
 	if ( status != send(chan, urlreq, status, 0) )
 		status = $LOG(STS$K_ERROR, "Error send() to %s:%d, errno = %d", host, port, errno);
-	else	if ( 1 & (status = read_http_hdr (chan, tmp, sizeof(tmp), &len )) )
+	else	if ( 1 & (status = read_http_answer (chan, tmp, sizeof(tmp), &len )) )
 		{
 		//$IFTRACE(trace, __TFAC__ "HTTP status[0:%u]='%.*s'", len, len, tmp);
 
@@ -2430,7 +2420,7 @@ pthread_attr_t tattr;
 struct epoll_event *eventp;
 time_t	now = 0, last = 0;
 
-	$LOG(STS$K_INFO, "Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
+	$LOG(STS$K_INFO, "Rev: " __REVISION__ "/"  __ARCH__NAME__   ", Starting ... (built  at "__DATE__ " " __TIME__ " with CC " __VERSION__ ")");
 
 	/*
 	 * Process configuration options from stdin or from given file
@@ -2442,7 +2432,9 @@ time_t	now = 0, last = 0;
 		return	status;
 
 	if ( $ASCLEN(&logfile) )
+		{
 		__starlet$setlogfile($ASCPTR(&logfile));
+		}
 
 	__starlet$showparams(optstbl);
 

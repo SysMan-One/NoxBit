@@ -83,8 +83,9 @@
 #else
 	#include	<arpa/inet.h>
 	#include	<netinet/in.h>
-	#include	<netdb.h>
+	#include	<sys/types.h>
 	#include	<sys/socket.h>
+	#include	<netdb.h>
 	#include	<fcntl.h>
 	#include	<unistd.h>
 	#include	<time.h>
@@ -116,6 +117,9 @@
 static const int on	= 1, off = 0,
 		iotmo	= 23;		/* network I/O timeout		*/
 
+
+extern	int	trace;
+
 #ifndef		WIN32
 
 static inline int	__set_nonbio_flag	(
@@ -141,6 +145,7 @@ int	status;
 
 	return	STS$K_SUCCESS;
 }
+
 
 static void *	__get_in_addr(struct sockaddr *sa)
 {
@@ -174,8 +179,8 @@ int	_stmqr$connect	(
 {
 int	status, i;
 struct pollfd pfd = {0, POLLOUT, 0};
-struct addrinfo hints, *adilist, *adip;
-char	buf[512], service[32], tmp[128];
+struct addrinfo hints, *adilist = NULL, *adip = NULL;
+char	buf[512], service[32] = {0}, tmp[128];
 struct	sockaddr_in	lsock;
 
 	/*
@@ -192,9 +197,11 @@ struct	sockaddr_in	lsock;
 	/*
 	 * Initialize socket structure
 	 */
-	memset(&hints, 0, sizeof hints);
+	memset(&hints, 0, sizeof (hints) );
 	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_protocol = IPPROTO_TCP;
+
 	sprintf(service, "%d", port);
 
 	if ( status = getaddrinfo(host, service, &hints, &adilist) )
@@ -219,7 +226,7 @@ struct	sockaddr_in	lsock;
 		{
 		inet_ntop(adip->ai_family, __get_in_addr((struct sockaddr *)adip->ai_addr), buf, sizeof (buf));
 
-		$LOG(STS$K_INFO, "[#%d] Connecting to %s (%s:%d) ...", pfd.fd, host, buf, port);
+		$IFTRACE (trace, "[#%d] Connecting to %s (%s:%d) ...", pfd.fd, host, buf, port);
 
 		if ( 0 > (status = connect(pfd.fd, adip->ai_addr, adip->ai_addrlen))
 			&& (errno != EINPROGRESS) && (errno != EALREADY) )
@@ -235,7 +242,7 @@ struct	sockaddr_in	lsock;
 				break;
 				}
 			else	{
-				$TRACE("sd=%d, status = %d, errno = %d, pfd.revents = %08x, POLLOUT = %08x",
+				$IFTRACE(trace, "sd=%d, status = %d, errno = %d, pfd.revents = %08x, POLLOUT = %08x",
 					pfd.fd, status, errno, pfd.revents, POLLOUT);
 
 				status = $LOG(STS$K_ERROR, "[#%d] Connection request to %s (%s:%d) timeout.", pfd.fd, host, buf, port);
@@ -263,13 +270,15 @@ struct	sockaddr_in	lsock;
 
 	i = sizeof(struct sockaddr);
 	getsockname (pfd.fd, (struct sockaddr *) &lsock,  (socklen_t *) &i);
-	$LOG(STS$K_SUCCESS, "[#%d] Connected to %s (%s:%d -> %s:%d)", pfd.fd, host,
+
+	$IFTRACE(trace, "[#%d] Connected to %s (%s:%d -> %s:%d)", pfd.fd, host,
 		inet_ntop(AF_INET, &lsock.sin_addr, tmp, sizeof (tmp)), ntohs(lsock.sin_port), buf, port);
 
 	*sd = pfd.fd;
 
 	return	STS$K_SUCCESS;
 }
+
 #else		/* if WIN32	*/
 
 inline int	__set_nonbio_flag
@@ -604,7 +613,7 @@ struct timeval	tmos = {0, 0};
 		/* Do we reach an end of I/O time ?	*/
 		if ( etime < time(&now) )
 			{
-			$LOG(STS$K_ERROR, "Timeout has been reached");
+			$LOG(STS$K_ERROR, "[#%d] Timeout (%d seconds) has been reached", sd, tmo);
 			break;
 			}
 
