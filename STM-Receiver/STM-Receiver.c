@@ -1,5 +1,5 @@
 #define	__MODULE__	"STM-Receiver"
-#define	__REVISION__	"X.54-03"
+#define	__REVISION__	"X.54-04"
 
 
 /*
@@ -111,6 +111,8 @@
 *	24-JUL-2017	RRL	X.54-03 : Change a file numeration logic, replace a just timestamp by incremented from base timestamp;
 *
 *	-trace  -config=Receiver.cfg  -cid=23 -spool=./ -source=http://185.74.221.230:10000/udp/235.9.2.2:1234
+*
+*	29-MAY-2018	RRL	X.54-4 : Fixed a bug with checking of termination sequence in the open_http_stream().
 *--
 */
 
@@ -340,15 +342,14 @@ static	short tiprolen = 0;
 			{
 			$IFTRACE(trace, __TFAC__ "CID=%d : tt = '%s'", cid, tt);
 			retlen += sprintf(tibuf + retlen, "l%u:%se", strlen(tt), tt);
-
 			}
 		}
 
 
-	/*
+		/*
 		while (announce_list++)
 			retlen += sprintf(tibuf + retlen, "l%u:%.*se", $ASCLEN(&announce_list), $ASC(announce_list) );
-	*/
+		*/
 
 		retlen += sprintf(tibuf + retlen, "e");
 
@@ -861,8 +862,8 @@ struct pollfd pfd = {0, POLLIN, 0};
 		/*
 		 * <CR><LF><CR><LF> ?
 		 */
-		if ( ((cp - buf) >= sizeof(CRLFCRLF))
-			&& (status = ((*((int *) (cp - sizeof(CRLFCRLF)))) == CRLFCRLF)) )
+		if ( ((cp - buf) >= sizeof(CRLFCRLF_LW))
+			&& (status = ((*((int *) (cp - sizeof(CRLFCRLF_LW)))) == CRLFCRLF_LW)) )
 			{
 			//status = SS$_NORMAL;
 			len = cp - buf;
