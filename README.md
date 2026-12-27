@@ -45,6 +45,23 @@ MySQL client library for the target and point the include and library paths of t
 files at them (`/noxbit/<arch>/include` and `/noxbit/<arch>/lib` in the original setup).
 Targets were x86-64, i386, ARMel, ARMhf, AArch64, MIPSel, Windows and Android.
 
+## Revival
+
+The authors are ready to bring the project back to life, rebuilt for today's conditions and
+drawing on what NoxBit taught them, should a sponsor turn up. A new engine would:
+
+- drop libtorrent for a lightweight engine of its own, made for live streams;
+- keep one persistent swarm per channel with signed pieces of about a second and a sliding
+  window, instead of one-minute micro-torrents, so the latency falls to seconds and the
+  source no longer chokes when a swarm starts up;
+- have the source push each fresh piece to a few peers only and leave the rest to the swarm;
+- check access once and hand out signed tickets that peers verify themselves, instead of
+  asking a server on every request;
+- work in the browser (WebRTC) as well as in native clients, and sit under ordinary
+  HLS/DASH players with a plain HTTP fallback.
+
+If you are interested, open an issue in this repository.
+
 ## Authors
 
 Ruslan R. Laishev (aka Darth SysMan) and Artem Laishev.
