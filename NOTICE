@@ -1,0 +1,14 @@
+NoxBit (STMS - STreaming Media System)
+Copyright 2016-2018 Ruslan R. Laishev (aka Darth SysMan) and Artem Laishev
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party code under its own terms:
+
+- sha1.c, sha1.h: the SHA-1 reference implementation from RFC 3174
+  (Copyright (C) The Internet Society).
+- Libs/ONC-RPC: ONC RPC for WIN32 by W. D. Klotz (ESRF, 1997), derived from
+  Sun Microsystems' ONC RPC; see the notices in its source files.
+
+It links at build time with libraries that are not part of this repository:
+libtorrent-rasterbar, Boost, OpenSSL and the MySQL client library.
