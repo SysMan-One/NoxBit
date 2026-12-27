@@ -1,0 +1,30 @@
+# Prebuilt third-party libraries: build them separately, never commit
+Libs/libtorrent/
+Libs/boost/
+
+# Build output directories
+*-bin/
+Debug/
+Release/
+x64/
+build/
+
+# Object files, libraries, executables
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.lib
+!Libs/ONC-RPC/oncrpc.lib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.dcu
+*.apk
+
+# Kits
+*.tar.gz
+*.zip
